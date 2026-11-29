@@ -8,15 +8,21 @@ import com.nchat.app.data.local.OutboxStore
 import com.nchat.app.data.local.VoiceClipStore
 import com.nchat.app.data.model.OutboxEntry
 import com.nchat.app.data.model.Chat
+import com.nchat.app.data.model.DisappearingTimer
 import com.nchat.app.data.model.GroupMember
 import com.nchat.app.data.model.DeliveryState
 import com.nchat.app.data.model.Group
 import com.nchat.app.data.model.Message
 import com.nchat.app.data.model.MessageKind
+import com.nchat.app.data.model.Poll
+import com.nchat.app.data.model.PollOption
+import com.nchat.app.data.model.afterDelivered
+import com.nchat.app.data.model.deliveryStateOf
 import com.nchat.app.data.model.hasUnconfirmedDelivery
 import com.nchat.app.data.model.Reaction
 import com.nchat.app.network.ApiException
 import com.nchat.app.network.ChatDto
+import com.nchat.app.network.PollDto
 import com.nchat.app.core.util.MediaPreparer
 import com.nchat.app.network.E2eeAttachment
 import com.nchat.app.network.E2eeClient
@@ -172,6 +178,12 @@ class RemoteChatRepository(
     private val _groupEncryptedSince = MutableStateFlow<Map<String, Long>>(emptyMap())
     override val groupEncryptedSince: StateFlow<Map<String, Long>> = _groupEncryptedSince.asStateFlow()
 
+    private val _disappearingTimers = MutableStateFlow<Map<String, DisappearingTimer>>(emptyMap())
+    override val disappearingTimers: StateFlow<Map<String, DisappearingTimer>> = _disappearingTimers.asStateFlow()
+
+    private val _polls = MutableStateFlow<Map<String, Poll>>(emptyMap())
+    override val polls: StateFlow<Map<String, Poll>> = _polls.asStateFlow()
+
     private val conversations = mutableMapOf<String, MutableStateFlow<List<Message>>>()
     /**
      * Whether the last `/messages/chats` + `/groups` answer was complete.
@@ -206,6 +218,7 @@ class RemoteChatRepository(
      */
     private val securityRead = HashSet<String>()
     private val typingJobs = mutableMapOf<String, Job>()
+    private val deliveredInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val deliveryGate = DeliveryGate()
 
     /**
@@ -446,6 +459,15 @@ class RemoteChatRepository(
         val dmChats = direct.map { it.toChat() }
         val groupChats = groupRows.map { it.toChat() }
 
+        // Acknowledge any undelivered incoming direct messages from friends that arrived while
+        // this device was offline so senders immediately see 2 grey ticks.
+        direct.forEach { dto ->
+            val last = dto.lastMessage
+            if (last != null && last.senderId != myId && !last.isRead && last.deliveredAt.isNullOrBlank()) {
+                acknowledgeDelivered(dto.userId)
+            }
+        }
+
         // Keep 1:1 threads the app already knows about but the server does not list.
         // `/messages/chats` only ever returns *friends*, so without this an ongoing
         // conversation with someone the friendship table does not know about vanished from
@@ -552,7 +574,7 @@ class RemoteChatRepository(
                 lastMessageUnsealed = dto.toModel(profile.id).reachedServerReadable,
                 lastMessageMine = dto.senderId == me,
                 lastMessageState = if (dto.senderId == me) {
-                    if (dto.isRead) DeliveryState.Read else DeliveryState.Sent
+                    deliveryStateOf(isMine = true, isRead = dto.isRead, deliveredAt = dto.deliveredAt)
                 } else {
                     null
                 }
@@ -1151,9 +1173,10 @@ class RemoteChatRepository(
         mimeType: String,
         bytes: ByteArray,
         caption: String?,
-        thumbnail: ByteArray?
+        thumbnail: ByteArray?,
+        viewOnce: Boolean
     ) {
-        sendFile(chatId, kind, caption, fileName) {
+        sendFile(chatId, kind, caption, fileName, viewOnce = viewOnce) {
             com.nchat.app.core.util.PickedFile(fileName, mimeType, bytes, thumbnail)
         }
     }
@@ -1162,9 +1185,10 @@ class RemoteChatRepository(
         chatId: String,
         kind: MessageKind,
         caption: String?,
+        viewOnce: Boolean,
         prepare: suspend () -> com.nchat.app.core.util.PickedFile
     ) {
-        sendFile(chatId, kind, caption, shownName = null, prepare = prepare)
+        sendFile(chatId, kind, caption, shownName = null, viewOnce = viewOnce, prepare = prepare)
     }
 
     /**
@@ -1179,13 +1203,16 @@ class RemoteChatRepository(
         kind: MessageKind,
         caption: String?,
         shownName: String?,
+        viewOnce: Boolean = false,
         prepare: suspend () -> com.nchat.app.core.util.PickedFile
     ) {
         val localId = newClientId()
         val body = caption?.trim().orEmpty()
+        val effectiveViewOnce = viewOnce && !isGroup(chatId) && (kind == MessageKind.Photo || kind == MessageKind.Video)
         val local = baseMessage(chatId, localId, body).copy(
             kind = kind,
             fileName = shownName,
+            viewOnce = effectiveViewOnce,
             // The bubble carries a ring from the first byte, so a photo on a slow link looks
             // like something that is happening instead of a message stuck on its clock.
             uploadProgress = 0f
@@ -1234,7 +1261,8 @@ class RemoteChatRepository(
                             mimeType = mimeType,
                             thumbnailUrl = MediaPreparer.inlinePreview(thumbnail)?.let { SealedMedia.inlineImage(it) }
                         ),
-                        bytes
+                        bytes,
+                        viewOnce = effectiveViewOnce
                     )
                     return@launch
                 }
@@ -1314,7 +1342,8 @@ class RemoteChatRepository(
                             mediaUrl = uploadedUrl,
                             thumbnailUrl = thumb,
                             fileName = fileName,
-                            fileSize = media.fileSize?.toString()
+                            fileSize = media.fileSize?.toString(),
+                            viewOnce = effectiveViewOnce
                         )
                     }
                 }
@@ -1492,7 +1521,7 @@ class RemoteChatRepository(
      * there is no other form this can go out in: if the conversation answers "unsealed" — which
      * it does not once a session exists — the message is not sent.
      */
-    private suspend fun sendSealedFile(row: OutboxEntry): MessageEnvelope {
+    private suspend fun sendSealedFile(row: OutboxEntry, viewOnce: Boolean = false): MessageEnvelope {
         val payload = sealedFilePayload(row) ?: error("the attachment is not available to send")
         if (row.isGroup) {
             return encryption().sendGroupSealed(row.chatId, row.clientId, payload, groupTransport(row.chatId)) { message ->
@@ -1505,13 +1534,14 @@ class RemoteChatRepository(
                 message.envelope,
                 type = SEALED_TYPE,
                 clientMessageId = row.clientId,
+                viewOnce = viewOnce,
                 recipientIdentityKey = message.recipientIdentity
             )
         } ?: error(E2eeText.NOT_READY)
     }
 
     /** A photo, video or document for an encrypted conversation: sealed, uploaded, then sent. */
-    private suspend fun sendSealedMedia(entry: OutboxEntry, content: ByteArray) {
+    private suspend fun sendSealedMedia(entry: OutboxEntry, content: ByteArray, viewOnce: Boolean = false) {
         val chatId = entry.chatId
         val localId = entry.clientId
         val row = try {
@@ -1529,7 +1559,7 @@ class RemoteChatRepository(
         }
         if (!enqueue(row)) return
         var failure: Throwable? = null
-        val created = sendWithRetry(onFailure = { failure = it }) { sendSealedFile(row) }
+        val created = sendWithRetry(onFailure = { failure = it }) { sendSealedFile(row, viewOnce) }
         if (created == null) {
             val transient = isTransientSendFailure(failure)
             // Still queued, with its sealed file: the next flush sends the message alone.
@@ -2352,6 +2382,22 @@ class RemoteChatRepository(
         }
     }
 
+    /**
+     * Tells the server that direct messages from [senderId] reached this device (2 grey ticks),
+     * deduplicating concurrent bursts from the same sender into a single HTTP request.
+     */
+    private fun acknowledgeDelivered(senderId: String) {
+        if (senderId.isBlank() || senderId == myId || isGroup(senderId)) return
+        if (!deliveredInFlight.add(senderId)) return
+        scope.launch {
+            try {
+                runCatching { api.markConversationDelivered(senderId) }
+            } finally {
+                deliveredInFlight.remove(senderId)
+            }
+        }
+    }
+
     // ------------------------------------------------------- typing/recording
 
     override fun setTyping(chatId: String, typing: Boolean) {
@@ -2384,6 +2430,112 @@ class RemoteChatRepository(
         }
     }
 
+    // --------------------------------------------------- Step 5 chat features
+
+    override fun loadDisappearingTimer(chatId: String) {
+        if (isGroup(chatId)) return
+        scope.launch {
+            runCatching { api.getDisappearingTimer(chatId) }.onSuccess { dto ->
+                _disappearingTimers.update { it + (chatId to DisappearingTimer.fromSeconds(dto.ttlSeconds)) }
+            }
+        }
+    }
+
+    override suspend fun setDisappearingTimer(chatId: String, timer: DisappearingTimer): Result<DisappearingTimer> {
+        if (isGroup(chatId)) return Result.failure(IllegalArgumentException("Disappearing timer is for 1:1 chats"))
+        return runCatching {
+            val dto = api.setDisappearingTimer(chatId, timer.seconds)
+            val resolved = DisappearingTimer.fromSeconds(dto.ttlSeconds)
+            _disappearingTimers.update { it + (chatId to resolved) }
+            resolved
+        }
+    }
+
+    private fun utcNowIso(): String {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
+        fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return fmt.format(java.util.Date())
+    }
+
+    override suspend fun openViewOnce(chatId: String, messageId: String): Result<String> = runCatching {
+        val dto = api.openViewOnceMessage(messageId)
+        val viewedAt = dto.viewedAt ?: utcNowIso()
+        updateMessages(chatId) { list ->
+            list.map {
+                if (it.id == messageId) {
+                    it.copy(viewedAt = viewedAt, mediaUrl = null, thumbnailUrl = null, text = "")
+                } else {
+                    it
+                }
+            }
+        }
+        viewedAt
+    }
+
+    override fun loadPoll(pollId: String) {
+        if (pollId.isBlank()) return
+        scope.launch {
+            runCatching { api.getPoll(pollId).poll?.toModel() }.onSuccess { poll ->
+                if (poll != null) _polls.update { it + (poll.id to poll) }
+            }
+        }
+    }
+
+    override suspend fun createPoll(
+        chatId: String,
+        question: String,
+        options: List<String>,
+        allowMultiple: Boolean
+    ): Result<Poll> = runCatching {
+        val chatType = if (isGroup(chatId)) "group" else "dm"
+        val env = api.createPoll(
+            chatType = chatType,
+            chatId = chatId,
+            question = question.trim(),
+            options = options.map { it.trim() }.filter { it.isNotEmpty() },
+            allowMultiple = allowMultiple
+        )
+        val poll = env.poll?.toModel() ?: error("Server did not return the created poll")
+        _polls.update { it + (poll.id to poll) }
+        refreshConversation(chatId)
+        poll
+    }
+
+    override suspend fun votePoll(pollId: String, optionIndices: List<Int>): Result<Poll> = runCatching {
+        val poll = api.votePoll(pollId, optionIndices).poll?.toModel()
+            ?: error("Server did not return updated poll")
+        _polls.update { it + (poll.id to poll) }
+        poll
+    }
+
+    override suspend fun closePoll(pollId: String): Result<Poll> = runCatching {
+        val poll = api.closePoll(pollId).poll?.toModel()
+            ?: error("Server did not return closed poll")
+        _polls.update { it + (poll.id to poll) }
+        poll
+    }
+
+    private fun PollDto.toModel(): Poll = Poll(
+        id = id,
+        creatorId = creatorId,
+        chatType = chatType,
+        chatId = chatId,
+        question = question,
+        options = options.map {
+            PollOption(
+                index = it.index,
+                text = it.text,
+                count = it.count,
+                votedByMe = it.votedByMe,
+                voters = it.voters
+            )
+        },
+        totalVotes = totalVotes,
+        allowMultiple = allowMultiple,
+        closedAt = closedAt,
+        createdAt = createdAt
+    )
+
     // --------------------------------------------------------------- events
 
     private fun handleEvent(event: RealtimeEvent) {
@@ -2406,6 +2558,7 @@ class RemoteChatRepository(
                 ingest(chatId, dto)
                 bumpPreview(chatId, dto)
                 notifyIncoming(chatId, dto)
+                acknowledgeDelivered(chatId)
             }
 
             "message:edit" -> {
@@ -2451,6 +2604,56 @@ class RemoteChatRepository(
                 }
             }
 
+            "message:delivered" -> {
+                val receiver = event.string("receiver_id") ?: return
+                updateMessages(receiver) { messages ->
+                    messages.map { if (it.isMine) it.copy(state = it.state.afterDelivered()) else it }
+                }
+                _chats.update { list ->
+                    list.map {
+                        if (it.id == receiver && it.lastMessageMine) {
+                            it.copy(lastMessageState = it.lastMessageState?.afterDelivered())
+                        } else {
+                            it
+                        }
+                    }
+                }
+            }
+
+            "disappearing:updated" -> {
+                val u1 = event.string("user1_id").orEmpty()
+                val u2 = event.string("user2_id").orEmpty()
+                val otherId = when (myId) {
+                    u1 -> u2
+                    u2 -> u1
+                    else -> return
+                }
+                val ttl = event.string("ttl_seconds")?.toIntOrNull() ?: 0
+                _disappearingTimers.update { it + (otherId to DisappearingTimer.fromSeconds(ttl)) }
+            }
+
+            "message:view-once-opened" -> {
+                val msgId = event.string("id") ?: return
+                val sender = event.string("sender_id").orEmpty()
+                val receiver = event.string("receiver_id").orEmpty()
+                val viewedAt = event.string("viewed_at") ?: utcNowIso()
+                val chatId = if (sender == myId) receiver else sender
+                updateMessages(chatId) { list ->
+                    list.map {
+                        if (it.id == msgId) {
+                            it.copy(viewedAt = viewedAt, mediaUrl = null, thumbnailUrl = null, text = "")
+                        } else {
+                            it
+                        }
+                    }
+                }
+            }
+
+            "poll:updated", "poll:closed" -> {
+                val pollId = event.string("poll_id") ?: return
+                loadPoll(pollId)
+            }
+
             "message:read" -> {
                 val reader = event.string("reader_id") ?: return
                 updateMessages(reader) { messages ->
@@ -2458,7 +2661,7 @@ class RemoteChatRepository(
                 }
                 _chats.update { list ->
                     list.map {
-                        if (it.id == reader) it.copy(lastMessageState = DeliveryState.Read) else it
+                        if (it.id == reader && it.lastMessageMine) it.copy(lastMessageState = DeliveryState.Read) else it
                     }
                 }
             }
@@ -3000,10 +3203,10 @@ class RemoteChatRepository(
             lastMessageKind = last?.shownKind(userId) ?: MessageKind.Text,
             lastMessageUnsealed = last?.let { it.toModel(userId).reachedServerReadable } == true,
             lastMessageMine = last?.senderId == myId,
-            lastMessageState = when {
-                last == null || last.senderId != myId -> null
-                last.isRead -> DeliveryState.Read
-                else -> DeliveryState.Sent
+            lastMessageState = if (last != null && last.senderId == myId) {
+                deliveryStateOf(isMine = true, isRead = last.isRead, deliveredAt = last.deliveredAt)
+            } else {
+                null
             },
             unreadCount = badgeCount(userId, unreadCount, isoMillis(last?.createdAt))
         )
@@ -3021,10 +3224,10 @@ class RemoteChatRepository(
         lastMessageKind = lastMessage?.kind() ?: MessageKind.Text,
         lastMessageUnsealed = lastMessage?.let { it.inGroup(id).toModel(id).reachedServerReadable } == true,
         lastMessageMine = lastMessage?.senderId == myId,
-        lastMessageState = when {
-            lastMessage == null || lastMessage.senderId != myId -> null
-            lastMessage.isRead -> DeliveryState.Read
-            else -> DeliveryState.Sent
+        lastMessageState = if (lastMessage != null && lastMessage.senderId == myId) {
+            deliveryStateOf(isMine = true, isRead = lastMessage.isRead, deliveredAt = lastMessage.deliveredAt)
+        } else {
+            null
         },
         unreadCount = badgeCount(id, unreadCount, isoMillis(lastMessage?.createdAt ?: createdAt)),
         muted = members.firstOrNull { it.userId == myId }?.isMuted == true
@@ -3259,11 +3462,7 @@ class RemoteChatRepository(
             timestamp = isoMillis(createdAt),
             isMine = mine,
             kind = kind,
-            state = when {
-                !mine -> DeliveryState.Read
-                isRead -> DeliveryState.Read
-                else -> DeliveryState.Sent
-            },
+            state = deliveryStateOf(isMine = mine, isRead = isRead, deliveredAt = deliveredAt),
             // For a sealed message everything about the file comes out of the envelope; what the
             // row says beside it is the server's word and is not used.
             durationLabel = (if (opened != null) sealedFile?.duration else duration).let { raw ->
@@ -3290,7 +3489,10 @@ class RemoteChatRepository(
             clientMessageId = clientMessageId,
             deleted = isDeleted,
             encrypted = opened != null && opened.readable,
-            unreadable = opened != null && !opened.readable
+            unreadable = opened != null && !opened.readable,
+            expiresAt = expiresAt,
+            viewOnce = viewOnce,
+            viewedAt = viewedAt
         )
     }
 
@@ -3300,6 +3502,7 @@ class RemoteChatRepository(
         "audio", "voice" -> MessageKind.Voice
         "document", "file" -> MessageKind.Document
         "location" -> MessageKind.Location
+        "poll" -> MessageKind.Poll
         else -> MessageKind.Text
     }
 
@@ -3309,6 +3512,7 @@ class RemoteChatRepository(
         "audio", "voice" -> MessageKind.Voice
         "document", "file" -> MessageKind.Document
         "location" -> MessageKind.Location
+        "poll" -> MessageKind.Poll
         else -> MessageKind.Text
     }
 
@@ -3391,6 +3595,7 @@ class RemoteChatRepository(
         MessageKind.Voice -> "voice"
         MessageKind.Document -> "document"
         MessageKind.Location -> "location"
+        MessageKind.Poll -> "poll"
         MessageKind.Text -> "text"
     }
 

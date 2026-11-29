@@ -59,11 +59,16 @@ import com.nchat.app.core.designsystem.NcTheme
 import com.nchat.app.core.util.ImageCrop
 import com.nchat.app.data.model.UserProfile
 
-private val Violet = Color(0xFF7C3AED)
-private val Slate900 = Color(0xFF0F172A)
-private val Slate800 = Color(0xFF1E293B)
-private val Slate500 = Color(0xFF64748B)
-private val Slate400 = Color(0xFF94A3B8)
+private val Violet: Color
+    @Composable get() = NcTheme.extra.accentText
+private val Slate900: Color
+    @Composable get() = NcTheme.extra.textPrimary
+private val Slate800: Color
+    @Composable get() = NcTheme.extra.textPrimary
+private val Slate500: Color
+    @Composable get() = NcTheme.extra.textTertiary
+private val Slate400: Color
+    @Composable get() = NcTheme.extra.textMuted
 
 /**
  * The `profile` section of `Settings.tsx`: big avatar with the camera upload button
@@ -107,13 +112,14 @@ fun ProfileScreen(
         return
     }
 
+    val extra = NcTheme.extra
     NcBackdrop(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // `settings-subheader dark`: light bar, dark icons.
+            // Subheader bar adapting to Obsidian Aurora / AMOLED / Light glass
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xF2FFFFFF))
+                    .background(extra.surfaceElevated)
                     .statusBarsPadding()
                     .padding(horizontal = NcSpace.md, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -122,7 +128,7 @@ fun ProfileScreen(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFF1F5F9))
+                        .background(extra.surfaceMuted)
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center
                 ) {
@@ -203,8 +209,8 @@ fun ProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xD9FFFFFF))
-                        .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(20.dp))
+                        .background(extra.sectionFill)
+                        .border(1.dp, extra.sectionBorder, RoundedCornerShape(20.dp))
                 ) {
                     ProfileField(
                         icon = Icons.Rounded.Person,
@@ -346,8 +352,8 @@ private fun ProfileField(
                         .padding(top = 6.dp)
                         .heightIn(min = if (multiline) 52.dp else 30.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White)
-                        .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(10.dp))
+                        .background(NcTheme.extra.surfaceMuted)
+                        .border(1.dp, NcTheme.extra.inputBorder, RoundedCornerShape(10.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 )
 
@@ -506,6 +512,6 @@ private fun FieldDivider() {
             .fillMaxWidth()
             .padding(start = 62.dp)
             .height(1.dp)
-            .background(Color(0xFFF1F5F9))
+            .background(NcTheme.extra.divider)
     )
 }

@@ -26,6 +26,29 @@ data class AuthResponse(
 )
 
 @Serializable
+data class ChangePasswordResponse(
+    val success: Boolean = false,
+    @SerialName("access_token") val accessToken: String? = null,
+    @SerialName("refresh_token") val refreshToken: String? = null,
+    @SerialName("expires_in") val expiresIn: Long? = null,
+)
+
+@Serializable
+data class ActiveSessionDto(
+    val id: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+    @SerialName("user_agent") val userAgent: String? = null,
+    @SerialName("is_current") val isCurrent: Boolean = false,
+)
+
+@Serializable
+data class SessionsEnvelope(val sessions: List<ActiveSessionDto> = emptyList())
+
+@Serializable
+data class RevokeOthersResponse(val success: Boolean = false, val revoked: Int = 0)
+
+@Serializable
 data class UserDto(
     val id: String = "",
     val email: String? = null,
@@ -100,6 +123,10 @@ data class MessageDto(
     @Serializable(with = LenientString::class) val duration: String? = null,
     @SerialName("client_message_id") val clientMessageId: String? = null,
     @SerialName("reply_to") val replyTo: String? = null,
+    @SerialName("delivered_at") val deliveredAt: String? = null,
+    @SerialName("expires_at") val expiresAt: String? = null,
+    @SerialName("view_once") val viewOnce: Boolean = false,
+    @SerialName("viewed_at") val viewedAt: String? = null,
     @SerialName("is_read") val isRead: Boolean = false,
     @SerialName("is_edited") val isEdited: Boolean = false,
     @SerialName("edited_at") val editedAt: String? = null,
@@ -129,6 +156,49 @@ data class ChatsEnvelope(val chats: List<ChatDto> = emptyList())
 
 @Serializable
 data class ReactionsEnvelope(val reactions: Map<String, List<String>> = emptyMap())
+
+@Serializable
+data class DisappearingDto(
+    @SerialName("ttl_seconds") val ttlSeconds: Int = 0,
+    @SerialName("updated_by") val updatedBy: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null,
+)
+
+@Serializable
+data class ViewOnceOpenedDto(
+    val ok: Boolean = false,
+    val id: String = "",
+    @SerialName("viewed_at") val viewedAt: String? = null,
+)
+
+@Serializable
+data class PollOptionDto(
+    val index: Int = 0,
+    val text: String = "",
+    val count: Int = 0,
+    @SerialName("voted_by_me") val votedByMe: Boolean = false,
+    val voters: List<String> = emptyList(),
+)
+
+@Serializable
+data class PollDto(
+    val id: String = "",
+    @SerialName("creator_id") val creatorId: String? = null,
+    @SerialName("chat_type") val chatType: String = "dm",
+    @SerialName("chat_id") val chatId: String = "",
+    val question: String = "",
+    val options: List<PollOptionDto> = emptyList(),
+    @SerialName("total_votes") val totalVotes: Int = 0,
+    @SerialName("allow_multiple") val allowMultiple: Boolean = false,
+    @SerialName("closed_at") val closedAt: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class PollEnvelope(
+    val poll: PollDto? = null,
+    @SerialName("message_id") val messageId: String? = null,
+)
 
 // ---------------------------------------------------------------- groups
 

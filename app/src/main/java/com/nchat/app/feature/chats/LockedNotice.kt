@@ -1,6 +1,7 @@
 package com.nchat.app.feature.chats
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,12 +14,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nchat.app.core.designsystem.NcTheme
 
 /**
  * In a conversation, where messages this phone has no key for would stand: how many there
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.sp
  */
 @Composable
 internal fun LockedNotice(count: Int, onRestore: () -> Unit, modifier: Modifier = Modifier) {
+    val extra = NcTheme.extra
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -40,20 +42,21 @@ internal fun LockedNotice(count: Int, onRestore: () -> Unit, modifier: Modifier 
             modifier = Modifier
                 .widthIn(max = 340.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xF2FFFFFF))
+                .background(extra.sectionFill)
+                .border(1.dp, extra.glassBorder, RoundedCornerShape(14.dp))
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = "\uD83D\uDD12 " + RestoreText.lockedTitle(count),
-                color = Color(0xFF1E293B),
+                color = extra.textPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center
             )
             Text(
                 text = RestoreText.lockedBody(count),
-                color = Color(0xFF64748B),
+                color = extra.textTertiary,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
                 textAlign = TextAlign.Center,
@@ -61,7 +64,7 @@ internal fun LockedNotice(count: Int, onRestore: () -> Unit, modifier: Modifier 
             )
             Text(
                 text = RestoreText.RESTORE,
-                color = Color(0xFF7C3AED),
+                color = extra.accentText,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier

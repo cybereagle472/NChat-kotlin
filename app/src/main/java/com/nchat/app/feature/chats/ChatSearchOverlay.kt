@@ -1,6 +1,7 @@
 package com.nchat.app.feature.chats
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -101,7 +104,7 @@ fun ChatSearchOverlay(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFFF1F5F9))
+                .background(Brush.linearGradient(extra.bodyGradient))
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
@@ -109,7 +112,7 @@ fun ChatSearchOverlay(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.White)
+                    .background(extra.surfaceElevated)
                     .padding(horizontal = NcSpace.sm, vertical = NcSpace.sm),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
@@ -132,7 +135,7 @@ fun ChatSearchOverlay(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFFF1F5F9))
+                        .background(extra.surfaceMuted)
                         .padding(horizontal = 10.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -299,9 +302,11 @@ private fun Message.kindLabel(): String = when (kind) {
     MessageKind.Voice -> "voice message audio"
     MessageKind.Document -> "document file"
     MessageKind.Location -> "location map"
+    MessageKind.Poll -> "poll vote"
 }
 
 private fun Message.searchBody(): String = when {
+    kind == MessageKind.Poll -> com.nchat.app.data.model.parsePollSummary(text)?.let { "Poll · ${it.question}" } ?: "Poll"
     text.isNotBlank() -> text
     kind == MessageKind.Voice -> "Voice message · ${durationLabel ?: ""}"
     kind == MessageKind.Photo -> "Photo"
@@ -363,7 +368,7 @@ fun StarredMessagesSheet(
                     .fillMaxWidth()
                     .heightIn(max = 520.dp)
                     .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                    .background(Color.White)
+                    .background(extra.surfaceElevated)
                     .clickable(enabled = false, onClick = {})
                     .navigationBarsPadding()
             ) {
@@ -456,7 +461,10 @@ fun ChatOptionsSheet(
     onStarred: () -> Unit,
     onMedia: () -> Unit = {},
     /** Opens the chat's encryption sheet (the security code); null where there is none, as in a group. */
-    onEncryption: (() -> Unit)? = null
+    onEncryption: (() -> Unit)? = null,
+    /** Opens the disappearing-messages picker (1:1 chats). */
+    onDisappearing: (() -> Unit)? = null,
+    disappearingLabel: String? = null
 ) {
     val extra = NcTheme.extra
     Dialog(
@@ -466,7 +474,7 @@ fun ChatOptionsSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.3f))
+                .background(Color.Black.copy(alpha = 0.35f))
                 .clickable(onClick = onDismiss),
             contentAlignment = Alignment.TopEnd
         ) {
@@ -475,12 +483,21 @@ fun ChatOptionsSheet(
                     .statusBarsPadding()
                     .padding(top = 54.dp, end = NcSpace.md)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color.White)
+                    .background(extra.surfaceElevated)
+                    .border(1.dp, extra.glassBorder, RoundedCornerShape(14.dp))
                     .clickable(enabled = false, onClick = {})
                     .padding(vertical = 4.dp)
             ) {
                 OptionRow("Media, links and docs", Icons.Rounded.PhotoLibrary) { onMedia() }
                 OptionRow("Starred messages", Icons.Rounded.Star) { onStarred() }
+                if (onDisappearing != null) {
+                    val label = if (!disappearingLabel.isNullOrBlank() && disappearingLabel != "Off") {
+                        "Disappearing ($disappearingLabel)"
+                    } else {
+                        "Disappearing messages"
+                    }
+                    OptionRow(label, Icons.Rounded.Timer) { onDisappearing() }
+                }
                 if (onEncryption != null) {
                     OptionRow("Encryption", Icons.Rounded.Lock) { onEncryption() }
                 }

@@ -18,6 +18,7 @@ import mediaRoutes from './routes/media';
 import privacyRoutes from './routes/privacy';
 import adminRoutes from './routes/admin';
 import updateRoutes from './routes/updates';
+import pollRoutes from './routes/polls';
 
 export { RealtimeRoom } from './durable-objects/RealtimeRoom';
 
@@ -55,6 +56,7 @@ app.route('/media', mediaRoutes);
 app.route('/privacy', privacyRoutes);
 app.route('/admin', adminRoutes);
 app.route('/updates', updateRoutes);
+app.route('/polls', pollRoutes);
 
 // WebSocket entry point: GET /realtime/connect?room=<roomId>&token=<jwt>
 // Browsers can't send an Authorization header on a WS upgrade, so the access

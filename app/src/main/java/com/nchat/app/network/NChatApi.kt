@@ -62,6 +62,40 @@ class NChatApi(private val client: ApiClient) {
 
     suspend fun me(): UserEnvelope = decode(client.get("/auth/me"))
 
+    suspend fun changePassword(currentPassword: String, newPassword: String): ChangePasswordResponse =
+        decode(
+            client.post(
+                "/auth/change-password",
+                body {
+                    put("current_password", currentPassword)
+                    put("new_password", newPassword)
+                }
+            )
+        )
+
+    suspend fun sessions(refreshToken: String?): SessionsEnvelope =
+        if (refreshToken.isNullOrBlank()) {
+            decode(client.get("/auth/sessions"))
+        } else {
+            decode(client.post("/auth/sessions", body { put("refresh_token", refreshToken) }))
+        }
+
+    suspend fun revokeOtherSessions(refreshToken: String): RevokeOthersResponse =
+        decode(
+            client.post(
+                "/auth/sessions/revoke-others",
+                body { put("refresh_token", refreshToken) }
+            )
+        )
+
+    suspend fun revokeSession(sessionId: String) {
+        client.delete("/auth/sessions/$sessionId")
+    }
+
+    suspend fun deleteAccount(password: String) {
+        client.post("/auth/delete-account", body { put("password", password) })
+    }
+
     // ------------------------------------------------------------ e2ee keys
     // Public material only — the private halves never leave the device.
 
@@ -243,6 +277,7 @@ class NChatApi(private val client: ApiClient) {
         duration: String? = null,
         fileName: String? = null,
         fileSize: String? = null,
+        viewOnce: Boolean = false,
         /** For a sealed message (`type = "e2ee"`): the identity key its envelope was sealed for. */
         recipientIdentityKey: String? = null,
     ): MessageEnvelope = decode(
@@ -261,9 +296,56 @@ class NChatApi(private val client: ApiClient) {
                 if (duration != null) put("duration", duration)
                 if (fileName != null) put("fileName", fileName)
                 if (fileSize != null) put("fileSize", fileSize)
+                if (viewOnce) put("view_once", true)
             }
         )
     )
+
+    suspend fun getDisappearingTimer(otherId: String): DisappearingDto =
+        decode(client.get("/messages/disappearing/$otherId"))
+
+    suspend fun setDisappearingTimer(otherId: String, ttlSeconds: Int): DisappearingDto =
+        decode(client.put("/messages/disappearing/$otherId", body { put("ttl_seconds", ttlSeconds) }))
+
+    suspend fun openViewOnceMessage(messageId: String): ViewOnceOpenedDto =
+        decode(client.post("/messages/$messageId/view-once"))
+
+    suspend fun createPoll(
+        chatType: String,
+        chatId: String,
+        question: String,
+        options: List<String>,
+        allowMultiple: Boolean = false,
+    ): PollEnvelope = decode(
+        client.post(
+            "/polls",
+            body {
+                put("chat_type", chatType)
+                put("chat_id", chatId)
+                put("question", question)
+                put("options", kotlinx.serialization.json.JsonArray(options.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                put("allow_multiple", allowMultiple)
+            }
+        )
+    )
+
+    suspend fun getPoll(pollId: String): PollEnvelope =
+        decode(client.get("/polls/$pollId"))
+
+    suspend fun votePoll(pollId: String, optionIndices: List<Int>): PollEnvelope = decode(
+        client.post(
+            "/polls/$pollId/vote",
+            body {
+                put(
+                    "option_indices",
+                    kotlinx.serialization.json.JsonArray(optionIndices.map { kotlinx.serialization.json.JsonPrimitive(it) })
+                )
+            }
+        )
+    )
+
+    suspend fun closePoll(pollId: String): PollEnvelope =
+        decode(client.post("/polls/$pollId/close"))
 
     /** [recipientIdentityKey] accompanies the new envelope of a sealed message, and only that. */
     suspend fun editMessage(id: String, content: String, recipientIdentityKey: String? = null): MessageEnvelope =
@@ -287,6 +369,10 @@ class NChatApi(private val client: ApiClient) {
 
     suspend fun reactToMessage(id: String, emoji: String, on: Boolean): ReactionsEnvelope =
         decode(client.post("/messages/$id/reaction", body { put("emoji", emoji); put("on", on) }))
+
+    suspend fun markConversationDelivered(senderId: String) {
+        client.post("/messages/delivered", body { put("sender_id", senderId) })
+    }
 
     suspend fun markConversationRead(senderId: String) {
         client.post("/messages/mark-read", body { put("sender_id", senderId) })

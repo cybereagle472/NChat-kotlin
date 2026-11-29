@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -92,6 +93,7 @@ import com.nchat.app.network.MediaFiles
 import com.nchat.app.data.model.DeliveryState
 import com.nchat.app.data.model.Message
 import com.nchat.app.data.model.MessageKind
+import com.nchat.app.data.model.Poll
 import com.nchat.app.data.model.Reaction
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -107,6 +109,7 @@ private fun GroupSenderAvatar(name: String) {
 /** Glass pill that separates messages by day. */
 @Composable
 fun DateSeparatorPill(label: String, modifier: Modifier = Modifier) {
+    val extra = NcTheme.extra
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -115,16 +118,16 @@ fun DateSeparatorPill(label: String, modifier: Modifier = Modifier) {
     ) {
         Box(
             modifier = Modifier
-                .shadow(1.dp, RoundedCornerShape(10.dp))
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0x38FFFFFF))
+                .background(extra.glassFill)
+                .border(1.dp, extra.glassBorder, RoundedCornerShape(10.dp))
                 .padding(horizontal = 14.dp, vertical = 5.dp)
         ) {
             Text(
                 text = label,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = NcTheme.extra.textTertiary
+                color = extra.textTertiary
             )
         }
     }
@@ -160,7 +163,15 @@ fun MessageBubble(
      * The conversation is end-to-end encrypted and this message was not: the server could read
      * it, and could have written it. Said on the bubble — see `unsealedMessageIds`.
      */
-    notEncrypted: Boolean = false
+    notEncrypted: Boolean = false,
+    /** Step 5: View-once media opener. */
+    onOpenViewOnce: () -> Unit = {},
+    /** Step 5: Live poll state and callbacks for `MessageKind.Poll` bubbles. */
+    livePoll: Poll? = null,
+    myUserId: String? = null,
+    onLoadPoll: (String) -> Unit = {},
+    onVotePoll: (pollId: String, optionIndices: List<Int>) -> Unit = { _, _ -> },
+    onClosePoll: (pollId: String) -> Unit = {}
 ) {
     if (message.systemEvent) {
         DateSeparatorPill(label = message.text, modifier = modifier)
@@ -287,7 +298,11 @@ fun MessageBubble(
                     }
                 )
                 .then(
-                    if (mine) Modifier else Modifier.border(1.dp, Color(0x120F172A), bubbleShape)
+                    if (mine) {
+                        if (extra.isDark) Modifier.border(1.dp, Color(0x33FFFFFF), bubbleShape) else Modifier
+                    } else {
+                        Modifier.border(1.dp, extra.bubbleIncomingBorder, bubbleShape)
+                    }
                 )
                 .then(
                     if (selected || highlighted) {
@@ -321,12 +336,16 @@ fun MessageBubble(
             }
 
             when (message.kind) {
-                MessageKind.Photo -> PhotoContent(
-                    mediaUrl = message.mediaUrl,
-                    onClick = onMediaClick,
-                    onLongPress = onLongPress,
-                    uploadProgress = message.uploadProgress
-                )
+                MessageKind.Photo -> if (message.viewOnce) {
+                    ViewOnceBubbleContent(message = message, mine = mine, onOpen = onOpenViewOnce)
+                } else {
+                    PhotoContent(
+                        mediaUrl = message.mediaUrl,
+                        onClick = onMediaClick,
+                        onLongPress = onLongPress,
+                        uploadProgress = message.uploadProgress
+                    )
+                }
                 MessageKind.Voice -> VoiceContent(
                     messageId = message.id,
                     duration = message.durationLabel ?: "0:00",
@@ -341,13 +360,26 @@ fun MessageBubble(
                     mine = mine
                 )
                 MessageKind.Location -> LocationContent(mine = mine, raw = message.text)
-                MessageKind.Video -> VideoContent(
+                MessageKind.Video -> if (message.viewOnce) {
+                    ViewOnceBubbleContent(message = message, mine = mine, onOpen = onOpenViewOnce)
+                } else {
+                    VideoContent(
+                        mine = mine,
+                        mediaUrl = message.mediaUrl,
+                        thumbnailUrl = message.thumbnailUrl,
+                        onClick = onMediaClick,
+                        onLongPress = onLongPress,
+                        uploadProgress = message.uploadProgress
+                    )
+                }
+                MessageKind.Poll -> PollBubbleContent(
+                    message = message,
                     mine = mine,
-                    mediaUrl = message.mediaUrl,
-                    thumbnailUrl = message.thumbnailUrl,
-                    onClick = onMediaClick,
-                    onLongPress = onLongPress,
-                    uploadProgress = message.uploadProgress
+                    livePoll = livePoll,
+                    myUserId = myUserId,
+                    onEnsureLoaded = onLoadPoll,
+                    onVote = onVotePoll,
+                    onClose = onClosePoll
                 )
                 MessageKind.Text -> Unit
             }
@@ -363,6 +395,8 @@ fun MessageBubble(
             }
 
             if (message.kind != MessageKind.Voice &&
+                message.kind != MessageKind.Poll &&
+                !message.viewOnce &&
                 (message.kind == MessageKind.Text || message.text.isNotBlank())
             ) {
                 // `*bold*`, `_italic_`, `~strike~`, `` `mono` `` — parsed once per text, not per
@@ -394,6 +428,14 @@ fun MessageBubble(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (!message.expiresAt.isNullOrBlank()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Timer,
+                        contentDescription = "Disappearing message",
+                        tint = if (mine) extra.bubbleMetaOnGradient else extra.bubbleMeta,
+                        modifier = Modifier.size(10.dp)
+                    )
+                }
                 if (message.encrypted) {
                     // Opened on this phone with the conversation's keys: nobody in between
                     // could read it or write it.
@@ -458,11 +500,13 @@ fun MessageBubble(
                         imageVector = when (message.state) {
                             DeliveryState.Sending -> Icons.Rounded.Schedule
                             DeliveryState.Sent -> Icons.Rounded.Check
+                            DeliveryState.Delivered -> Icons.Rounded.DoneAll
                             DeliveryState.Read -> Icons.Rounded.DoneAll
                         },
                         contentDescription = when (message.state) {
                             DeliveryState.Sending -> "Sending"
                             DeliveryState.Sent -> "Sent"
+                            DeliveryState.Delivered -> "Delivered"
                             DeliveryState.Read -> "Read"
                         },
                         tint = if (message.state == DeliveryState.Read) {

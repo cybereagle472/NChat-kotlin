@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- New-message notifications (`NcNotifications`). Android 13+ asks the user at runtime. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Full-screen ringing screen over the lock screen for incoming voice/video calls. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Background delivery without Firebase: `BackgroundSyncService` holds the realtime socket
          so messages arrive while the app is closed. `dataSync` is the type that matches "keeping
          the user's own data up to date". -->
@@ -73,6 +75,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".feature.calls.IncomingCallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.NChat" />
 
         <!-- Inline "Reply" from the notification shade. Not exported: only the PendingIntent the
              app itself builds can start it. -->
