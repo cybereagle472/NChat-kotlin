@@ -458,6 +458,8 @@ fun StarredMessagesSheet(
 @Composable
 fun ChatOptionsSheet(
     onDismiss: () -> Unit,
+    /** Searching this chat, which used to be a button of its own in the header. */
+    onSearch: (() -> Unit)? = null,
     onStarred: () -> Unit,
     onMedia: () -> Unit = {},
     /** Opens the chat's encryption sheet (the security code); null where there is none, as in a group. */
@@ -488,6 +490,9 @@ fun ChatOptionsSheet(
                     .clickable(enabled = false, onClick = {})
                     .padding(vertical = 4.dp)
             ) {
+                if (onSearch != null) {
+                    OptionRow("Search in chat", Icons.Rounded.Search) { onSearch() }
+                }
                 OptionRow("Media, links and docs", Icons.Rounded.PhotoLibrary) { onMedia() }
                 OptionRow("Starred messages", Icons.Rounded.Star) { onStarred() }
                 if (onDisappearing != null) {
