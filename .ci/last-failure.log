@@ -1,4 +1,4 @@
-run: 46251852346
+run: 46253099647
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -79,23 +79,11 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/ncha
 > Task :app:bundleDebugClassesToCompileJar
 
 > Task :app:compileDebugUnitTestKotlin FAILED
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/model/Step5FeaturesTest.kt:56:54 Cannot access 'render': it is private in 'Message'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/model/Step5FeaturesTest.kt:59:57 Cannot access 'render': it is private in 'Message'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/model/Step5FeaturesTest.kt:62:50 Cannot access 'render': it is private in 'Message'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/model/Step5FeaturesTest.kt:65:57 Cannot access 'render': it is private in 'Message'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/model/Step5FeaturesTest.kt:68:50 Cannot access 'render': it is private in 'Message'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:12:50 Unresolved reference: fromId
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:13:49 Unresolved reference: fromId
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:14:48 Unresolved reference: fromId
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:15:50 Unresolved reference: fromId
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:16:50 Unresolved reference: fromId
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:17:50 Unresolved reference: fromId
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:22:50 Unresolved reference: fromId
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:23:50 Unresolved reference: fromId
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:24:50 Unresolved reference: fromId
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:25:50 Unresolved reference: fromId
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:30:46 No value passed for parameter 'context'
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1795947747697.json
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:45:31 Unresolved reference: surface
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:45:47 Unresolved reference: surface
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:46:32 Unresolved reference: surface
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AppearancePreferencesTest.kt:46:48 Unresolved reference: surface
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1795948650794.json
 
 FAILURE: Build failed with an exception.
 
@@ -301,5 +289,5 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 1m 30s
+BUILD FAILED in 1m 31s
 22 actionable tasks: 14 executed, 8 from cache
