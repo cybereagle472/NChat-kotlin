@@ -146,9 +146,7 @@ jobs:
           target: ${{ matrix.target }}
           arch: ${{ matrix.arch }}
           disable-animations: true
-          # A cold emulator on a small runner can take longer than the ten minutes this used
-          # to allow; waiting is cheaper than a run that says nothing.
-          emulator-boot-timeout: 1200
+          emulator-boot-timeout: 600
           script: bash .github/scripts/on_emulator.sh ${{ matrix.api-level }}
       - name: Report what ran
         if: always()
