@@ -1,15 +1,19 @@
 /**
- * RealtimeRoom — one Durable Object instance per "room" (a 1:1 conversation,
- * a group, a call, or a user's personal channel). This replaces Supabase
- * Realtime channels: clients open a WebSocket to a room, and the Worker
- * broadcasts events into that room (new message, typing, presence, call
- * signaling) whenever something happens via the REST routes.
+ * RealtimeRoom — one Durable Object instance per "room" (a user's personal
+ * event channel `user:<id>`, or a rate-limit bucket `rate:...`).
+ *
+ * Uses Cloudflare's WebSocket Hibernation API (`state.acceptWebSocket` /
+ * `state.getWebSockets`) so idle connections are held at the edge at 0 GB-s
+ * instead of keeping the Durable Object awake 24/7. Protocol-level WebSocket
+ * pings (OkHttp `pingInterval`) and text `"ping"` frames (via auto-response)
+ * are answered at the edge without waking the object; only real broadcasts
+ * wake it for a few milliseconds.
  */
-const OPEN = 1;
-
 export class RealtimeRoom {
-  private sockets: Set<WebSocket> = new Set();
-  constructor(private state: DurableObjectState) {}
+  constructor(private state: DurableObjectState) {
+    // Answer text keepalive pings at the edge without waking the Durable Object.
+    this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
 
   // Rate-limit objects use this same deployed class under separate names.
   // Storage transactions serialize concurrent requests even across isolates.
@@ -43,40 +47,70 @@ export class RealtimeRoom {
       return new Response(null, { status: allowed ? 204 : 429 });
     }
 
-    // Internal call from a Worker route: broadcast a JSON payload to everyone
-    // currently connected to this room.
+    // Internal call from a Worker route: broadcast a JSON payload to every
+    // hibernated or active WebSocket currently connected to this room.
     if (url.pathname === '/broadcast' && request.method === 'POST') {
       const payload = await request.text();
       this.broadcast(payload);
       return new Response('ok');
     }
 
-    // Client WebSocket upgrade.
-    if (request.headers.get('Upgrade') !== 'websocket') {
+    // Client WebSocket upgrade (Hibernation API).
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Expected websocket', { status: 426 });
     }
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    server.accept();
-    this.sockets.add(server);
-
-    // Clients receive server-generated events only; never relay client input.
-
-    const cleanup = () => this.sockets.delete(server);
-    server.addEventListener('close', cleanup);
-    server.addEventListener('error', cleanup);
+    this.state.acceptWebSocket(server);
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  async webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): Promise<void> {
+    // Clients receive server-generated events only; never relay client input.
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string, _wasClean: boolean): Promise<void> {
+    // Complete the RFC 6455 close handshake with a valid close code so the
+    // hibernated socket is released cleanly (1005/1006 cannot be passed to close()).
+    const safeCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
+    try {
+      ws.close(safeCode, reason);
+    } catch {
+      try {
+        ws.close(1000);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
+  async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    try {
+      ws.close(1011, 'socket error');
+    } catch {
+      try {
+        ws.close(1000);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
   private broadcast(payload: string) {
-    for (const ws of this.sockets) {
-      if (ws.readyState === OPEN) {
+    for (const ws of this.state.getWebSockets()) {
+      try {
+        ws.send(payload);
+      } catch {
         try {
-          ws.send(payload);
+          ws.close(1011, 'send failed');
         } catch {
-          this.sockets.delete(ws);
+          try {
+            ws.close(1000);
+          } catch {
+            // Already closed.
+          }
         }
       }
     }

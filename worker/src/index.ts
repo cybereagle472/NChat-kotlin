@@ -3,6 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import type { Env, Variables } from './types';
 import { verifyAccessJWT } from './lib/jwt';
 import { runBackup } from './lib/backup';
+import { runMediaCleanup } from './lib/media-cleanup';
 
 import authRoutes from './routes/auth';
 import userRoutes from './routes/users';
@@ -71,11 +72,15 @@ app.get('/realtime/connect', async (c) => {
   return stub.fetch(c.req.raw);
 });
 
-// Daily database backup cron (wrangler.toml [triggers]): dump → gzip → R2 →
-// prune by age. Attached to the default export so the runtime finds
-// `scheduled` beside `fetch`; tests call runBackup directly.
+// Daily maintenance cron (wrangler.toml [triggers], 03:17 UTC):
+//  1. Prune expired statuses + dead/expired R2 media blobs (isolated so a
+//     cleanup error can never block the daily encrypted database backup).
+//  2. Dump D1 → gzip → encrypt → R2 BACKUPS → prune old backup dumps.
 (app as unknown as {
   scheduled: (event: ScheduledController, env: Env) => Promise<unknown>;
-}).scheduled = (_event, cronEnv) => runBackup(cronEnv);
+}).scheduled = async (_event, cronEnv) => {
+  await runMediaCleanup(cronEnv).catch((err) => console.error('[cron] media cleanup threw:', err));
+  return runBackup(cronEnv);
+};
 
 export default app;
