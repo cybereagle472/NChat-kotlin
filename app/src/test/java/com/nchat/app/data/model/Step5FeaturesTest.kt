@@ -42,7 +42,7 @@ class Step5FeaturesTest {
     }
 
     @Test
-    fun messageRenderCoversViewOnceAndPolls() {
+    fun messageSnippetCoversViewOnceAndPolls() {
         val pollMsg = Message(
             id = "m1",
             chatId = "c1",
@@ -53,19 +53,19 @@ class Step5FeaturesTest {
             isMine = true,
             kind = MessageKind.Poll
         )
-        assertEquals("Poll: Movie tonight?", pollMsg.render())
+        assertEquals("Poll · Movie tonight?", pollMsg.snippet())
 
         val unopenedPhoto = pollMsg.copy(id = "m2", kind = MessageKind.Photo, text = "", viewOnce = true, viewedAt = null)
-        assertEquals("Photo (view once)", unopenedPhoto.render())
+        assertEquals("View-once photo", unopenedPhoto.snippet())
 
         val openedPhoto = unopenedPhoto.copy(viewedAt = "2026-11-29T10:00:00Z")
-        assertEquals("Opened photo", openedPhoto.render())
+        assertEquals("Opened", openedPhoto.snippet())
 
         val unopenedVideo = pollMsg.copy(id = "m3", kind = MessageKind.Video, text = "", viewOnce = true, viewedAt = null)
-        assertEquals("Video (view once)", unopenedVideo.render())
+        assertEquals("View-once video", unopenedVideo.snippet())
 
         val openedVideo = unopenedVideo.copy(viewedAt = "2026-11-29T10:00:00Z")
-        assertEquals("Opened video", openedVideo.render())
+        assertEquals("Opened", openedVideo.snippet())
     }
 
     @Test
