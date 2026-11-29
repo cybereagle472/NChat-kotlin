@@ -35,10 +35,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
@@ -176,11 +174,6 @@ fun SettingsScreen(
             return
         }
 
-        SettingsPane.Sync -> {
-            SyncCheckPane(onBack = { section = SettingsPane.Main })
-            return
-        }
-
         SettingsPane.AccountSecurity -> {
             AccountSecurityPane(onBack = { section = SettingsPane.Main })
             return
@@ -227,13 +220,6 @@ fun SettingsScreen(
             ) {
                 item(key = "account") {
                     SettingsSection {
-                        SettingsMenuItem(
-                            tone = MenuTone.Purple,
-                            icon = Icons.Rounded.Person,
-                            title = "Account",
-                            subtitle = "Profile, username, email",
-                            onClick = { section = SettingsPane.Profile }
-                        )
                         SettingsMenuItem(
                             tone = MenuTone.Indigo,
                             icon = Icons.Rounded.Security,
@@ -325,13 +311,6 @@ fun SettingsScreen(
                             icon = Icons.Rounded.Info,
                             title = "About",
                             subtitle = "Version ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}"
-                        )
-                        SettingsMenuItem(
-                            tone = MenuTone.Gray,
-                            icon = Icons.Rounded.Sync,
-                            title = "Sync check",
-                            subtitle = "What the server answers, call by call",
-                            onClick = { section = SettingsPane.Sync }
                         )
                         SettingsMenuItem(
                             tone = MenuTone.Indigo,
@@ -428,14 +407,6 @@ fun SettingsScreen(
                         Text(
                             text = "NChat v${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}",
                             fontSize = 12.sp,
-                            color = NcTheme.extra.textMuted,
-                            textAlign = TextAlign.Center
-                        )
-                        // Read-only, straight from BuildConfig: this is how you check that the
-                        // build actually received the address it was compiled with.
-                        Text(
-                            text = "Server: ${builtInServer()}",
-                            fontSize = 11.sp,
                             color = NcTheme.extra.textMuted,
                             textAlign = TextAlign.Center
                         )
@@ -843,17 +814,4 @@ private enum class MenuTone(
 }
 
 /** Which pane of Settings is showing. */
-private enum class SettingsPane { Main, Profile, AccountSecurity, Privacy, Notifications, Blocked, Chats, Storage, Backup, Appearance, Sync }
-
-
-/**
- * The host this APK was compiled against, with the scheme stripped so it reads like a name.
- *
- * It is a label, not a setting — there is no way to change it from the UI (the address is
- * baked in at build time). It exists so "did the build get my address?" has a visual answer.
- */
-private fun builtInServer(): String =
-    ServiceLocator.serverUrl
-        .removePrefix("https://")
-        .removePrefix("http://")
-        .ifEmpty { "not set in this build" }
+private enum class SettingsPane { Main, Profile, AccountSecurity, Privacy, Notifications, Blocked, Chats, Storage, Backup, Appearance }
