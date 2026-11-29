@@ -17,6 +17,7 @@ import statusRoutes from './routes/status';
 import mediaRoutes from './routes/media';
 import privacyRoutes from './routes/privacy';
 import adminRoutes from './routes/admin';
+import updateRoutes from './routes/updates';
 
 export { RealtimeRoom } from './durable-objects/RealtimeRoom';
 
@@ -24,10 +25,16 @@ const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 
 // Bound input before JSON/multipart parsing. The supported Android app limits
 // status media to 48 MiB and chat attachments to 24 MiB; allow multipart
-// overhead while keeping Worker memory use bounded.
+// overhead while keeping Worker memory use bounded. Signed release APKs
+// uploaded by CI to /updates/release/apk/* may be up to 64 MiB.
 const jsonBodyLimit = bodyLimit({ maxSize: 256 * 1024 });
 const uploadBodyLimit = bodyLimit({ maxSize: 50 * 1024 * 1024 });
-app.use('*', (c, next) => (c.req.path === '/media/upload' ? uploadBodyLimit : jsonBodyLimit)(c, next));
+const releaseApkBodyLimit = bodyLimit({ maxSize: 64 * 1024 * 1024 });
+app.use('*', (c, next) => {
+  if (c.req.path === '/media/upload') return uploadBodyLimit(c, next);
+  if (c.req.path.startsWith('/updates/release/apk/')) return releaseApkBodyLimit(c, next);
+  return jsonBodyLimit(c, next);
+});
 
 // The supported Android client is not subject to browser CORS. Do not grant
 // cross-origin browser access by default; same-origin HTTP remains available.
@@ -47,6 +54,7 @@ app.route('/status', statusRoutes);
 app.route('/media', mediaRoutes);
 app.route('/privacy', privacyRoutes);
 app.route('/admin', adminRoutes);
+app.route('/updates', updateRoutes);
 
 // WebSocket entry point: GET /realtime/connect?room=<roomId>&token=<jwt>
 // Browsers can't send an Authorization header on a WS upgrade, so the access

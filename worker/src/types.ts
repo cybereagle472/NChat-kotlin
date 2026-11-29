@@ -15,6 +15,9 @@ export interface Env {
   // different networks/behind restrictive NATs.
   CF_TURN_KEY_ID?: string;
   CF_TURN_KEY_API_TOKEN?: string;
+  // Shared secret set once in Cloudflare Worker Secrets and GitHub Actions Secrets
+  // to authorize publishing signed Android release APKs to R2 (/updates/release/*).
+  RELEASE_UPLOAD_SECRET?: string;
 }
 
 export type Variables = {

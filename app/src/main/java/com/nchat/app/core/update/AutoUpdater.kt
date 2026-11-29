@@ -56,9 +56,6 @@ sealed interface InstallResult {
  */
 object AutoUpdater {
 
-    private const val VERSION_URL =
-        "https://raw.githubusercontent.com/cybereagle472/NChat-kotlin/main/version.json"
-    private const val RELEASE_PAGE = "https://github.com/cybereagle472/NChat-kotlin/releases/latest"
     private const val APK_MIME = "application/vnd.android.package-archive"
     private const val MIN_APK_BYTES = 100_000L
     private val SIGNER_FINGERPRINT = Regex("^[0-9a-f]{64}$")
@@ -66,48 +63,59 @@ object AutoUpdater {
 
     suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
         var lastError: IOException? = null
-        for (attempt in 0 until 3) {
-            try {
-                val connection = (URL(VERSION_URL).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 10_000
-                    requestMethod = "GET"
-                    setRequestProperty("Cache-Control", "no-cache, no-store")
-                    setRequestProperty("Pragma", "no-cache")
-                    setRequestProperty("User-Agent", "NChat-Updater")
-                }
+        val manifestSources = UpdateEndpoints.manifestUrls(BuildConfig.NCHAT_API_BASE)
+        for (manifestUrl in manifestSources) {
+            var sourceError: IOException? = null
+            for (attempt in 0 until 3) {
                 try {
-                    val status = connection.responseCode
-                    if (status != HttpURLConnection.HTTP_OK) throw UpdateHttpException(status)
-                    val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                    val remoteCode = json.getInt("versionCode")
-                    if (remoteCode <= BuildConfig.VERSION_CODE) return@withContext null
-                    val signer = json.getString("signingCertSha256")
-                        .replace(":", "")
-                        .lowercase()
-                    if (!SIGNER_FINGERPRINT.matches(signer)) {
-                        throw IOException("The update manifest has an invalid signing-certificate fingerprint.")
+                    val connection = (URL(manifestUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10_000
+                        readTimeout = 10_000
+                        requestMethod = "GET"
+                        setRequestProperty("Cache-Control", "no-cache, no-store")
+                        setRequestProperty("Pragma", "no-cache")
+                        setRequestProperty("User-Agent", "NChat-Updater")
                     }
-                    val mirrors = json.optJSONArray("apkUrls")
-                    val alternatives = if (mirrors == null) emptyList() else
-                        (0 until minOf(mirrors.length(), 3)).mapNotNull { index ->
-                            mirrors.optString(index).takeIf { it.isNotBlank() }
+                    try {
+                        val status = connection.responseCode
+                        if (status != HttpURLConnection.HTTP_OK) throw UpdateHttpException(status)
+                        val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                        val remoteCode = json.getInt("versionCode")
+                        if (remoteCode <= BuildConfig.VERSION_CODE) return@withContext null
+                        val signer = json.getString("signingCertSha256")
+                            .replace(":", "")
+                            .lowercase()
+                        if (!SIGNER_FINGERPRINT.matches(signer)) {
+                            throw InvalidUpdateDownload(
+                                "The update manifest has an invalid signing-certificate fingerprint.",
+                                refusedAfterChecks = true
+                            )
                         }
-                    return@withContext UpdateInfo(
-                        versionCode = remoteCode,
-                        versionName = json.getString("versionName"),
-                        apkUrl = json.getString("apkUrl"),
-                        notes = json.optString("releaseNotes", "Performance and design improvements"),
-                        signingCertSha256 = signer,
-                        fallbackApkUrls = alternatives
-                    )
-                } finally {
-                    connection.disconnect()
+                        val mirrors = json.optJSONArray("apkUrls")
+                        val alternatives = if (mirrors == null) emptyList() else
+                            (0 until minOf(mirrors.length(), 3)).mapNotNull { index ->
+                                mirrors.optString(index).takeIf { it.isNotBlank() }
+                            }
+                        return@withContext UpdateInfo(
+                            versionCode = remoteCode,
+                            versionName = json.getString("versionName"),
+                            apkUrl = json.getString("apkUrl"),
+                            notes = json.optString("releaseNotes", "Performance and design improvements"),
+                            signingCertSha256 = signer,
+                            fallbackApkUrls = alternatives
+                        )
+                    } finally {
+                        connection.disconnect()
+                    }
+                } catch (error: IOException) {
+                    sourceError = error
+                    if (!isTransientUpdateFailure(error) || attempt == 2) break
+                    delay(600L * (attempt + 1))
                 }
-            } catch (error: IOException) {
-                lastError = error
-                if (!isTransientUpdateFailure(error) || attempt == 2) break
-                delay(600L * (attempt + 1))
+            }
+            if (sourceError != null) {
+                lastError = sourceError
+                if (!UpdateEndpoints.shouldTryFallbackManifest(sourceError)) break
             }
         }
         throw IOException("Couldn't check for updates. Try another network or open the release page in your browser.", lastError)
@@ -255,9 +263,10 @@ object AutoUpdater {
         false
     }
 
-    /** A manual route when GitHub's download endpoint is unavailable to the app. */
+    /** A manual route when direct in-app download fails. */
     fun openReleasePage(context: Context): Boolean = try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASE_PAGE)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val page = UpdateEndpoints.releasePageUrl(BuildConfig.NCHAT_API_BASE)
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         true
     } catch (_: Exception) {
         false
