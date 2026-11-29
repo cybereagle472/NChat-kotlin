@@ -51,6 +51,8 @@ class RemoteFriendRepository(
     private val blockedStore: BlockedContactsStore,
     /** Last known graph on disk, so a cold start cannot show an empty Friends tab. */
     private val cache: FriendGraphCache? = null,
+    /** Runs after a remote unblock succeeds so the chat list can immediately pull the restored thread. */
+    private val onUnblocked: () -> Unit = {},
 ) : FriendRepository {
 
     private val _friends = MutableStateFlow<List<Friend>>(emptyList())
@@ -288,13 +290,9 @@ class RemoteFriendRepository(
     }
 
     /**
-     * Blocks somebody **locally and reversibly**.
-     *
-     * `POST /friends/block` is deliberately not called: on the reference worker that route
-     * also runs `DELETE FROM friendships`, which is what makes a blocked-then-unblocked
-     * contact come back with no chat and no history. Keeping the block here means the
-     * friendship and every message stay untouched, so unblocking restores the conversation
-     * exactly where it was left.
+     * Blocks somebody reversibly (WhatsApp style): enforces the block immediately on this device
+     * and persists it via `POST /friends/block`, which pauses the friendship on the server
+     * without deleting the friendship or message history so unblocking restores chatting right away.
      */
     override fun block(id: String, name: String, avatarUrl: String?) {
         val target = id.trim()
@@ -309,11 +307,11 @@ class RemoteFriendRepository(
                     blockedAt = System.currentTimeMillis()
                 )
         )
-        // Persist remotely so the block applies to every device and is enforced by the API.
+        // Persist remotely so the block is enforced by the API across messages, calls, status and privacy.
         scope.launch {
             runCatching { api.blockUser(target) }.onFailure { error ->
-                // Keep the immediate local safety gate, but be explicit that other devices will
-                // not be protected until the server sync succeeds.
+                // Keep the immediate local safety gate, but be explicit that server enforcement
+                // will wait until the sync succeeds.
                 _actionError.value = "Block is local only until it syncs — ${error.describeAction()}"
             }
             refresh()
@@ -326,10 +324,12 @@ class RemoteFriendRepository(
         val previous = _blockedPeople.value
         persistBlocked(previous.filterNot { it.id == target })
         scope.launch {
-            runCatching { api.unblockUser(target) }.onFailure { error ->
-                persistBlocked(previous)
-                _actionError.value = "Couldn't unblock this user — ${error.describeAction()}"
-            }
+            runCatching { api.unblockUser(target) }
+                .onSuccess { onUnblocked() }
+                .onFailure { error ->
+                    persistBlocked(previous)
+                    _actionError.value = "Couldn't unblock this user — ${error.describeAction()}"
+                }
             refresh()
         }
     }

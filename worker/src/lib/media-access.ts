@@ -134,7 +134,9 @@ export function attachmentProofGuard(actor: string, proofs: string): string {
   const key = "json_extract(proof.value, '$.key')";
   const source = "json_extract(proof.value, '$.source')";
   const friend = (owner: string) => `EXISTS (SELECT 1 FROM friendships f WHERE
-    (f.user1_id = ${owner} AND f.user2_id = ${actor}) OR (f.user1_id = ${actor} AND f.user2_id = ${owner}))`;
+    ((f.user1_id = ${owner} AND f.user2_id = ${actor}) OR (f.user1_id = ${actor} AND f.user2_id = ${owner}))
+    AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE
+      (b.user_id = ${owner} AND b.blocked_user_id = ${actor}) OR (b.user_id = ${actor} AND b.blocked_user_id = ${owner})))`;
   const trusted = (kind: string, id: string) => `EXISTS (SELECT 1 FROM trusted_media_references r
     WHERE r.file_path = ${key} AND r.kind = '${kind}' AND r.reference_id = ${id})`;
   return `NOT EXISTS (SELECT 1 FROM json_each(${proofs}) proof WHERE NOT EXISTS (

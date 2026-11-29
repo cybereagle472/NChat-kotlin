@@ -774,6 +774,7 @@ object ServiceLocator {
             scope = appScope,
             blockedStore = blockedStore,
             cache = friendCache,
+            onUnblocked = { chatRepository.refresh() },
         )
     }
     val statusRepository: StatusRepository by lazy {

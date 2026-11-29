@@ -120,6 +120,8 @@ fun SettingsScreen(
                 onBack = { section = SettingsPane.Main },
                 onLastSeenChange = { preferences.setLastSeen(privacy.lastSeen.next()) },
                 onProfilePhotoChange = { preferences.setProfilePhoto(privacy.profilePhoto.next()) },
+                onAboutChange = { preferences.setAbout(privacy.about.next()) },
+                onStatusChange = { preferences.setStatus(privacy.status.next()) },
                 onReadReceiptsChange = preferences::setReadReceipts,
                 onOnlineStatusChange = preferences::setOnlineStatus
             )
@@ -267,14 +269,33 @@ fun SettingsScreen(
                             subtitle = BackupText.SUBTITLE,
                             onClick = { section = SettingsPane.Backup }
                         )
-                        SettingsMenuItem(MenuTone.Teal, Icons.Rounded.Palette, "Appearance", "Theme, dark mode")
-                        SettingsMenuItem(MenuTone.Indigo, Icons.Rounded.Language, "Language", "English", last = true)
+                        SettingsMenuItem(
+                            tone = MenuTone.Teal,
+                            icon = Icons.Rounded.Palette,
+                            title = "Appearance",
+                            subtitle = "Theme, dark mode",
+                            onClick = { NcToaster.show("Appearance settings coming soon") }
+                        )
+                        SettingsMenuItem(
+                            tone = MenuTone.Indigo,
+                            icon = Icons.Rounded.Language,
+                            title = "Language",
+                            subtitle = "English",
+                            onClick = { NcToaster.show("More languages coming soon") },
+                            last = true
+                        )
                     }
                 }
 
                 item(key = "support") {
                     SettingsSection {
-                        SettingsMenuItem(MenuTone.Cyan, Icons.Rounded.HelpOutline, "Help", "FAQ, contact us, privacy policy")
+                        SettingsMenuItem(
+                            tone = MenuTone.Cyan,
+                            icon = Icons.Rounded.HelpOutline,
+                            title = "Help",
+                            subtitle = "FAQ, contact us, privacy policy",
+                            onClick = { NcToaster.show("Help & FAQ coming soon") }
+                        )
                         SettingsMenuItem(
                             tone = MenuTone.Gray,
                             icon = Icons.Rounded.Info,
