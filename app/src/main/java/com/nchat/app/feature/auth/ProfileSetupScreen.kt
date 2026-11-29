@@ -72,15 +72,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import com.nchat.app.network.ApiException
+import com.nchat.app.core.designsystem.NcTheme
 import com.nchat.app.core.util.ImageCrop
 import com.nchat.app.feature.profile.ImageCropperScreen
 import com.nchat.app.feature.profile.ProfileAvatar
 import com.nchat.app.data.ServiceLocator
 
-private val Slate900 = Color(0xFF0F172A)
-private val Slate500 = Color(0xFF64748B)
-private val Slate400 = Color(0xFF94A3B8)
-private val Violet600 = Color(0xFF7C3AED)
+private val Slate900: Color
+    @Composable get() = NcTheme.extra.textPrimary
+private val Slate500: Color
+    @Composable get() = NcTheme.extra.textTertiary
+private val Slate400: Color
+    @Composable get() = NcTheme.extra.textMuted
+private val Violet600: Color
+    @Composable get() = NcTheme.extra.accentText
 
 /**
  * `ProfileSetup.tsx`: the "One last step / Create your profile" screen shown right after
@@ -201,13 +206,14 @@ fun ProfileSetupScreen(
                 .padding(horizontal = 16.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.Center
         ) {
+            val extra = NcTheme.extra
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .shadow(18.dp, RoundedCornerShape(32.dp))
                     .clip(RoundedCornerShape(32.dp))
-                    .background(Color(0xCCFFFFFF))
-                    .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(32.dp))
+                    .background(extra.sectionFill)
+                    .border(1.dp, extra.sectionBorder, RoundedCornerShape(32.dp))
                     .padding(horizontal = 24.dp, vertical = 28.dp)
             ) {
                 Row(
@@ -567,8 +573,8 @@ private fun SetupField(
                 .fillMaxWidth()
                 .height(50.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color.White)
-                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(16.dp))
+                .background(NcTheme.extra.surfaceMuted)
+                .border(1.dp, NcTheme.extra.inputBorder, RoundedCornerShape(16.dp))
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

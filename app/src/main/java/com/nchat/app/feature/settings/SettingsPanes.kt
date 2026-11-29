@@ -80,18 +80,28 @@ import androidx.compose.ui.text.input.VisualTransformation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.nchat.app.data.repository.ActiveSession
+import com.nchat.app.data.repository.AppearanceSettings
 import com.nchat.app.data.repository.AuthResult
+import com.nchat.app.data.repository.DarkStyle
 import com.nchat.app.data.repository.NotificationSettings
 import com.nchat.app.data.repository.PrivacySettings
+import com.nchat.app.data.repository.ThemeMode
 import com.nchat.app.data.repository.validatePasswordChange
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.LightMode
 
-private val PaneTitle = Color(0xFF1E293B)
-private val PaneBody = Color(0xFF64748B)
-private val PaneValue = Color(0xFF7C3AED)
+private val PaneTitle: Color
+    @Composable get() = NcTheme.extra.textPrimary
+private val PaneBody: Color
+    @Composable get() = NcTheme.extra.textTertiary
+private val PaneValue: Color
+    @Composable get() = NcTheme.extra.accentText
 
 /** Shared chrome for the settings sub-pages: gradient header with a back pill + list body. */
 @Composable
@@ -166,9 +176,20 @@ private fun SettingsPaneScaffold(
     }
 }
 
-/** White glass card that groups related rows. */
+/** Glass card that groups related rows with a specular vertical rim in Dark Mode. */
 @Composable
 private fun PaneSection(title: String? = null, content: @Composable () -> Unit) {
+    val extra = NcTheme.extra
+    val shape = RoundedCornerShape(16.dp)
+    val borderMod = if (extra.isDark) {
+        Modifier.border(
+            1.dp,
+            Brush.verticalGradient(listOf(extra.glassSheenTop, extra.glassSheenBottom)),
+            shape
+        )
+    } else {
+        Modifier.border(1.dp, extra.sectionBorder, shape)
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         if (title != null) {
             Text(
@@ -183,9 +204,9 @@ private fun PaneSection(title: String? = null, content: @Composable () -> Unit) 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xCCFFFFFF))
-                .border(1.dp, Color(0xCCFFFFFF), RoundedCornerShape(16.dp))
+                .clip(shape)
+                .background(extra.sectionFill)
+                .then(borderMod)
         ) {
             content()
         }
@@ -251,7 +272,7 @@ private fun SettingRow(
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
                     contentDescription = null,
-                    tint = Color(0xFFCBD5E1),
+                    tint = NcTheme.extra.textMuted,
                     modifier = Modifier
                         .padding(start = 6.dp)
                         .size(18.dp)
@@ -262,7 +283,7 @@ private fun SettingRow(
             HorizontalDivider(
                 modifier = Modifier.padding(start = 14.dp),
                 thickness = 1.dp,
-                color = Color(0xFFF1F5F9)
+                color = NcTheme.extra.divider
             )
         }
     }
@@ -309,7 +330,7 @@ private fun SwitchRow(
             HorizontalDivider(
                 modifier = Modifier.padding(start = 14.dp),
                 thickness = 1.dp,
-                color = Color(0xFFF1F5F9)
+                color = NcTheme.extra.divider
             )
         }
     }
@@ -671,12 +692,13 @@ fun BlockedUsersPane(
     ) {
         if (blockedPeople.isEmpty()) {
             item(key = "blocked-empty") {
+                val extra = NcTheme.extra
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0x99FFFFFF))
-                        .border(1.dp, Color(0x99FFFFFF), RoundedCornerShape(16.dp))
+                        .background(extra.sectionFill)
+                        .border(1.dp, extra.sectionBorder, RoundedCornerShape(16.dp))
                         .padding(vertical = 40.dp, horizontal = NcSpace.lg),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -684,13 +706,13 @@ fun BlockedUsersPane(
                         modifier = Modifier
                             .size(56.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFF3E8FF)),
+                            .background(extra.accentSurface),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Block,
                             contentDescription = null,
-                            tint = Color(0xFF9333EA),
+                            tint = extra.accentText,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -757,7 +779,7 @@ fun BlockedUsersPane(
                             HorizontalDivider(
                                 modifier = Modifier.padding(start = 66.dp),
                                 thickness = 1.dp,
-                                color = Color(0xFFF1F5F9)
+                                color = NcTheme.extra.divider
                             )
                         }
                     }
@@ -777,7 +799,8 @@ fun BlockedUsersPane(
     }
 }
 
-private val PaneColorAccent = Color(0xFF7C3AED)
+private val PaneColorAccent: Color
+    @Composable get() = NcTheme.extra.accentText
 
 /**
  * Settings ▸ Sync check.
@@ -936,7 +959,7 @@ fun SyncCheckPane(onBack: () -> Unit) {
                         .fillMaxWidth()
                         .padding(top = 6.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0x99FFFFFF))
+                        .background(NcTheme.extra.surfaceMuted)
                         .padding(10.dp)
                 )
             }
@@ -1002,12 +1025,13 @@ fun ChatsPane(onBack: () -> Unit) {
                             modifier = Modifier
                                 .widthIn(max = 190.dp)
                                 .clip(RoundedCornerShape(14.dp, 14.dp, 14.dp, 4.dp))
-                                .background(Color.White)
+                                .background(NcTheme.extra.bubbleIncoming)
+                                .border(1.dp, NcTheme.extra.bubbleIncomingBorder, RoundedCornerShape(14.dp, 14.dp, 14.dp, 4.dp))
                                 .padding(horizontal = 10.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = "How does this one look?",
-                                color = Color(0xFF1E293B),
+                                color = NcTheme.extra.bubbleIncomingText,
                                 fontSize = 12.sp
                             )
                         }
@@ -1350,13 +1374,14 @@ private fun PassphraseField(label: String, value: String, shown: Boolean, enable
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(start = 2.dp, bottom = 4.dp)
         )
+        val extra = NcTheme.extra
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(46.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFFF9FAFB))
-                .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(12.dp))
+                .background(extra.surfaceMuted)
+                .border(1.dp, extra.inputBorder, RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp),
             contentAlignment = Alignment.CenterStart
         ) {
@@ -1383,6 +1408,7 @@ private fun BackupNote(text: String) {
 /** What the last backup or restore came to. */
 @Composable
 private fun BackupNotice(text: String) {
+    val extra = NcTheme.extra
     Text(
         text = text,
         color = PaneTitle,
@@ -1393,7 +1419,7 @@ private fun BackupNotice(text: String) {
             .fillMaxWidth()
             .padding(top = 10.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFFF3E8FF))
+            .background(extra.accentSurface)
             .padding(10.dp)
     )
 }
@@ -1591,7 +1617,7 @@ fun AccountSecurityPane(onBack: () -> Unit) {
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(6.dp))
-                                                    .background(Color(0xFFF3E8FF))
+                                                    .background(NcTheme.extra.accentSurface)
                                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
@@ -1631,17 +1657,19 @@ fun AccountSecurityPane(onBack: () -> Unit) {
                                 }
                             }
                             if (index < sessions.lastIndex) {
-                                HorizontalDivider(thickness = 1.dp, color = Color(0xFFF1F5F9))
+                                HorizontalDivider(thickness = 1.dp, color = NcTheme.extra.divider)
                             }
                         }
 
                         if (sessions.count { !it.isCurrent } > 0) {
                             Spacer(Modifier.height(10.dp))
+                            val extra = NcTheme.extra
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFFFEE2E2))
+                                    .background(extra.dangerSurface)
+                                    .border(1.dp, extra.dangerBorder, RoundedCornerShape(12.dp))
                                     .clickable(enabled = !revokingOthers) {
                                         scope.launch {
                                             revokingOthers = true
@@ -1660,7 +1688,7 @@ fun AccountSecurityPane(onBack: () -> Unit) {
                             ) {
                                 Text(
                                     text = if (revokingOthers) "Signing out other sessions…" else "Sign out all other sessions",
-                                    color = Color(0xFFDC2626),
+                                    color = extra.dangerText,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1800,4 +1828,280 @@ fun AccountSecurityPane(onBack: () -> Unit) {
 private fun formatSessionTimestamp(raw: String): String {
     val clean = raw.trim().replace('T', ' ').removeSuffix("Z")
     return if (clean.length >= 16) clean.substring(0, 16) + " UTC" else clean.ifEmpty { "recently" }
+}
+
+/**
+ * Settings ▸ Appearance: System / Light / Dark selector plus Obsidian Aurora vs AMOLED Black
+ * glassmorphism styles, with a live mini chat preview card that updates on every tap.
+ */
+@Composable
+fun AppearancePane(
+    settings: AppearanceSettings,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onDarkStyleChange: (DarkStyle) -> Unit,
+    onBack: () -> Unit
+) {
+    val extra = NcTheme.extra
+
+    SettingsPaneScaffold(
+        title = "Appearance",
+        subtitle = "Theme & glassmorphic dark mode",
+        onBack = onBack
+    ) {
+        item(key = "live-preview") {
+            PaneSection(title = "Live preview") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(174.dp)
+                        .background(Brush.linearGradient(extra.bodyGradient))
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Mini brand glass header bar
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Brush.linearGradient(extra.brandGradient))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.24f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("N", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Column(modifier = Modifier.padding(start = 10.dp)) {
+                                Text(
+                                    text = "NChat Preview",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (extra.isDark) settings.darkStyle.label else "Light Violet Glass",
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+
+                        // Sample incoming & outgoing bubbles over the active backdrop
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 220.dp)
+                                    .clip(RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp))
+                                    .background(extra.bubbleIncoming)
+                                    .border(
+                                        1.dp,
+                                        extra.bubbleIncomingBorder,
+                                        RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp)
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "This frosted midnight glass looks awesome ✨",
+                                    color = extra.bubbleIncomingText,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .widthIn(max = 210.dp)
+                                    .clip(RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp))
+                                    .background(Brush.linearGradient(extra.bubbleMineGradient))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Zero compromise on beauty!",
+                                    color = Color.White,
+                                    fontSize = 12.sp
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.DoneAll,
+                                    contentDescription = "Read",
+                                    tint = Color(0xFFE0F2FE),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "theme-mode") {
+            PaneSection(title = "Theme mode") {
+                ThemeMode.entries.forEachIndexed { index, mode ->
+                    val selected = settings.themeMode == mode
+                    val icon = when (mode) {
+                        ThemeMode.System -> Icons.Rounded.BrightnessAuto
+                        ThemeMode.Light -> Icons.Rounded.LightMode
+                        ThemeMode.Dark -> Icons.Rounded.DarkMode
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onThemeModeChange(mode)
+                                NcToaster.show("Theme: ${mode.label}")
+                            }
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (selected) extra.accentSurface else extra.surfaceMuted)
+                                .border(
+                                    1.dp,
+                                    if (selected) extra.accentText.copy(alpha = 0.55f) else extra.divider,
+                                    RoundedCornerShape(11.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (selected) extra.accentText else extra.textTertiary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 12.dp)
+                        ) {
+                            Text(
+                                text = mode.label,
+                                color = PaneTitle,
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                            Text(
+                                text = mode.subtitle,
+                                color = PaneBody,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                        if (selected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(extra.brandGradient)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (index != ThemeMode.entries.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 64.dp),
+                            thickness = 1.dp,
+                            color = extra.divider
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "dark-style") {
+            PaneSection(title = "Dark glass style") {
+                Column(
+                    modifier = Modifier.padding(NcSpace.md),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    DarkStyle.entries.forEach { style ->
+                        val selected = settings.darkStyle == style
+                        val swatchColors = when (style) {
+                            DarkStyle.Aurora -> listOf(Color(0xFF070514), Color(0xFF1F1147), Color(0xFF7C3AED))
+                            DarkStyle.Amoled -> listOf(Color(0xFF000000), Color(0xFF090514), Color(0xFFA78BFA))
+                        }
+                        val cardShape = RoundedCornerShape(14.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .background(if (selected) extra.accentSurface else extra.surfaceMuted)
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) extra.accentText else extra.divider,
+                                    shape = cardShape
+                                )
+                                .clickable {
+                                    onDarkStyleChange(style)
+                                    NcToaster.show("Dark style: ${style.label}")
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(swatchColors))
+                                    .border(1.5.dp, Color(0x80DDD6FE), CircleShape)
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 12.dp)
+                            ) {
+                                Text(
+                                    text = style.label,
+                                    color = PaneTitle,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = style.subtitle,
+                                    color = PaneBody,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                            if (selected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.linearGradient(extra.brandGradient)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

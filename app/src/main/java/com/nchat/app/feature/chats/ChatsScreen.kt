@@ -330,7 +330,8 @@ private fun ArchivedRow(count: Int, onOpen: () -> Unit) {
             .fillMaxWidth()
             .padding(bottom = NcSpace.sm)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.7f))
+            .background(extra.rowFill)
+            .border(1.dp, extra.rowBorder, RoundedCornerShape(16.dp))
             .clickable(onClick = onOpen)
             .padding(horizontal = NcSpace.md, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -459,7 +460,8 @@ private fun ArchivedChatsDialog(
         Column(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(Color.White)
+                .background(extra.surfaceElevated)
+                .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
                 .padding(vertical = NcSpace.md),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -918,24 +920,26 @@ private fun KindIcon(kind: MessageKind) {
  */
 @Composable
 private fun SyncErrorBanner(message: String, onRetry: () -> Unit) {
+    val extra = NcTheme.extra
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = NcSpace.md, vertical = NcSpace.xs)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFFFFF1F2))
+            .background(extra.dangerSurface)
+            .border(1.dp, extra.dangerBorder, RoundedCornerShape(14.dp))
             .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = message,
-            color = Color(0xFFB91C1C),
+            color = extra.dangerText,
             fontSize = 11.sp,
             lineHeight = 15.sp,
             modifier = Modifier.weight(1f)
         )
         TextButton(onClick = onRetry) {
-            Text(text = "Retry", color = Color(0xFFB91C1C), fontSize = 11.sp)
+            Text(text = "Retry", color = extra.dangerText, fontSize = 11.sp)
         }
     }
 }

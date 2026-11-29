@@ -88,7 +88,7 @@ fun ProfileViewScreen(
     val friendGraph by ServiceLocator.friendRepository.friends.collectAsStateWithLifecycle()
     val isFriend = id.isNotBlank() && friendGraph.any { it.id == id && it.relation == FriendRelation.Friend }
 
-    Column(modifier = modifier.fillMaxSize().background(Color.White)) {
+    Column(modifier = modifier.fillMaxSize().background(Brush.linearGradient(extra.bodyGradient))) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -150,7 +150,7 @@ fun ProfileViewScreen(
                             Text(
                                 text = "Unfriend",
                                 fontSize = 14.sp,
-                                color = Color(0xFF334155)
+                                color = extra.textPrimary
                             )
                         },
                         leadingIcon = {
@@ -173,7 +173,7 @@ fun ProfileViewScreen(
                             Text(
                                 text = if (blocked) "Unblock user" else "Block user",
                                 fontSize = 14.sp,
-                                color = if (blocked) Color(0xFF16A34A) else Color(0xFF334155)
+                                color = if (blocked) Color(0xFF22C55E) else extra.textPrimary
                             )
                         },
                         leadingIcon = {
@@ -250,13 +250,13 @@ fun ProfileViewScreen(
                     text = "You blocked $name",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color(0xFFDC2626),
+                    color = extra.dangerText,
                     modifier = Modifier
                         .padding(horizontal = NcSpace.xl, vertical = NcSpace.lg)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFFFEF2F2))
-                        .border(1.dp, Color(0xFFFEE2E2), RoundedCornerShape(16.dp))
+                        .background(extra.dangerSurface)
+                        .border(1.dp, extra.dangerBorder, RoundedCornerShape(16.dp))
                         .padding(NcSpace.md),
                     textAlign = TextAlign.Center
                 )
@@ -267,20 +267,21 @@ fun ProfileViewScreen(
                     .padding(horizontal = NcSpace.xl, vertical = NcSpace.lg)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFFF8FAFC))
+                    .background(extra.sectionFill)
+                    .border(1.dp, extra.sectionBorder, RoundedCornerShape(16.dp))
                     .padding(NcSpace.lg)
             ) {
                 Text(
                     text = "ABOUT",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF94A3B8),
+                    color = extra.textMuted,
                     letterSpacing = 0.6.sp
                 )
                 Text(
                     text = about,
                     fontSize = 14.sp,
-                    color = Color(0xFF334155),
+                    color = extra.textPrimary,
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
@@ -302,6 +303,7 @@ fun ProfileViewScreen(
 
 @Composable
 private fun ProfileAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val extra = NcTheme.extra
     val interaction = rememberPressSource()
     Column(
         modifier = Modifier.padding(horizontal = NcSpace.lg),
@@ -313,7 +315,8 @@ private fun ProfileAction(icon: ImageVector, label: String, onClick: () -> Unit)
                 .size(48.dp)
                 .pressFeedback(interaction)
                 .clip(CircleShape)
-                .background(Color(0xFFEDE9FE))
+                .background(extra.accentSurface)
+                .border(1.dp, extra.accentText.copy(alpha = 0.3f), CircleShape)
                 .clickable(
                     interactionSource = interaction,
                     indication = null,

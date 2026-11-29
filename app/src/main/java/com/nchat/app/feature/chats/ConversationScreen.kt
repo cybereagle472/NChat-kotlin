@@ -725,7 +725,8 @@ fun ConversationScreen(
                                 modifier = Modifier
                                     .shadow(1.dp, RoundedCornerShape(16.dp))
                                     .clip(RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp))
-                                    .background(Color.White)
+                                    .background(NcTheme.extra.bubbleIncoming)
+                                    .border(1.dp, NcTheme.extra.bubbleIncomingBorder, RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp))
                                     .padding(horizontal = 14.dp, vertical = 12.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -734,7 +735,7 @@ fun ConversationScreen(
                                             text = "$typingMember is typing",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
-                                            color = Color(0xFF7C3AED),
+                                            color = NcTheme.extra.typing,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1467,34 +1468,36 @@ private fun EditMessageDialog(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
+            val extra = NcTheme.extra
             Column(
                 modifier = Modifier
                     .padding(horizontal = NcSpace.xxl)
                     .fillMaxWidth()
                     .shadow(20.dp, RoundedCornerShape(20.dp))
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color.White)
+                    .background(extra.surfaceElevated)
+                    .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
                     .padding(NcSpace.lg)
             ) {
                 Text(
                     text = "Edit message",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E293B)
+                    color = extra.textPrimary
                 )
                 Box(
                     modifier = Modifier
                         .padding(top = NcSpace.md)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFFF8FAFC))
-                        .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                        .background(extra.surfaceMuted)
+                        .border(1.dp, extra.inputBorder, RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     BasicTextField(
                         value = draft,
                         onValueChange = { if (it.length <= 1_024) draft = it },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFF1E293B)),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = extra.textPrimary),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
@@ -1510,7 +1513,7 @@ private fun EditMessageDialog(
                         text = "Cancel",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF64748B),
+                        color = extra.textTertiary,
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onDismiss)
@@ -1572,21 +1575,22 @@ private fun UnreadDivider() {
 /** Floating glass pill that returns the reader to the newest message. */
 @Composable
 private fun ScrollToLatestButton(onClick: () -> Unit) {
+    val extra = NcTheme.extra
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(42.dp)
             .shadow(6.dp, CircleShape)
             .clip(CircleShape)
-            .background(Color.White)
-            .border(1.dp, Color(0x140F172A), CircleShape)
+            .background(extra.surfaceElevated)
+            .border(1.dp, extra.glassBorder, CircleShape)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = Icons.Rounded.KeyboardArrowDown,
             contentDescription = "Jump to latest",
-            tint = Color(0xFF7C3AED),
+            tint = extra.accentText,
             modifier = Modifier.size(22.dp)
         )
     }
@@ -1595,6 +1599,7 @@ private fun ScrollToLatestButton(onClick: () -> Unit) {
 /** Prompt shown in a conversation that has no messages yet. */
 @Composable
 private fun EmptyConversation(title: String, modifier: Modifier = Modifier) {
+    val extra = NcTheme.extra
     Column(
         modifier = modifier.padding(horizontal = NcSpace.xxl),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1604,7 +1609,7 @@ private fun EmptyConversation(title: String, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .size(72.dp)
                 .clip(RoundedCornerShape(20.dp))
-                .background(Brush.linearGradient(NcTheme.extra.brandGradient)),
+                .background(Brush.linearGradient(extra.brandGradient)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1616,14 +1621,14 @@ private fun EmptyConversation(title: String, modifier: Modifier = Modifier) {
         }
         Text(
             text = "Start the conversation",
-            color = Color(0xFF1E293B),
+            color = extra.textPrimary,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(top = NcSpace.md)
         )
         Text(
             text = "Say hello to $title",
-            color = Color(0xFF64748B),
+            color = extra.textTertiary,
             fontSize = 12.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 4.dp)
@@ -1658,13 +1663,15 @@ private fun DeleteMessageDialog(
                 ),
             contentAlignment = Alignment.Center
         ) {
+            val extra = NcTheme.extra
             Column(
                 modifier = Modifier
                     .padding(horizontal = 20.dp)
                     .fillMaxWidth()
                     .shadow(16.dp, RoundedCornerShape(20.dp))
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color.White)
+                    .background(extra.surfaceElevated)
+                    .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
                     .padding(NcSpace.lg),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -1672,13 +1679,13 @@ private fun DeleteMessageDialog(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFFEE2E2)),
+                        .background(extra.dangerSurface),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Delete,
                         contentDescription = null,
-                        tint = Color(0xFFEF4444),
+                        tint = extra.dangerText,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1932,7 +1939,7 @@ private fun PinnedBanner(message: Message, onOpen: () -> Unit, onClose: () -> Un
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFFF5F3FF))
+            .background(extra.accentSurface)
             .clickable(onClick = onOpen)
             .padding(start = NcSpace.md, end = NcSpace.sm, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2023,7 +2030,8 @@ private fun MessageInfoDialog(
         Column(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(Color.White)
+                .background(extra.surfaceElevated)
+                .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
                 .padding(NcSpace.lg)
         ) {
             Text(
@@ -2115,7 +2123,8 @@ private fun DeleteMessagesDialog(
         Column(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(Color.White)
+                .background(extra.surfaceElevated)
+                .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
                 .padding(vertical = NcSpace.lg),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -2195,7 +2204,7 @@ private fun BlockedComposerBar(name: String, onUnblock: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.White)
+            .background(extra.surfaceElevated)
             .padding(horizontal = NcSpace.lg, vertical = NcSpace.md),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NcSpace.md)
@@ -2221,12 +2230,12 @@ private fun BlockedComposerBar(name: String, onUnblock: () -> Unit) {
         }
         Text(
             text = "Unblock",
-            color = Color(0xFF7C3AED),
+            color = extra.accentText,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFFF3E8FF))
+                .background(extra.accentSurface)
                 .clickable(onClick = onUnblock)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         )
@@ -2671,8 +2680,8 @@ private fun ReplyComposerStrip(quoted: Message, onCancel: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xF2FFFFFF))
-            .border(1.dp, extra.rowBorder, RoundedCornerShape(16.dp))
+            .background(extra.surfaceElevated)
+            .border(1.dp, extra.glassBorder, RoundedCornerShape(16.dp))
             .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
@@ -2723,11 +2732,13 @@ private fun ReplyComposerStrip(quoted: Message, onCancel: () -> Unit) {
 /** The small list of members that appears while an `@name` is being typed. */
 @Composable
 private fun MentionSuggestions(names: List<String>, onPick: (String) -> Unit) {
+    val extra = NcTheme.extra
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White)
+            .background(extra.surfaceElevated)
+            .border(1.dp, extra.glassBorder, RoundedCornerShape(14.dp))
             .padding(vertical = 4.dp)
     ) {
         names.forEach { name ->
@@ -2759,12 +2770,14 @@ private fun MediaPopup(
     onCamera: () -> Unit = {},
     onLocation: () -> Unit = {}
 ) {
+    val extra = NcTheme.extra
     Column(
         modifier = Modifier
             .width(180.dp)
             .shadow(12.dp, RoundedCornerShape(20.dp))
             .clip(RoundedCornerShape(20.dp))
-            .background(Color.White)
+            .background(extra.surfaceElevated)
+            .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
     ) {
         MediaOption(
             label = "Camera",
@@ -2838,7 +2851,7 @@ private fun MediaOption(
             text = label,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-            color = Color(0xFF374151)
+            color = NcTheme.extra.textPrimary
         )
     }
 }

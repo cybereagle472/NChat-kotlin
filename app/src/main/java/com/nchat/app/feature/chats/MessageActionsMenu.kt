@@ -171,15 +171,15 @@ fun MessageActionMenu(
                     modifier = Modifier
                         .shadow(16.dp, RoundedCornerShape(16.dp))
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White)
-                        .border(1.dp, Color(0x14000000), RoundedCornerShape(16.dp))
+                        .background(extra.surfaceElevated)
+                        .border(1.dp, extra.glassBorder, RoundedCornerShape(16.dp))
                 ) {
                     ReactionStrip(
                         onReact = onReact,
                         reactedEmojis = reactedEmojis,
                         onShowAllReactions = onShowAllReactions
                     )
-                    HorizontalDivider(thickness = 1.dp, color = Color(0xFFF1F5F9))
+                    HorizontalDivider(thickness = 1.dp, color = extra.divider)
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
                         if (showReply) {
                             MenuAction(Icons.Rounded.Reply, "Reply", extra.textSecondary, onClick = onReply)
@@ -334,6 +334,7 @@ fun ReactionPickerSheet(
                     )
             )
 
+            val extra = NcTheme.extra
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -344,7 +345,7 @@ fun ReactionPickerSheet(
                     }
                     .shadow(18.dp, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(Color.White)
+                    .background(extra.surfaceElevated)
                     .navigationBarsPadding()
             ) {
                 Row(
@@ -357,7 +358,7 @@ fun ReactionPickerSheet(
                         text = "Reactions",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = NcTheme.extra.textSecondary,
+                        color = extra.textSecondary,
                         modifier = Modifier.weight(1f)
                     )
                     Box(
@@ -370,12 +371,12 @@ fun ReactionPickerSheet(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close reactions",
-                            tint = NcTheme.extra.textTertiary,
+                            tint = extra.textTertiary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-                HorizontalDivider(thickness = 1.dp, color = Color(0xFFF1F5F9))
+                HorizontalDivider(thickness = 1.dp, color = extra.divider)
 
                 Column(modifier = Modifier.padding(NcSpace.md)) {
                     AllReactions.chunked(8).forEach { row ->
@@ -388,7 +389,7 @@ fun ReactionPickerSheet(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             if (emoji in reactedEmojis) {
-                                                Color(0xFFEDE9FE)
+                                                extra.accentSurface
                                             } else {
                                                 Color.Transparent
                                             }

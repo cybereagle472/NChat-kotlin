@@ -107,6 +107,7 @@ private fun GroupSenderAvatar(name: String) {
 /** Glass pill that separates messages by day. */
 @Composable
 fun DateSeparatorPill(label: String, modifier: Modifier = Modifier) {
+    val extra = NcTheme.extra
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -115,16 +116,16 @@ fun DateSeparatorPill(label: String, modifier: Modifier = Modifier) {
     ) {
         Box(
             modifier = Modifier
-                .shadow(1.dp, RoundedCornerShape(10.dp))
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0x38FFFFFF))
+                .background(extra.glassFill)
+                .border(1.dp, extra.glassBorder, RoundedCornerShape(10.dp))
                 .padding(horizontal = 14.dp, vertical = 5.dp)
         ) {
             Text(
                 text = label,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = NcTheme.extra.textTertiary
+                color = extra.textTertiary
             )
         }
     }
@@ -287,7 +288,11 @@ fun MessageBubble(
                     }
                 )
                 .then(
-                    if (mine) Modifier else Modifier.border(1.dp, Color(0x120F172A), bubbleShape)
+                    if (mine) {
+                        if (extra.isDark) Modifier.border(1.dp, Color(0x33FFFFFF), bubbleShape) else Modifier
+                    } else {
+                        Modifier.border(1.dp, extra.bubbleIncomingBorder, bubbleShape)
+                    }
                 )
                 .then(
                     if (selected || highlighted) {

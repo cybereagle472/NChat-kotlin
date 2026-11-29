@@ -46,15 +46,34 @@ data class NotificationSettings(
     val background: Boolean = true
 )
 
+/** Which light/dark mode the app renders in; device-local. */
+enum class ThemeMode(val label: String, val subtitle: String) {
+    System("System", "Matches your phone setting"),
+    Light("Light", "Bright violet glass"),
+    Dark("Dark", "Midnight aurora glass")
+}
+
+/** Visual style used whenever Dark Mode is active; device-local. */
+enum class DarkStyle(val label: String, val subtitle: String) {
+    Aurora("Obsidian Aurora", "Deep indigo glass with violet nebulae"),
+    Amoled("AMOLED Black", "True pitch black with luminous violet rims")
+}
+
+data class AppearanceSettings(
+    val themeMode: ThemeMode = ThemeMode.System,
+    val darkStyle: DarkStyle = DarkStyle.Aurora
+)
+
 /**
- * Privacy tiers and notification preferences.
+ * Privacy tiers, notification switches, and device-local appearance preferences.
  *
  * Privacy is the backend's (`/privacy`) — it decides what other people's clients may see, so
- * it has to live on the server. Notifications are per-device by nature and stay local.
+ * it has to live on the server. Notifications and appearance are per-device by nature and stay local.
  */
 interface PreferencesRepository {
     val privacy: StateFlow<PrivacySettings>
     val notifications: StateFlow<NotificationSettings>
+    val appearance: StateFlow<AppearanceSettings>
 
     fun setLastSeen(value: Visibility)
     fun setProfilePhoto(value: Visibility)
@@ -72,6 +91,9 @@ interface PreferencesRepository {
     fun setSound(enabled: Boolean)
     fun setVibrate(enabled: Boolean)
     fun setBackgroundNotifications(enabled: Boolean)
+
+    fun setThemeMode(mode: ThemeMode) = Unit
+    fun setDarkStyle(style: DarkStyle) = Unit
 }
 
 class LocalPreferencesRepository(context: Context) : PreferencesRepository {
@@ -112,6 +134,16 @@ class LocalPreferencesRepository(context: Context) : PreferencesRepository {
         )
     )
     override val notifications: StateFlow<NotificationSettings> = _notifications.asStateFlow()
+
+    private val _appearance = MutableStateFlow(
+        AppearanceSettings(
+            themeMode = runCatching { prefs.getString(KEY_THEME_MODE, null)?.let(ThemeMode::valueOf) }.getOrNull()
+                ?: ThemeMode.System,
+            darkStyle = runCatching { prefs.getString(KEY_DARK_STYLE, null)?.let(DarkStyle::valueOf) }.getOrNull()
+                ?: DarkStyle.Aurora
+        )
+    )
+    override val appearance: StateFlow<AppearanceSettings> = _appearance.asStateFlow()
 
     override fun setLastSeen(value: Visibility) {
         prefs.edit().putString(KEY_LAST_SEEN, value.name).apply()
@@ -189,6 +221,18 @@ class LocalPreferencesRepository(context: Context) : PreferencesRepository {
         const val KEY_NOTIF_SOUND = "notif_sound"
         const val KEY_NOTIF_VIBRATE = "notif_vibrate"
         const val KEY_NOTIF_BACKGROUND = "notif_background"
+        const val KEY_THEME_MODE = "appearance_theme_mode"
+        const val KEY_DARK_STYLE = "appearance_dark_style"
+    }
+
+    override fun setThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+        _appearance.update { it.copy(themeMode = mode) }
+    }
+
+    override fun setDarkStyle(style: DarkStyle) {
+        prefs.edit().putString(KEY_DARK_STYLE, style.name).apply()
+        _appearance.update { it.copy(darkStyle = style) }
     }
 }
 
@@ -216,6 +260,7 @@ class RemotePreferencesRepository(
     override val privacy: StateFlow<PrivacySettings> = _privacy.asStateFlow()
 
     override val notifications: StateFlow<NotificationSettings> = local.notifications
+    override val appearance: StateFlow<AppearanceSettings> = local.appearance
 
     init {
         scope.launch { runCatching { refresh() } }
@@ -270,6 +315,8 @@ class RemotePreferencesRepository(
     override fun setSound(enabled: Boolean) = local.setSound(enabled)
     override fun setVibrate(enabled: Boolean) = local.setVibrate(enabled)
     override fun setBackgroundNotifications(enabled: Boolean) = local.setBackgroundNotifications(enabled)
+    override fun setThemeMode(mode: ThemeMode) = local.setThemeMode(mode)
+    override fun setDarkStyle(style: DarkStyle) = local.setDarkStyle(style)
 
     private fun push(
         lastSeen: Visibility? = null,

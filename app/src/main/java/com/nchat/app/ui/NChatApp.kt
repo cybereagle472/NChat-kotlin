@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,8 @@ import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.navigation.NcNavigator
 import com.nchat.app.core.navigation.NcScreen
 import com.nchat.app.data.ServiceLocator
+import com.nchat.app.data.repository.DarkStyle
+import com.nchat.app.data.repository.ThemeMode
 import com.nchat.app.feature.auth.AuthScreen
 import com.nchat.app.feature.auth.ProfileSetupScreen
 import com.nchat.app.feature.auth.completeProfileSetup
@@ -50,7 +53,14 @@ private enum class LaunchStage { Auth, ProfileSetup, Main }
 
 @Composable
 fun NChatApp() {
-    NChatTheme {
+    val appearance by ServiceLocator.preferencesRepository.appearance.collectAsStateWithLifecycle()
+    val systemDark = isSystemInDarkTheme()
+    val useDark = when (appearance.themeMode) {
+        ThemeMode.System -> systemDark
+        ThemeMode.Light -> false
+        ThemeMode.Dark -> true
+    }
+    NChatTheme(darkTheme = useDark, amoled = appearance.darkStyle == DarkStyle.Amoled) {
         // A build with no backend address cannot sign in anywhere; say so instead of
         // failing every request. There is no in-app server switcher by design.
         if (!ServiceLocator.isServerConfigured) {

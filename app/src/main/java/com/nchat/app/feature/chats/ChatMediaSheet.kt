@@ -101,7 +101,7 @@ fun ChatMediaSheet(
                     .fillMaxWidth()
                     .heightIn(min = 320.dp, max = 620.dp)
                     .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                    .background(Color.White)
+                    .background(extra.surfaceElevated)
                     .clickable(enabled = false, onClick = {})
                     .navigationBarsPadding()
             ) {
