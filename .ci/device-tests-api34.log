@@ -1,4 +1,4 @@
-run 46264849432, attempt 2, Android API 34 — the step with the emulator: failure
+run 46264849432, attempt 3, Android API 34 — the step with the emulator: failure
 0 tests, 0 failed, 0 skipped on Android API 34
 
 --- device-build.log
@@ -61,8 +61,8 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/ncha
 > Task :app:mergeDebugGlobalSynthetics FROM-CACHE
 > Task :app:processDebugJavaRes
 > Task :app:mergeDebugJavaResource
-> Task :app:bundleDebugClassesToCompileJar
 > Task :app:mergeProjectDexDebug
+> Task :app:bundleDebugClassesToCompileJar
 > Task :app:packageDebug
 > Task :app:createDebugApkListingFileRedirect
 > Task :app:assembleDebug
@@ -119,10 +119,10 @@ Unable to strip the following libraries, packaging them as they are: libjingle_p
 > Task :app:packageSmoke
 > Task :app:createSmokeApkListingFileRedirect
 > Task :app:assembleSmoke
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_3-1795958148856.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_3-1795959415338.json
 
-BUILD SUCCESSFUL in 8m 45s
+BUILD SUCCESSFUL in 8m 52s
 110 actionable tasks: 59 executed, 51 from cache
 
 --- still running on the build machine when this was written
-   3197     602 adb -L tcp:5037 fork-server server --reply-fd 4
+   3302     602 adb -L tcp:5037 fork-server server --reply-fd 4
