@@ -1,4 +1,4 @@
-run 46264849432, attempt 3, Android API 34 — the step with the emulator: failure
+run 46270199966, attempt 1, Android API 34 — the step with the emulator: failure
 0 tests, 0 failed, 0 skipped on Android API 34
 
 --- device-build.log
@@ -10,7 +10,7 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/ncha
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/ApiClient.kt:201:39 Unnecessary safe call on a non-null receiver of type JsonObject?
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/LenientString.kt:46:36 This declaration needs opt-in. Its usage should be marked with '@kotlinx.serialization.ExperimentalSerializationApi' or '@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)'
 
-> Task :app:compileDebugKotlin
+> Task :app:compileSmokeKotlin
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/core/update/AutoUpdater.kt:224:27 'ACTION_INSTALL_PACKAGE: String' is deprecated. Deprecated in Java
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/calls/WebRtcEngine.kt:381:49 No cast needed
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/repository/CallRepository.kt:502:9 Parameter 'video' is never used
@@ -56,18 +56,18 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/ncha
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/ApiClient.kt:201:39 Unnecessary safe call on a non-null receiver of type JsonObject?
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/LenientString.kt:46:36 This declaration needs opt-in. Its usage should be marked with '@kotlinx.serialization.ExperimentalSerializationApi' or '@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)'
 
+> Task :app:javaPreCompileSmoke FROM-CACHE
+> Task :app:compileSmokeJavaWithJavac
 > Task :app:compileDebugJavaWithJavac
 > Task :app:dexBuilderDebug
 > Task :app:mergeDebugGlobalSynthetics FROM-CACHE
 > Task :app:processDebugJavaRes
 > Task :app:mergeDebugJavaResource
-> Task :app:mergeProjectDexDebug
 > Task :app:bundleDebugClassesToCompileJar
+> Task :app:mergeProjectDexDebug
 > Task :app:packageDebug
 > Task :app:createDebugApkListingFileRedirect
 > Task :app:assembleDebug
-> Task :app:javaPreCompileSmoke FROM-CACHE
-> Task :app:compileSmokeJavaWithJavac
 > Task :app:extractProguardFiles
 > Task :app:generateSmokeLintVitalReportModel
 > Task :app:compileDebugAndroidTestKotlin
@@ -119,10 +119,10 @@ Unable to strip the following libraries, packaging them as they are: libjingle_p
 > Task :app:packageSmoke
 > Task :app:createSmokeApkListingFileRedirect
 > Task :app:assembleSmoke
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_3-1795959415338.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_4-1795960700335.json
 
-BUILD SUCCESSFUL in 8m 52s
+BUILD SUCCESSFUL in 8m 38s
 110 actionable tasks: 59 executed, 51 from cache
 
 --- still running on the build machine when this was written
-   3302     602 adb -L tcp:5037 fork-server server --reply-fd 4
+   3237    1205 adb -L tcp:5037 fork-server server --reply-fd 4
