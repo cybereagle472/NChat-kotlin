@@ -75,8 +75,11 @@ jobs:
           - api-level: 24
             target: default
             arch: x86
+          # The plain Android system, not the one with Google's apps on it: nothing in the app
+          # calls Play services, and this image starts on the two-core machines that a private
+          # repository gets — the Google one waited out a twenty-minute boot limit instead.
           - api-level: 34
-            target: google_apis
+            target: default
             arch: x86_64
     steps:
       - name: Checkout source
