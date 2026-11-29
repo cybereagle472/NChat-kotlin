@@ -137,10 +137,10 @@ jobs:
         if: github.ref == 'refs/heads/main'
         env:
           NCHAT_API_BASE: ${{ vars.NCHAT_API_BASE || secrets.NCHAT_API_BASE }}
-          NCHAT_RELEASE_SECRET: ${{ secrets.NCHAT_RELEASE_SECRET }}
+          NCHAT_RELEASE_SECRET: ${{ secrets.NCHAT_RELEASE_SECRET || secrets.RELEASE_UPLOAD_SECRET }}
         run: |
           if [ -z "$NCHAT_RELEASE_SECRET" ]; then
-            echo "::notice title=Cloudflare release publish skipped::Set the NCHAT_RELEASE_SECRET repository secret (matching RELEASE_UPLOAD_SECRET on Cloudflare) to publish signed APKs directly to your Cloudflare server."
+            echo "::notice title=Cloudflare release publish skipped::Set the NCHAT_RELEASE_SECRET (or RELEASE_UPLOAD_SECRET) repository secret matching RELEASE_UPLOAD_SECRET on Cloudflare to publish signed APKs directly to your Cloudflare server."
             exit 0
           fi
           python3 .github/scripts/publish_cf_release.py version.json app/build/outputs/apk/release/nchat-ui-lab.apk
