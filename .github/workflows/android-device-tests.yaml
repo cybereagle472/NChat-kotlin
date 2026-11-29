@@ -102,6 +102,14 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Say what this machine has
+        # A note in the run's own annotations, because an emulator that never boots leaves
+        # nothing else behind: the step that starts it only says that it waited.
+        env:
+          API_LEVEL: ${{ matrix.api-level }}
+        run: |
+          KVM=$(test -r /dev/kvm -a -w /dev/kvm && echo "readable and writable" || echo "NOT usable")
+          echo "::notice title=Machine for Android API $API_LEVEL::$(nproc) cores, $(free -m | awk '/^Mem:/{print $2}') MB RAM, $(df -h / | awk 'NR==2{print $4}') free on /, /dev/kvm $KVM"
       - name: Build the app and its tests
         timeout-minutes: 20
         env:
@@ -135,7 +143,9 @@ jobs:
           target: ${{ matrix.target }}
           arch: ${{ matrix.arch }}
           disable-animations: true
-          emulator-boot-timeout: 600
+          # A cold emulator on a small runner can take longer than the ten minutes this used
+          # to allow; waiting is cheaper than a run that says nothing.
+          emulator-boot-timeout: 1200
           script: bash .github/scripts/on_emulator.sh ${{ matrix.api-level }}
       - name: Report what ran
         if: always()
