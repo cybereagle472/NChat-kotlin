@@ -318,6 +318,8 @@ fun PrivacyPane(
     onBack: () -> Unit,
     onLastSeenChange: () -> Unit,
     onProfilePhotoChange: () -> Unit,
+    onAboutChange: () -> Unit,
+    onStatusChange: () -> Unit,
     onReadReceiptsChange: (Boolean) -> Unit,
     onOnlineStatusChange: (Boolean) -> Unit
 ) {
@@ -338,7 +340,19 @@ fun PrivacyPane(
                     title = "Profile photo",
                     subtitle = "Your avatar in search results",
                     value = settings.profilePhoto.label,
-                    onClick = onProfilePhotoChange,
+                    onClick = onProfilePhotoChange
+                )
+                SettingRow(
+                    title = "About",
+                    subtitle = "Your bio on your profile",
+                    value = settings.about.label,
+                    onClick = onAboutChange
+                )
+                SettingRow(
+                    title = "Status",
+                    subtitle = "Who can view your status updates",
+                    value = settings.status.label,
+                    onClick = onStatusChange,
                     last = true
                 )
             }

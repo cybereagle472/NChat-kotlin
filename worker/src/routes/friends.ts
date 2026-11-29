@@ -234,11 +234,14 @@ friends.get('/', async (c) => {
   const userId = c.get('userId');
   const { results } = await c.env.DB.prepare(
     `SELECT u.* FROM friendships f
-     JOIN users u ON u.id = (CASE WHEN f.user1_id = ? THEN f.user2_id ELSE f.user1_id END)
-     WHERE f.user1_id = ? OR f.user2_id = ?
+     JOIN users u ON u.id = (CASE WHEN f.user1_id = ?1 THEN f.user2_id ELSE f.user1_id END)
+     WHERE (f.user1_id = ?1 OR f.user2_id = ?1)
+       AND NOT EXISTS (SELECT 1 FROM blocked_users b
+         WHERE (b.user_id = f.user1_id AND b.blocked_user_id = f.user2_id)
+            OR (b.user_id = f.user2_id AND b.blocked_user_id = f.user1_id))
      ORDER BY u.full_name`
   )
-    .bind(userId, userId, userId)
+    .bind(userId)
     .all();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = (results ?? []) as any[];
@@ -275,27 +278,20 @@ friends.post('/block', async (c) => {
   const userId = c.get('userId');
   const { user_id } = await c.req.json().catch(() => ({}));
   if (typeof user_id !== 'string' || !user_id) return c.json({ error: 'user_id is required' }, 400);
+  if (user_id === userId) return c.json({ error: 'Cannot block yourself' }, 400);
+  // WhatsApp-style block: pause the relationship without deleting friendships
+  // or accepted friend_requests. Every active surface (messages, calls, keys,
+  // status, contacts-only privacy, /friends, /messages/chats) enforces
+  // blocked_users in both directions, so unblocking restores chatting right
+  // away without requiring a new friend request.
   const id = newId();
-  const results = await c.env.DB.batch([
-    c.env.DB.prepare(`INSERT OR IGNORE INTO blocked_users (id, user_id, blocked_user_id)
-      SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)`)
-      .bind(id, userId, user_id, user_id),
-    c.env.DB.prepare('DELETE FROM friendships WHERE (user1_id = ? AND user2_id = ?) OR (user1_id = ? AND user2_id = ?)').bind(
-      userId,
-      user_id,
-      user_id,
-      userId
-    ),
-    // A block must also end the accepted request behind that friendship:
-    // leaving it 'accepted' with no friendships row is the deadlock that made
-    // such a pair unable to message (403) or re-friend (409 "Already friends")
-    // — the production incident of 2026-11-23. Pending requests are kept so
-    // the block's own refusal (403 on respond) still applies to them.
-    c.env.DB.prepare(
-      "DELETE FROM friend_requests WHERE status = 'accepted' AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))"
-    ).bind(userId, user_id, user_id, userId),
-  ]);
-  if (!results[0].meta.changes) {
+  const result = await c.env.DB.prepare(
+    `INSERT OR IGNORE INTO blocked_users (id, user_id, blocked_user_id)
+     SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)`
+  )
+    .bind(id, userId, user_id, user_id)
+    .run();
+  if (!result.meta.changes) {
     const userExists = await c.env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(user_id).first();
     if (!userExists) return c.json({ error: 'User not found' }, 404);
   }

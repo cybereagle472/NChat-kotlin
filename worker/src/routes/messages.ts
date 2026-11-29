@@ -96,15 +96,18 @@ messages.get('/with/:otherId', async (c) => {
   return c.json({ messages: msgs });
 });
 
-// GET /messages/chats — chat list: friends with a conversation + last message + unread count
+// GET /messages/chats — chat list: active (unblocked) friends + last message + unread count
 messages.get('/chats', async (c) => {
   const userId = c.get('userId');
   const { results: friendRows } = await c.env.DB.prepare(
     `SELECT u.* FROM friendships f
-     JOIN users u ON u.id = (CASE WHEN f.user1_id = ? THEN f.user2_id ELSE f.user1_id END)
-     WHERE f.user1_id = ? OR f.user2_id = ?`
+     JOIN users u ON u.id = (CASE WHEN f.user1_id = ?1 THEN f.user2_id ELSE f.user1_id END)
+     WHERE (f.user1_id = ?1 OR f.user2_id = ?1)
+       AND NOT EXISTS (SELECT 1 FROM blocked_users b
+         WHERE (b.user_id = f.user1_id AND b.blocked_user_id = f.user2_id)
+            OR (b.user_id = f.user2_id AND b.blocked_user_id = f.user1_id))`
   )
-    .bind(userId, userId, userId)
+    .bind(userId)
     .all();
 
   const chats = [];

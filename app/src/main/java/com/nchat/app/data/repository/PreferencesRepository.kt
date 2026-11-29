@@ -23,6 +23,8 @@ enum class Visibility(val label: String) {
 data class PrivacySettings(
     val lastSeen: Visibility = Visibility.Everyone,
     val profilePhoto: Visibility = Visibility.Everyone,
+    val about: Visibility = Visibility.Everyone,
+    val status: Visibility = Visibility.Contacts,
     val readReceipts: Boolean = true,
     val onlineStatus: Boolean = true
 )
@@ -56,6 +58,8 @@ interface PreferencesRepository {
 
     fun setLastSeen(value: Visibility)
     fun setProfilePhoto(value: Visibility)
+    fun setAbout(value: Visibility)
+    fun setStatus(value: Visibility)
     fun setReadReceipts(enabled: Boolean)
     fun setOnlineStatus(enabled: Boolean)
 
@@ -89,6 +93,8 @@ class LocalPreferencesRepository(context: Context) : PreferencesRepository {
         PrivacySettings(
             lastSeen = prefs.visibility(KEY_LAST_SEEN, Visibility.Everyone),
             profilePhoto = prefs.visibility(KEY_PROFILE_PHOTO, Visibility.Everyone),
+            about = prefs.visibility(KEY_ABOUT, Visibility.Everyone),
+            status = prefs.visibility(KEY_STATUS, Visibility.Contacts),
             readReceipts = flag(KEY_READ_RECEIPTS, true),
             onlineStatus = flag(KEY_ONLINE_STATUS, true)
         )
@@ -115,6 +121,16 @@ class LocalPreferencesRepository(context: Context) : PreferencesRepository {
     override fun setProfilePhoto(value: Visibility) {
         prefs.edit().putString(KEY_PROFILE_PHOTO, value.name).apply()
         _privacy.update { it.copy(profilePhoto = value) }
+    }
+
+    override fun setAbout(value: Visibility) {
+        prefs.edit().putString(KEY_ABOUT, value.name).apply()
+        _privacy.update { it.copy(about = value) }
+    }
+
+    override fun setStatus(value: Visibility) {
+        prefs.edit().putString(KEY_STATUS, value.name).apply()
+        _privacy.update { it.copy(status = value) }
     }
 
     override fun setReadReceipts(enabled: Boolean) {
@@ -163,6 +179,8 @@ class LocalPreferencesRepository(context: Context) : PreferencesRepository {
         const val PREFS = "nchat_prefs"
         const val KEY_LAST_SEEN = "privacy_last_seen"
         const val KEY_PROFILE_PHOTO = "privacy_profile_photo"
+        const val KEY_ABOUT = "privacy_about"
+        const val KEY_STATUS = "privacy_status"
         const val KEY_READ_RECEIPTS = "privacy_read_receipts"
         const val KEY_ONLINE_STATUS = "privacy_online_status"
         const val KEY_NOTIF_MESSAGES = "notif_messages"
@@ -205,7 +223,7 @@ class RemotePreferencesRepository(
 
     override suspend fun refresh() {
         val remote = runCatching { api.privacySettings().settings }.getOrNull() ?: return
-        val model = remote.toModel()
+        val model = remote.toPrivacySettings()
         _privacy.value = model
         mirrorToLocal(model)
     }
@@ -220,6 +238,18 @@ class RemotePreferencesRepository(
         _privacy.update { it.copy(profilePhoto = value) }
         local.setProfilePhoto(value)
         push(profilePhoto = value)
+    }
+
+    override fun setAbout(value: Visibility) {
+        _privacy.update { it.copy(about = value) }
+        local.setAbout(value)
+        push(about = value)
+    }
+
+    override fun setStatus(value: Visibility) {
+        _privacy.update { it.copy(status = value) }
+        local.setStatus(value)
+        push(status = value)
     }
 
     override fun setReadReceipts(enabled: Boolean) {
@@ -244,6 +274,8 @@ class RemotePreferencesRepository(
     private fun push(
         lastSeen: Visibility? = null,
         profilePhoto: Visibility? = null,
+        about: Visibility? = null,
+        status: Visibility? = null,
         readReceipts: Boolean? = null,
         onlineStatus: Boolean? = null
     ) {
@@ -252,13 +284,15 @@ class RemotePreferencesRepository(
                 api.updatePrivacy(
                     lastSeenVisibility = lastSeen?.wire(),
                     profilePhotoVisibility = profilePhoto?.wire(),
+                    aboutVisibility = about?.wire(),
+                    statusVisibility = status?.wire(),
                     readReceipts = readReceipts,
                     onlineStatusEnabled = onlineStatus
                 )
             }.getOrNull()
             // Snap back to the server's truth if the write was rejected.
             response?.settings?.let { accepted ->
-                val model = accepted.toModel()
+                val model = accepted.toPrivacySettings()
                 _privacy.value = model
                 mirrorToLocal(model)
             }
@@ -269,27 +303,31 @@ class RemotePreferencesRepository(
     private fun mirrorToLocal(settings: PrivacySettings) {
         local.setLastSeen(settings.lastSeen)
         local.setProfilePhoto(settings.profilePhoto)
+        local.setAbout(settings.about)
+        local.setStatus(settings.status)
         local.setReadReceipts(settings.readReceipts)
         local.setOnlineStatus(settings.onlineStatus)
     }
+}
 
-    private fun PrivacySettingsDto.toModel() = PrivacySettings(
-        lastSeen = lastSeenVisibility.toVisibility(Visibility.Everyone),
-        profilePhoto = profilePhotoVisibility.toVisibility(Visibility.Everyone),
-        readReceipts = showsReadReceipts,
-        onlineStatus = showsOnlineStatus
-    )
+internal fun PrivacySettingsDto.toPrivacySettings(): PrivacySettings = PrivacySettings(
+    lastSeen = lastSeenVisibility.toVisibility(Visibility.Everyone),
+    profilePhoto = profilePhotoVisibility.toVisibility(Visibility.Everyone),
+    about = aboutVisibility.toVisibility(Visibility.Everyone),
+    status = statusVisibility.toVisibility(Visibility.Contacts),
+    readReceipts = showsReadReceipts,
+    onlineStatus = showsOnlineStatus
+)
 
-    private fun String.toVisibility(fallback: Visibility): Visibility = when (this) {
-        "everyone" -> Visibility.Everyone
-        "contacts" -> Visibility.Contacts
-        "nobody" -> Visibility.Nobody
-        else -> fallback
-    }
+internal fun String.toVisibility(fallback: Visibility): Visibility = when (this) {
+    "everyone" -> Visibility.Everyone
+    "contacts" -> Visibility.Contacts
+    "nobody" -> Visibility.Nobody
+    else -> fallback
+}
 
-    private fun Visibility.wire(): String = when (this) {
-        Visibility.Everyone -> "everyone"
-        Visibility.Contacts -> "contacts"
-        Visibility.Nobody -> "nobody"
-    }
+internal fun Visibility.wire(): String = when (this) {
+    Visibility.Everyone -> "everyone"
+    Visibility.Contacts -> "contacts"
+    Visibility.Nobody -> "nobody"
 }

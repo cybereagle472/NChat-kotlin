@@ -603,21 +603,27 @@ class RemoteCallRepository(
     /**
      * A socket event that belongs to the group call.
      *
-     * The worker's group-call event names are not part of the collected contract, so they are
-     * matched by *shape* rather than by an exact string: any `…signal…` event that carries our
-     * call id and a sender is treated as signalling, and `…join…` / `…leave…` events add or drop a
-     * participant. Nothing here ever throws — an unrecognised event is ignored.
+     * Matched via [classifyGroupCallEvent] so the worker's `group-call:incoming`,
+     * `group-call:signal`, `group-call:participant-joined`, `group-call:participant-left`,
+     * and `group-call:ended` events are all routed accurately without throwing on unknown names.
      */
     private fun handleGroupEvent(event: RealtimeEvent) {
-        if (event.type.lowercase().let { it.contains("incoming") && it.contains("group") }) {
+        val kind = classifyGroupCallEvent(event.type)
+        if (kind == GroupCallEventKind.Ignored) return
+        if (kind == GroupCallEventKind.Incoming) {
             ringGroupCall(event)
             return
         }
-        val callId = groupCallId ?: return
         val eventCall = event.string("callId")
             ?: event.string("call_id")
             ?: event.string("groupCallId")
             ?: event.string("group_call_id")
+
+        if (kind == GroupCallEventKind.Ended && shouldDismissGroupInvite(_groupInvite.value, eventCall)) {
+            _groupInvite.value = null
+        }
+
+        val callId = groupCallId ?: return
         if (eventCall != null && eventCall != callId) return
         /*
          * The worker names the sender three different ways depending on the event: signals carry
@@ -629,11 +635,10 @@ class RemoteCallRepository(
             ?: event.string("senderId")
             ?: event.string("sender_id")
             ?: event.string("user_id")
-        val type = event.type.lowercase()
         val payload = event.objectOrNull("payload") ?: event.objectOrNull("data") ?: event.json
 
-        when {
-            type.contains("signal") -> if (from != null && payload != null) {
+        when (kind) {
+            GroupCallEventKind.Signal -> if (from != null && payload != null) {
                 val session = groupSession
                 if (session == null) {
                     synchronized(earlyGroupSignals) { earlyGroupSignals.add(from to payload) }
@@ -642,17 +647,17 @@ class RemoteCallRepository(
                 }
             }
 
-            type.contains("join") && type.contains("group") -> if (from != null && from != myId) {
+            GroupCallEventKind.ParticipantJoined -> if (from != null && from != myId) {
                 addGroupPeer(from, event.string("name") ?: "Participant")
             }
 
-            type.contains("leave") && type.contains("group") -> if (from != null) {
+            GroupCallEventKind.ParticipantLeft -> if (from != null) {
                 val current = _groupCall.value ?: return
                 _groupCall.value = current.copy(peers = current.peers.filterNot { it.id == from })
                 groupSession?.removePeer(from)
             }
 
-            type.contains("end") && type.contains("group") -> {
+            GroupCallEventKind.Ended -> {
                 _groupCall.update { it?.copy(state = GroupCallState.Ended, note = "Call ended") }
                 val session = groupSession
                 groupSession = null
@@ -660,6 +665,8 @@ class RemoteCallRepository(
                 scope.launch { session?.close() }
                 applyAudioRoute(null)
             }
+
+            GroupCallEventKind.Incoming, GroupCallEventKind.Ignored -> Unit
         }
     }
 
@@ -711,7 +718,10 @@ class RemoteCallRepository(
     }
 
     override fun dismissGroupInvite() {
+        val invite = _groupInvite.value ?: return
         _groupInvite.value = null
+        // Tell the server best-effort so the caller knows we declined, without blocking local dismissal.
+        scope.launch { runCatching { api.declineGroupCall(invite.callId) } }
     }
 
     private fun JsonObject.stringOrNull(key: String): String? =
@@ -1129,3 +1139,39 @@ class RemoteCallRepository(
         }
     }
 }
+
+internal enum class GroupCallEventKind {
+    Incoming,
+    Signal,
+    ParticipantJoined,
+    ParticipantLeft,
+    Ended,
+    Ignored
+}
+
+/**
+ * Classifies a realtime event name for [RemoteCallRepository].
+ *
+ * Matches the worker's `group-call:incoming`, `group-call:signal`,
+ * `group-call:participant-joined`, `group-call:participant-left` (plus legacy `…leave…`),
+ * and `group-call:ended` names without treating unrelated events as group-call traffic.
+ */
+internal fun classifyGroupCallEvent(rawType: String): GroupCallEventKind {
+    val type = rawType.lowercase(Locale.ROOT)
+    if (!type.contains("group")) return GroupCallEventKind.Ignored
+    return when {
+        type.contains("incoming") -> GroupCallEventKind.Incoming
+        type.contains("signal") -> GroupCallEventKind.Signal
+        type.contains("join") -> GroupCallEventKind.ParticipantJoined
+        type.contains("left") || type.contains("leave") -> GroupCallEventKind.ParticipantLeft
+        type.contains("end") -> GroupCallEventKind.Ended
+        else -> GroupCallEventKind.Ignored
+    }
+}
+
+/** Whether a `group-call:ended` event should close the currently ringing [invite]. */
+internal fun shouldDismissGroupInvite(invite: GroupCallInvite?, eventCallId: String?): Boolean {
+    if (invite == null) return false
+    return eventCallId == null || invite.callId == eventCallId
+}
+
