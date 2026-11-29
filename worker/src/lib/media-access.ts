@@ -5,7 +5,7 @@ import { areFriends, getPrivacySettings, statusVisibleTo } from './privacy';
 // once (including encoded slashes) to avoid alternate spellings bypassing
 // attachment checks. A foreign URL or query parameter containing a key is not
 // a share of that key. Malformed local file paths fail closed on writes.
-function localMediaKey(env: Env, address: unknown): { local: boolean; key: string | null } {
+export function localMediaKey(env: Env, address: unknown): { local: boolean; key: string | null } {
   if (typeof address !== 'string' || !address) return { local: false, key: null };
   try {
     const base = new URL(env.PUBLIC_API_URL);
