@@ -42,8 +42,8 @@ class AppearancePreferencesTest {
         val aurora = extraColors(darkTheme = true, amoled = false)
         val amoled = extraColors(darkTheme = true, amoled = true)
 
-        assertNotEquals(light.surface, aurora.surface)
-        assertNotEquals(aurora.surface, amoled.surface)
+        assertNotEquals(light.surfaceElevated, aurora.surfaceElevated)
+        assertNotEquals(aurora.surfaceElevated, amoled.surfaceElevated)
         assertNotEquals(light.textPrimary, aurora.textPrimary)
 
         val lightScheme = colorSchemeFor(darkTheme = false, amoled = false)
