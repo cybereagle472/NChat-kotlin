@@ -1,5 +1,6 @@
 import type { Env } from '../types';
 import { localMediaKey } from './media-access';
+import { APP_RELEASE_PREFIX } from '../routes/updates';
 
 /**
  * Daily R2 media & expired-status cleanup — protects Cloudflare's 10 GB R2
@@ -215,6 +216,7 @@ export async function runMediaCleanup(
         pages++;
         for (const obj of page.objects) {
           if (remaining <= 0) break;
+          if (obj.key.startsWith(APP_RELEASE_PREFIX)) continue;
           if (trackedKeys.has(obj.key) || liveKeys.has(obj.key)) continue;
           if (obj.uploaded.getTime() <= nowMs - UNREFERENCED_GRACE_MS) {
             ghostKeys.push(obj.key);
