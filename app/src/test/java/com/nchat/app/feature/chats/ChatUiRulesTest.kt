@@ -33,7 +33,7 @@ class ChatUiRulesTest {
         val bubble = source("feature/chats/MessageBubble.kt")
         assertTrue(
             "a tap must do nothing outside selection mode",
-            bubble.contains("onClick = if (selectionMode) onToggleSelect else {}")
+            bubble.contains("onClick = { if (selectionMode) onToggleSelect() }")
         )
         assertFalse(
             "a tap must never open the action menu",

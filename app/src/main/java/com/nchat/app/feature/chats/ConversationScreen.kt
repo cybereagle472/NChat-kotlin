@@ -357,7 +357,7 @@ fun ConversationScreen(
     // so the first sight of the photo was on the other side of the conversation.
     var pendingKind by remember { mutableStateOf<MessageKind?>(null) }
     var preview by remember { mutableStateOf<PendingMedia?>(null) }
-    fun deliverPicked(uri: Uri?, kind: MessageKind, viewOnce: Boolean, caption: String?) {
+    fun deliverPicked(uri: Uri, kind: MessageKind, viewOnce: Boolean, caption: String?) {
         if (kind == MessageKind.Video) {
             // A camera clip is far larger than an attachment may be. It is re-encoded first —
             // which takes a while, so the bubble appears now and the work goes on behind it.
@@ -2588,7 +2588,7 @@ private fun ComposerBar(
                 },
                 onCamera = {
                     mediaOpen = false
-                    onTakePhoto(false)
+                    onTakePhoto()
                 },
                 onLocation = {
                     mediaOpen = false
