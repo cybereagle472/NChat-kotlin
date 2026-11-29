@@ -26,6 +26,29 @@ data class AuthResponse(
 )
 
 @Serializable
+data class ChangePasswordResponse(
+    val success: Boolean = false,
+    @SerialName("access_token") val accessToken: String? = null,
+    @SerialName("refresh_token") val refreshToken: String? = null,
+    @SerialName("expires_in") val expiresIn: Long? = null,
+)
+
+@Serializable
+data class ActiveSessionDto(
+    val id: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+    @SerialName("user_agent") val userAgent: String? = null,
+    @SerialName("is_current") val isCurrent: Boolean = false,
+)
+
+@Serializable
+data class SessionsEnvelope(val sessions: List<ActiveSessionDto> = emptyList())
+
+@Serializable
+data class RevokeOthersResponse(val success: Boolean = false, val revoked: Int = 0)
+
+@Serializable
 data class UserDto(
     val id: String = "",
     val email: String? = null,
@@ -100,6 +123,7 @@ data class MessageDto(
     @Serializable(with = LenientString::class) val duration: String? = null,
     @SerialName("client_message_id") val clientMessageId: String? = null,
     @SerialName("reply_to") val replyTo: String? = null,
+    @SerialName("delivered_at") val deliveredAt: String? = null,
     @SerialName("is_read") val isRead: Boolean = false,
     @SerialName("is_edited") val isEdited: Boolean = false,
     @SerialName("edited_at") val editedAt: String? = null,

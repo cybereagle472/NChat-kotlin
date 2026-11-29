@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
@@ -179,6 +180,11 @@ fun SettingsScreen(
             return
         }
 
+        SettingsPane.AccountSecurity -> {
+            AccountSecurityPane(onBack = { section = SettingsPane.Main })
+            return
+        }
+
         else -> Unit
     }
 
@@ -216,6 +222,13 @@ fun SettingsScreen(
                             title = "Account",
                             subtitle = "Profile, username, email",
                             onClick = { section = SettingsPane.Profile }
+                        )
+                        SettingsMenuItem(
+                            tone = MenuTone.Indigo,
+                            icon = Icons.Rounded.Security,
+                            title = "Account security",
+                            subtitle = "Change password, active sessions, delete account",
+                            onClick = { section = SettingsPane.AccountSecurity }
                         )
                         SettingsMenuItem(
                             tone = MenuTone.Green,
@@ -796,7 +809,7 @@ private enum class MenuTone(val background: Color, val foreground: Color) {
 }
 
 /** Which pane of Settings is showing. */
-private enum class SettingsPane { Main, Profile, Privacy, Notifications, Blocked, Chats, Storage, Backup, Sync }
+private enum class SettingsPane { Main, Profile, AccountSecurity, Privacy, Notifications, Blocked, Chats, Storage, Backup, Sync }
 
 
 /**

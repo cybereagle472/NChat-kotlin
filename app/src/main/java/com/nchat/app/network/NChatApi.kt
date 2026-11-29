@@ -62,6 +62,40 @@ class NChatApi(private val client: ApiClient) {
 
     suspend fun me(): UserEnvelope = decode(client.get("/auth/me"))
 
+    suspend fun changePassword(currentPassword: String, newPassword: String): ChangePasswordResponse =
+        decode(
+            client.post(
+                "/auth/change-password",
+                body {
+                    put("current_password", currentPassword)
+                    put("new_password", newPassword)
+                }
+            )
+        )
+
+    suspend fun sessions(refreshToken: String?): SessionsEnvelope =
+        if (refreshToken.isNullOrBlank()) {
+            decode(client.get("/auth/sessions"))
+        } else {
+            decode(client.post("/auth/sessions", body { put("refresh_token", refreshToken) }))
+        }
+
+    suspend fun revokeOtherSessions(refreshToken: String): RevokeOthersResponse =
+        decode(
+            client.post(
+                "/auth/sessions/revoke-others",
+                body { put("refresh_token", refreshToken) }
+            )
+        )
+
+    suspend fun revokeSession(sessionId: String) {
+        client.delete("/auth/sessions/$sessionId")
+    }
+
+    suspend fun deleteAccount(password: String) {
+        client.post("/auth/delete-account", body { put("password", password) })
+    }
+
     // ------------------------------------------------------------ e2ee keys
     // Public material only — the private halves never leave the device.
 
@@ -287,6 +321,10 @@ class NChatApi(private val client: ApiClient) {
 
     suspend fun reactToMessage(id: String, emoji: String, on: Boolean): ReactionsEnvelope =
         decode(client.post("/messages/$id/reaction", body { put("emoji", emoji); put("on", on) }))
+
+    suspend fun markConversationDelivered(senderId: String) {
+        client.post("/messages/delivered", body { put("sender_id", senderId) })
+    }
 
     suspend fun markConversationRead(senderId: String) {
         client.post("/messages/mark-read", body { put("sender_id", senderId) })

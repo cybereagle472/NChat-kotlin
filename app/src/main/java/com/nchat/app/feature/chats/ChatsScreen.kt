@@ -873,11 +873,13 @@ private fun DeliveryTick(state: DeliveryState?) {
     val icon = when (state) {
         DeliveryState.Sending -> Icons.Rounded.Schedule
         DeliveryState.Sent -> Icons.Rounded.Check
+        DeliveryState.Delivered -> Icons.Rounded.DoneAll
         DeliveryState.Read -> Icons.Rounded.DoneAll
     }
     val description = when (state) {
         DeliveryState.Sending -> "Sending"
         DeliveryState.Sent -> "Sent"
+        DeliveryState.Delivered -> "Delivered"
         DeliveryState.Read -> "Read"
     }
     Icon(

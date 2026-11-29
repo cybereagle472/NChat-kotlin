@@ -8,9 +8,29 @@ import kotlinx.serialization.Transient
 @Serializable
 enum class MessageKind { Text, Photo, Video, Voice, Document, Location }
 
-/** Delivery state: single grey tick when sent, double sky tick when read. */
+/** Delivery state: clock sending, 1 grey tick sent, 2 grey ticks delivered, 2 sky ticks read. */
 @Serializable
-enum class DeliveryState { Sending, Sent, Read }
+enum class DeliveryState { Sending, Sent, Delivered, Read }
+
+/**
+ * Derives the delivery tick state for a message from the server flags.
+ * Incoming messages carry [DeliveryState.Read] (ticks are only rendered on outgoing bubbles).
+ */
+fun deliveryStateOf(isMine: Boolean, isRead: Boolean, deliveredAt: String?): DeliveryState = when {
+    !isMine -> DeliveryState.Read
+    isRead -> DeliveryState.Read
+    !deliveredAt.isNullOrBlank() -> DeliveryState.Delivered
+    else -> DeliveryState.Sent
+}
+
+/**
+ * Applies a realtime delivery acknowledgement to an outgoing message without ever downgrading
+ * [DeliveryState.Read] or prematurely promoting [DeliveryState.Sending].
+ */
+fun DeliveryState.afterDelivered(): DeliveryState = when (this) {
+    DeliveryState.Sent -> DeliveryState.Delivered
+    DeliveryState.Sending, DeliveryState.Delivered, DeliveryState.Read -> this
+}
 
 @Immutable
 @Serializable

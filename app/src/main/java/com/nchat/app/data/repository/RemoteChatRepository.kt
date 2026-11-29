@@ -13,6 +13,8 @@ import com.nchat.app.data.model.DeliveryState
 import com.nchat.app.data.model.Group
 import com.nchat.app.data.model.Message
 import com.nchat.app.data.model.MessageKind
+import com.nchat.app.data.model.afterDelivered
+import com.nchat.app.data.model.deliveryStateOf
 import com.nchat.app.data.model.hasUnconfirmedDelivery
 import com.nchat.app.data.model.Reaction
 import com.nchat.app.network.ApiException
@@ -206,6 +208,7 @@ class RemoteChatRepository(
      */
     private val securityRead = HashSet<String>()
     private val typingJobs = mutableMapOf<String, Job>()
+    private val deliveredInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val deliveryGate = DeliveryGate()
 
     /**
@@ -446,6 +449,15 @@ class RemoteChatRepository(
         val dmChats = direct.map { it.toChat() }
         val groupChats = groupRows.map { it.toChat() }
 
+        // Acknowledge any undelivered incoming direct messages from friends that arrived while
+        // this device was offline so senders immediately see 2 grey ticks.
+        direct.forEach { dto ->
+            val last = dto.lastMessage
+            if (last != null && last.senderId != myId && !last.isRead && last.deliveredAt.isNullOrBlank()) {
+                acknowledgeDelivered(dto.userId)
+            }
+        }
+
         // Keep 1:1 threads the app already knows about but the server does not list.
         // `/messages/chats` only ever returns *friends*, so without this an ongoing
         // conversation with someone the friendship table does not know about vanished from
@@ -552,7 +564,7 @@ class RemoteChatRepository(
                 lastMessageUnsealed = dto.toModel(profile.id).reachedServerReadable,
                 lastMessageMine = dto.senderId == me,
                 lastMessageState = if (dto.senderId == me) {
-                    if (dto.isRead) DeliveryState.Read else DeliveryState.Sent
+                    deliveryStateOf(isMine = true, isRead = dto.isRead, deliveredAt = dto.deliveredAt)
                 } else {
                     null
                 }
@@ -2352,6 +2364,22 @@ class RemoteChatRepository(
         }
     }
 
+    /**
+     * Tells the server that direct messages from [senderId] reached this device (2 grey ticks),
+     * deduplicating concurrent bursts from the same sender into a single HTTP request.
+     */
+    private fun acknowledgeDelivered(senderId: String) {
+        if (senderId.isBlank() || senderId == myId || isGroup(senderId)) return
+        if (!deliveredInFlight.add(senderId)) return
+        scope.launch {
+            try {
+                runCatching { api.markConversationDelivered(senderId) }
+            } finally {
+                deliveredInFlight.remove(senderId)
+            }
+        }
+    }
+
     // ------------------------------------------------------- typing/recording
 
     override fun setTyping(chatId: String, typing: Boolean) {
@@ -2406,6 +2434,7 @@ class RemoteChatRepository(
                 ingest(chatId, dto)
                 bumpPreview(chatId, dto)
                 notifyIncoming(chatId, dto)
+                acknowledgeDelivered(chatId)
             }
 
             "message:edit" -> {
@@ -2451,6 +2480,22 @@ class RemoteChatRepository(
                 }
             }
 
+            "message:delivered" -> {
+                val receiver = event.string("receiver_id") ?: return
+                updateMessages(receiver) { messages ->
+                    messages.map { if (it.isMine) it.copy(state = it.state.afterDelivered()) else it }
+                }
+                _chats.update { list ->
+                    list.map {
+                        if (it.id == receiver && it.lastMessageMine) {
+                            it.copy(lastMessageState = it.lastMessageState?.afterDelivered())
+                        } else {
+                            it
+                        }
+                    }
+                }
+            }
+
             "message:read" -> {
                 val reader = event.string("reader_id") ?: return
                 updateMessages(reader) { messages ->
@@ -2458,7 +2503,7 @@ class RemoteChatRepository(
                 }
                 _chats.update { list ->
                     list.map {
-                        if (it.id == reader) it.copy(lastMessageState = DeliveryState.Read) else it
+                        if (it.id == reader && it.lastMessageMine) it.copy(lastMessageState = DeliveryState.Read) else it
                     }
                 }
             }
@@ -3000,10 +3045,10 @@ class RemoteChatRepository(
             lastMessageKind = last?.shownKind(userId) ?: MessageKind.Text,
             lastMessageUnsealed = last?.let { it.toModel(userId).reachedServerReadable } == true,
             lastMessageMine = last?.senderId == myId,
-            lastMessageState = when {
-                last == null || last.senderId != myId -> null
-                last.isRead -> DeliveryState.Read
-                else -> DeliveryState.Sent
+            lastMessageState = if (last != null && last.senderId == myId) {
+                deliveryStateOf(isMine = true, isRead = last.isRead, deliveredAt = last.deliveredAt)
+            } else {
+                null
             },
             unreadCount = badgeCount(userId, unreadCount, isoMillis(last?.createdAt))
         )
@@ -3021,10 +3066,10 @@ class RemoteChatRepository(
         lastMessageKind = lastMessage?.kind() ?: MessageKind.Text,
         lastMessageUnsealed = lastMessage?.let { it.inGroup(id).toModel(id).reachedServerReadable } == true,
         lastMessageMine = lastMessage?.senderId == myId,
-        lastMessageState = when {
-            lastMessage == null || lastMessage.senderId != myId -> null
-            lastMessage.isRead -> DeliveryState.Read
-            else -> DeliveryState.Sent
+        lastMessageState = if (lastMessage != null && lastMessage.senderId == myId) {
+            deliveryStateOf(isMine = true, isRead = lastMessage.isRead, deliveredAt = lastMessage.deliveredAt)
+        } else {
+            null
         },
         unreadCount = badgeCount(id, unreadCount, isoMillis(lastMessage?.createdAt ?: createdAt)),
         muted = members.firstOrNull { it.userId == myId }?.isMuted == true
@@ -3259,11 +3304,7 @@ class RemoteChatRepository(
             timestamp = isoMillis(createdAt),
             isMine = mine,
             kind = kind,
-            state = when {
-                !mine -> DeliveryState.Read
-                isRead -> DeliveryState.Read
-                else -> DeliveryState.Sent
-            },
+            state = deliveryStateOf(isMine = mine, isRead = isRead, deliveredAt = deliveredAt),
             // For a sealed message everything about the file comes out of the envelope; what the
             // row says beside it is the server's word and is not used.
             durationLabel = (if (opened != null) sealedFile?.duration else duration).let { raw ->

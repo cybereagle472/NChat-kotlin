@@ -17,6 +17,11 @@ messages.use('*', requireAuth);
 /** A sealed message or edit named an identity key the recipient does not (or no longer) have. */
 const IDENTITY_CHANGED = { error: 'The recipient has registered different keys', code: 'identity_changed' };
 
+/** Migration 0010 adds messages.delivered_at; degrade cleanly until applied. */
+function isMissingDeliveredColumn(err: unknown): boolean {
+  return String(err).toLowerCase().includes('no such column: delivered_at');
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function messageJson(row: any) {
   return {
@@ -32,6 +37,7 @@ function messageJson(row: any) {
     duration: row.duration ?? undefined,
     client_message_id: row.client_message_id ?? undefined,
     reply_to: row.reply_to ?? undefined,
+    delivered_at: row.delivered_at ?? undefined,
     is_read: !!row.is_read,
     is_edited: !!row.is_edited,
     edited_at: row.edited_at ?? undefined,
@@ -394,6 +400,51 @@ messages.post('/:id/reaction', async (c) => {
   return c.json({ error: 'Reaction changed concurrently; retry' }, 409);
 });
 
+messages.post('/delivered', async (c) => {
+  const userId = c.get('userId');
+  const { sender_id } = await c.req.json().catch(() => ({}));
+  if (typeof sender_id !== 'string' || !sender_id) return c.json({ error: 'sender_id is required' }, 400);
+  if (sender_id === userId) return c.json({ error: 'Cannot message yourself' }, 400);
+  if (!(await mayMessage(c.env, userId, sender_id))) return c.json({ error: 'Direct messaging is unavailable for this user' }, 403);
+
+  const deliveredAt = nowIso();
+  let messageIds: string[] = [];
+  try {
+    const { results } = await c.env.DB.prepare(
+      `UPDATE messages SET delivered_at = ?1
+       WHERE sender_id = ?2 AND receiver_id = ?3
+         AND delivered_at IS NULL AND is_read = 0 AND is_deleted = 0
+         AND ${messageContactGuard}
+       RETURNING id`
+    ).bind(deliveredAt, sender_id, userId).all<{ id: string }>();
+    messageIds = (results ?? []).map((r) => r.id);
+  } catch (err) {
+    if (isMissingDeliveredColumn(err)) {
+      return c.json({ success: true, delivered_count: 0, unsupported: true });
+    }
+    throw err;
+  }
+
+  if (messageIds.length === 0 && !(await mayMessage(c.env, userId, sender_id))) {
+    return c.json({ error: 'Direct messaging is unavailable for this user' }, 403);
+  }
+
+  if (messageIds.length > 0) {
+    await broadcastToUser(c.env, sender_id, {
+      type: 'message:delivered',
+      receiver_id: userId,
+      message_ids: messageIds,
+      delivered_at: deliveredAt,
+    });
+  }
+
+  return c.json({
+    success: true,
+    delivered_count: messageIds.length,
+    delivered_at: messageIds.length > 0 ? deliveredAt : undefined,
+  });
+});
+
 messages.post('/mark-read', async (c) => {
   const userId = c.get('userId');
   const { sender_id } = await c.req.json().catch(() => ({}));
@@ -403,10 +454,22 @@ messages.post('/mark-read', async (c) => {
 
   // Identify exactly the rows changed by this authorized write. A separate
   // pre-read can race both new messages and a block/unfriend.
-  const { results } = await c.env.DB.prepare(
-    `UPDATE messages SET is_read = 1 WHERE sender_id = ? AND receiver_id = ? AND is_read = 0 AND ${messageContactGuard} RETURNING id`
-  ).bind(sender_id, userId).all<{ id: string }>();
-  const messageIds = (results ?? []).map((r) => r.id);
+  const now = nowIso();
+  let messageIds: string[] = [];
+  try {
+    const { results } = await c.env.DB.prepare(
+      `UPDATE messages SET is_read = 1, delivered_at = COALESCE(delivered_at, ?1)
+       WHERE sender_id = ?2 AND receiver_id = ?3 AND is_read = 0 AND ${messageContactGuard}
+       RETURNING id`
+    ).bind(now, sender_id, userId).all<{ id: string }>();
+    messageIds = (results ?? []).map((r) => r.id);
+  } catch (err) {
+    if (!isMissingDeliveredColumn(err)) throw err;
+    const { results } = await c.env.DB.prepare(
+      `UPDATE messages SET is_read = 1 WHERE sender_id = ? AND receiver_id = ? AND is_read = 0 AND ${messageContactGuard} RETURNING id`
+    ).bind(sender_id, userId).all<{ id: string }>();
+    messageIds = (results ?? []).map((r) => r.id);
+  }
   if (messageIds.length === 0 && !(await mayMessage(c.env, userId, sender_id))) {
     return c.json({ error: 'Direct messaging is unavailable for this user' }, 403);
   }

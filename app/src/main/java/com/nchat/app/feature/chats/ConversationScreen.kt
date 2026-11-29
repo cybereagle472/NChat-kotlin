@@ -2000,7 +2000,8 @@ private fun MessageInfoDialog(
     val status = when {
         message.failed -> "Not sent"
         message.state == DeliveryState.Read -> "Read"
-        message.state == DeliveryState.Sent -> "Delivered"
+        message.state == DeliveryState.Delivered -> "Delivered"
+        message.state == DeliveryState.Sent -> "Sent"
         else -> "Sending"
     }
     val kindLabel = when (message.kind) {

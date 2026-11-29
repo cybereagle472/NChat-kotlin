@@ -458,11 +458,13 @@ fun MessageBubble(
                         imageVector = when (message.state) {
                             DeliveryState.Sending -> Icons.Rounded.Schedule
                             DeliveryState.Sent -> Icons.Rounded.Check
+                            DeliveryState.Delivered -> Icons.Rounded.DoneAll
                             DeliveryState.Read -> Icons.Rounded.DoneAll
                         },
                         contentDescription = when (message.state) {
                             DeliveryState.Sending -> "Sending"
                             DeliveryState.Sent -> "Sent"
+                            DeliveryState.Delivered -> "Delivered"
                             DeliveryState.Read -> "Read"
                         },
                         tint = if (message.state == DeliveryState.Read) {

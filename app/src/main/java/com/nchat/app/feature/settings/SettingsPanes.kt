@@ -79,9 +79,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import com.nchat.app.data.repository.ActiveSession
+import com.nchat.app.data.repository.AuthResult
 import com.nchat.app.data.repository.NotificationSettings
 import com.nchat.app.data.repository.PrivacySettings
+import com.nchat.app.data.repository.validatePasswordChange
 import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.rounded.Check
 
@@ -1392,4 +1396,408 @@ private fun BackupNotice(text: String) {
             .background(Color(0xFFF3E8FF))
             .padding(10.dp)
     )
+}
+
+/**
+ * Settings ▸ Account security: password change, active session management, and
+ * self-service account deletion.
+ */
+@Composable
+fun AccountSecurityPane(onBack: () -> Unit) {
+    val auth = ServiceLocator.authRepository
+    val scope = rememberCoroutineScope()
+
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPasswords by remember { mutableStateOf(false) }
+    var changingPassword by remember { mutableStateOf(false) }
+    var passwordNotice by remember { mutableStateOf<String?>(null) }
+
+    var sessions by remember { mutableStateOf<List<ActiveSession>>(emptyList()) }
+    var loadingSessions by remember { mutableStateOf(true) }
+    var sessionsError by remember { mutableStateOf<String?>(null) }
+    var revokingId by remember { mutableStateOf<String?>(null) }
+    var revokingOthers by remember { mutableStateOf(false) }
+
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var deletePassword by remember { mutableStateOf("") }
+    var showDeletePassword by remember { mutableStateOf(false) }
+    var deletingAccount by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+
+    fun reloadSessions() {
+        scope.launch {
+            loadingSessions = true
+            sessionsError = null
+            val result = auth.activeSessions()
+            result.onSuccess { list ->
+                sessions = list
+            }.onFailure { err ->
+                sessionsError = err.message ?: "Could not load active sessions"
+            }
+            loadingSessions = false
+        }
+    }
+
+    LaunchedEffect(Unit) { reloadSessions() }
+
+    SettingsPaneScaffold(
+        title = "Account security",
+        subtitle = "Password, active sessions, delete account",
+        onBack = onBack
+    ) {
+        item(key = "change-password") {
+            PaneSection(title = "Change password") {
+                Column(modifier = Modifier.padding(NcSpace.md)) {
+                    PassphraseField(
+                        label = "Current password",
+                        value = currentPassword,
+                        shown = showPasswords,
+                        enabled = !changingPassword,
+                        onValueChange = { currentPassword = it; passwordNotice = null }
+                    )
+                    PassphraseField(
+                        label = "New password (min 6 characters)",
+                        value = newPassword,
+                        shown = showPasswords,
+                        enabled = !changingPassword,
+                        onValueChange = { newPassword = it; passwordNotice = null }
+                    )
+                    PassphraseField(
+                        label = "Confirm new password",
+                        value = confirmPassword,
+                        shown = showPasswords,
+                        enabled = !changingPassword,
+                        onValueChange = { confirmPassword = it; passwordNotice = null }
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (showPasswords) "Hide passwords" else "Show passwords",
+                            color = PaneValue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showPasswords = !showPasswords }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                        if (changingPassword) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = PaneValue
+                            )
+                        } else {
+                            PaneButton(
+                                label = "Update password",
+                                modifier = Modifier.widthIn(min = 148.dp)
+                            ) {
+                                val error = validatePasswordChange(currentPassword, newPassword, confirmPassword)
+                                if (error != null) {
+                                    passwordNotice = error
+                                    return@PaneButton
+                                }
+                                scope.launch {
+                                    changingPassword = true
+                                    passwordNotice = null
+                                    when (val res = auth.changePassword(currentPassword, newPassword)) {
+                                        is AuthResult.Success -> {
+                                            currentPassword = ""
+                                            newPassword = ""
+                                            confirmPassword = ""
+                                            passwordNotice = "Password updated. All other sessions were signed out."
+                                            NcToaster.show("Password updated")
+                                            reloadSessions()
+                                        }
+                                        is AuthResult.Failure -> {
+                                            passwordNotice = res.message
+                                        }
+                                    }
+                                    changingPassword = false
+                                }
+                            }
+                        }
+                    }
+
+                    passwordNotice?.let { BackupNotice(it) }
+                }
+            }
+        }
+
+        item(key = "active-sessions") {
+            PaneSection(title = "Active sessions") {
+                Column(modifier = Modifier.padding(NcSpace.md)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = when {
+                                loadingSessions -> "Checking active sessions…"
+                                sessionsError != null -> sessionsError!!
+                                else -> "${sessions.size} active session${if (sessions.size == 1) "" else "s"}"
+                            },
+                            color = if (sessionsError != null) Color(0xFFDC2626) else PaneBody,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Refresh",
+                            color = PaneValue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !loadingSessions) { reloadSessions() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    if (sessions.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        sessions.forEachIndexed { index, session ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = session.deviceLabel,
+                                            color = PaneTitle,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (session.isCurrent) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "This device",
+                                                color = PaneValue,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color(0xFFF3E8FF))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Signed in ${formatSessionTimestamp(session.createdAt)}",
+                                        color = PaneBody,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
+                                if (!session.isCurrent) {
+                                    Spacer(Modifier.width(8.dp))
+                                    val busy = revokingId == session.id
+                                    Text(
+                                        text = if (busy) "…" else "Sign out",
+                                        color = Color(0xFFDC2626),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !busy && !revokingOthers) {
+                                                scope.launch {
+                                                    revokingId = session.id
+                                                    when (val res = auth.revokeSession(session.id)) {
+                                                        is AuthResult.Success -> {
+                                                            sessions = sessions.filterNot { it.id == session.id }
+                                                            NcToaster.show("Session signed out")
+                                                        }
+                                                        is AuthResult.Failure -> NcToaster.show(res.message)
+                                                    }
+                                                    revokingId = null
+                                                }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            if (index < sessions.lastIndex) {
+                                HorizontalDivider(thickness = 1.dp, color = Color(0xFFF1F5F9))
+                            }
+                        }
+
+                        if (sessions.count { !it.isCurrent } > 0) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFFFEE2E2))
+                                    .clickable(enabled = !revokingOthers) {
+                                        scope.launch {
+                                            revokingOthers = true
+                                            when (val res = auth.revokeOtherSessions()) {
+                                                is AuthResult.Success -> {
+                                                    NcToaster.show("Other sessions signed out")
+                                                    reloadSessions()
+                                                }
+                                                is AuthResult.Failure -> NcToaster.show(res.message)
+                                            }
+                                            revokingOthers = false
+                                        }
+                                    }
+                                    .padding(vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = if (revokingOthers) "Signing out other sessions…" else "Sign out all other sessions",
+                                    color = Color(0xFFDC2626),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "delete-account") {
+            PaneSection(title = "Danger zone") {
+                Column(modifier = Modifier.padding(NcSpace.md)) {
+                    Text(
+                        text = "Delete account",
+                        color = Color(0xFFDC2626),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Permanently deletes your NChat account, profile, messages, uploaded files, and encryption keys on this phone. This cannot be undone.",
+                        color = PaneBody,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFDC2626))
+                            .clickable {
+                                deletePassword = ""
+                                deleteError = null
+                                showDeletePassword = false
+                                showDeleteDialog = true
+                            }
+                            .padding(vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = "Delete my account",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!deletingAccount) showDeleteDialog = false
+            },
+            title = { Text("Delete account permanently?", color = Color(0xFFDC2626)) },
+            text = {
+                Column {
+                    Text(
+                        text = "Enter your password to confirm. Your account, direct messages, and encryption keys will be erased and cannot be recovered.",
+                        fontSize = 13.sp,
+                        color = PaneBody,
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+                    PassphraseField(
+                        label = "Account password",
+                        value = deletePassword,
+                        shown = showDeletePassword,
+                        enabled = !deletingAccount,
+                        onValueChange = { deletePassword = it; deleteError = null }
+                    )
+                    Text(
+                        text = if (showDeletePassword) "Hide password" else "Show password",
+                        color = PaneValue,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showDeletePassword = !showDeletePassword }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    deleteError?.let { err ->
+                        Text(
+                            text = err,
+                            color = Color(0xFFDC2626),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deletingAccount,
+                    onClick = {
+                        if (deletePassword.isEmpty()) {
+                            deleteError = "Enter your password to confirm"
+                            return@TextButton
+                        }
+                        scope.launch {
+                            deletingAccount = true
+                            deleteError = null
+                            when (val res = auth.deleteAccount(deletePassword)) {
+                                is AuthResult.Success -> {
+                                    showDeleteDialog = false
+                                    NcToaster.show("Account deleted")
+                                }
+                                is AuthResult.Failure -> {
+                                    deleteError = res.message
+                                }
+                            }
+                            deletingAccount = false
+                        }
+                    }
+                ) {
+                    Text(
+                        text = if (deletingAccount) "Deleting…" else "Delete permanently",
+                        color = Color(0xFFDC2626),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !deletingAccount,
+                    onClick = { showDeleteDialog = false }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+private fun formatSessionTimestamp(raw: String): String {
+    val clean = raw.trim().replace('T', ' ').removeSuffix("Z")
+    return if (clean.length >= 16) clean.substring(0, 16) + " UTC" else clean.ifEmpty { "recently" }
 }
