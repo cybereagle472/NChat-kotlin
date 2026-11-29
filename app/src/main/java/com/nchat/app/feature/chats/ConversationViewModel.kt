@@ -318,7 +318,12 @@ class ConversationViewModel(
     }
 
     /** A real attachment: the bytes are uploaded, then the message points at them. */
-    fun onSendMedia(kind: MessageKind, file: PickedFile, viewOnce: Boolean = false) {
+    fun onSendMedia(
+        kind: MessageKind,
+        file: PickedFile,
+        viewOnce: Boolean = false,
+        caption: String? = null
+    ) {
         repository.sendMedia(
             chatId = chatId,
             kind = kind,
@@ -326,15 +331,21 @@ class ConversationViewModel(
             mimeType = file.mimeType,
             bytes = file.bytes,
             thumbnail = file.thumbnail,
+            caption = caption,
             viewOnce = viewOnce
         )
     }
 
     /** A video goes out once it has been made ready (re-encoded); see `prepareVideo`. */
-    fun onSendVideo(viewOnce: Boolean = false, prepare: suspend () -> PickedFile) {
+    fun onSendVideo(
+        viewOnce: Boolean = false,
+        caption: String? = null,
+        prepare: suspend () -> PickedFile
+    ) {
         repository.sendPreparedMedia(
             chatId = chatId,
             kind = MessageKind.Video,
+            caption = caption,
             viewOnce = viewOnce,
             prepare = prepare
         )

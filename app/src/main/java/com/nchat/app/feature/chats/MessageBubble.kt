@@ -316,9 +316,10 @@ fun MessageBubble(
                     }
                 )
                 .combinedClickable(
-                    // In selection mode a tap ticks the bubble; the menu stays reachable by
-                    // leaving selection mode, which is what the reference does too.
-                    onClick = if (selectionMode) onToggleSelect else onLongPress,
+                    // In selection mode a tap ticks the bubble. Out of it, a tap does nothing:
+                    // it used to open the whole menu, so scrolling past a bubble or touching it
+                    // by accident put reactions and Delete on screen. The menu is a long press.
+                    onClick = { if (selectionMode) onToggleSelect() },
                     onLongClick = if (selectionMode) onToggleSelect else onLongPress,
                     // Double tap = the default quick reaction, the gesture WhatsApp users expect.
                     onDoubleClick = if (selectionMode) null else onQuickReact

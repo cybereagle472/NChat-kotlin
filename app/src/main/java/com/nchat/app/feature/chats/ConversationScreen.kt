@@ -145,6 +145,8 @@ import coil.compose.AsyncImage
 import com.nchat.app.core.audio.VoiceRecorder
 import com.nchat.app.core.audio.VoiceWaveform
 import com.nchat.app.core.designsystem.NcToaster
+import com.nchat.app.core.designsystem.pressFeedback
+import com.nchat.app.core.designsystem.rememberPressSource
 import com.nchat.app.core.util.MediaPreparer
 import com.nchat.app.core.util.PickedFile
 import com.nchat.app.core.util.readPickedFile
@@ -350,20 +352,19 @@ fun ConversationScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
 
-    // Attachments are real files: pick → read → upload → send (`POST /media/upload`).
+    // Attachments are real files: pick → preview → read → upload → send
+    // (`POST /media/upload`). The preview step is new in 1.0.80: a pick used to upload at once,
+    // so the first sight of the photo was on the other side of the conversation.
     var pendingKind by remember { mutableStateOf<MessageKind?>(null) }
-    var pendingViewOnce by remember { mutableStateOf(false) }
-    fun deliverPicked(uri: Uri?) {
-        val kind = pendingKind
-        val viewOnce = pendingViewOnce && !isGroupChat && (kind == MessageKind.Photo || kind == MessageKind.Video)
-        pendingKind = null
-        pendingViewOnce = false
-        if (uri == null || kind == null) return
+    var preview by remember { mutableStateOf<PendingMedia?>(null) }
+    fun deliverPicked(uri: Uri, kind: MessageKind, viewOnce: Boolean, caption: String?) {
         if (kind == MessageKind.Video) {
             // A camera clip is far larger than an attachment may be. It is re-encoded first —
             // which takes a while, so the bubble appears now and the work goes on behind it.
             val app = context.applicationContext
-            viewModel.onSendVideo(viewOnce = viewOnce) { com.nchat.app.core.util.prepareVideo(app, uri) }
+            viewModel.onSendVideo(viewOnce = viewOnce, caption = caption) {
+                com.nchat.app.core.util.prepareVideo(app, uri)
+            }
             return
         }
         val picked = readPickedFile(context, uri)
@@ -388,16 +389,34 @@ fun ConversationScreen(
         } else {
             picked
         }
-        viewModel.onSendMedia(kind, file, viewOnce = viewOnce)
+        viewModel.onSendMedia(kind, file, viewOnce = viewOnce, caption = caption)
+    }
+
+    /*
+     * What a picker returned, waiting to be looked at.
+     *
+     * The kind is remembered here rather than in `pendingKind`, so a second pick cannot inherit
+     * the first one's answer while the preview is open.
+     */
+    fun queuePreview(uri: Uri?) {
+        val kind = pendingKind
+        pendingKind = null
+        if (uri == null || kind == null) return
+        if (kind == MessageKind.Document) {
+            // No page of pictures to show for a PDF; it goes out as before.
+            deliverPicked(uri, kind, viewOnce = false, caption = null)
+            return
+        }
+        preview = PendingMedia(uri = uri, kind = kind, allowViewOnce = !isGroupChat)
     }
 
     val mediaPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
-    ) { uri -> deliverPicked(uri) }
+    ) { uri -> queuePreview(uri) }
 
     val documentPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> deliverPicked(uri) }
+    ) { uri -> queuePreview(uri) }
 
     /*
      * Camera capture.
@@ -415,7 +434,7 @@ fun ConversationScreen(
     ) { captured ->
         val uri = cameraTarget
         if (captured && uri != null) {
-            deliverPicked(uri)
+            queuePreview(uri)
         } else {
             pendingKind = null
         }
@@ -573,10 +592,6 @@ fun ConversationScreen(
                     offline = !deviceOnline,
                     onBack = onBack,
                     onStartCall = { video -> callKind = if (video) CallKind.Video else CallKind.Audio },
-                    onSearch = {
-                        optionsOpen = false
-                        searching = true
-                    },
                     onOptions = { optionsOpen = true },
                     onOpenProfile = {
                         if (chat?.isGroup == true || group != null) {
@@ -821,9 +836,8 @@ fun ConversationScreen(
                     keyboard?.hide()
                 },
                 onCancelReply = viewModel::onCancelReply,
-                onSendAttachment = { kind, viewOnce ->
+                onSendAttachment = { kind, _ ->
                     keyboard?.hide()
-                    pendingViewOnce = viewOnce && !isGroupChat
                     when (kind) {
                         MessageKind.Photo -> {
                             pendingKind = MessageKind.Photo
@@ -840,19 +854,16 @@ fun ConversationScreen(
                         }
 
                         MessageKind.Document -> {
-                            pendingViewOnce = false
                             pendingKind = MessageKind.Document
                             documentPicker.launch(arrayOf("*/*"))
                         }
 
                         // Every option in the popup opens a real picker above.
-                        else -> pendingViewOnce = false
+                        else -> Unit
                     }
                 },
                 mentionNames = mentionNames,
-                allowViewOnce = !isGroupChat,
-                onTakePhoto = { viewOnce ->
-                    pendingViewOnce = viewOnce && !isGroupChat
+                onTakePhoto = {
                     val granted = androidx.core.content.ContextCompat.checkSelfPermission(
                         context,
                         android.Manifest.permission.CAMERA
@@ -1123,9 +1134,39 @@ fun ConversationScreen(
         )
     }
 
+    preview?.let { picked ->
+        Dialog(
+            onDismissRequest = { preview = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            MediaPreviewScreen(
+                uri = picked.uri,
+                kind = picked.kind,
+                allowViewOnce = picked.allowViewOnce,
+                onCancel = { preview = null },
+                onSend = { caption, viewOnce ->
+                    preview = null
+                    deliverPicked(
+                        uri = picked.uri,
+                        kind = picked.kind,
+                        viewOnce = viewOnce,
+                        caption = caption.ifBlank { null }
+                    )
+                }
+            )
+        }
+    }
+
     if (optionsOpen) {
         ChatOptionsSheet(
             onDismiss = { optionsOpen = false },
+            onSearch = {
+                optionsOpen = false
+                searching = true
+            },
             onStarred = {
                 optionsOpen = false
                 starredOpen = true
@@ -1886,7 +1927,6 @@ private fun ConversationHeader(
     onBack: () -> Unit,
     onStartCall: (video: Boolean) -> Unit,
     onOpenProfile: () -> Unit,
-    onSearch: () -> Unit = {},
     onOptions: () -> Unit = {},
     /** The device has no internet right now — see `NetworkMonitor`. */
     offline: Boolean = false
@@ -1976,7 +2016,12 @@ private fun ConversationHeader(
         }
         }
 
-        HeaderAction(Icons.Rounded.Search, "Search in chat", onClick = onSearch)
+        /*
+         * Three actions, not four. Search used to sit here as well, and the four together —
+         * at 36 dp each, on a 360 dp phone — left the title about 90 dp: "NChat friends" was
+         * cut to "NC...". Search is in the ⋮ sheet now, where it costs nothing until it is
+         * wanted, which is where WhatsApp keeps it too.
+         */
         HeaderAction(Icons.Rounded.Videocam, "Video call", onClick = { onStartCall(true) })
         HeaderAction(Icons.Rounded.Call, "Voice call", onClick = { onStartCall(false) })
         HeaderAction(Icons.Rounded.MoreVert, "More options", onClick = onOptions)
@@ -2390,10 +2435,8 @@ private fun ComposerBar(
     onRecordingChange: (Boolean) -> Unit = {},
     /** Names that can be completed after an `@`, from the group roster. */
     mentionNames: List<String> = emptyList(),
-    /** Whether the View-Once toggle is offered (1:1 chats). */
-    allowViewOnce: Boolean = false,
-    /** Opens the system camera and sends the photo it returns. */
-    onTakePhoto: (viewOnce: Boolean) -> Unit = {},
+    /** Opens the system camera; what it returns is previewed before it is sent. */
+    onTakePhoto: () -> Unit = {},
     /** Resolves a position and sends it as a `location` message. */
     onShareLocation: () -> Unit = {},
     /** Opens the Create Poll modal. */
@@ -2538,30 +2581,20 @@ private fun ComposerBar(
             enter = fadeIn(tween(120)) + slideInVertically(tween(220)) { it / 2 },
             exit = fadeOut(tween(120))
         ) {
-            var viewOnceArmed by remember { mutableStateOf(false) }
             MediaPopup(
-                allowViewOnce = allowViewOnce,
-                viewOnceArmed = viewOnceArmed,
-                onToggleViewOnce = { viewOnceArmed = !viewOnceArmed },
                 onPick = { kind ->
-                    val vo = viewOnceArmed && allowViewOnce
-                    viewOnceArmed = false
                     mediaOpen = false
-                    onSendAttachment(kind, vo)
+                    onSendAttachment(kind, false)
                 },
                 onCamera = {
-                    val vo = viewOnceArmed && allowViewOnce
-                    viewOnceArmed = false
                     mediaOpen = false
-                    onTakePhoto(vo)
+                    onTakePhoto()
                 },
                 onLocation = {
-                    viewOnceArmed = false
                     mediaOpen = false
                     onShareLocation()
                 },
                 onPoll = {
-                    viewOnceArmed = false
                     mediaOpen = false
                     onCreatePoll()
                 }
@@ -2903,154 +2936,109 @@ private fun MentionSuggestions(names: List<String>, onPick: (String) -> Unit) {
 
 @Composable
 private fun MediaPopup(
-    allowViewOnce: Boolean = false,
-    viewOnceArmed: Boolean = false,
-    onToggleViewOnce: () -> Unit = {},
     onPick: (MessageKind) -> Unit,
     onCamera: () -> Unit = {},
     onLocation: () -> Unit = {},
     onPoll: () -> Unit = {}
 ) {
     val extra = NcTheme.extra
+    /*
+     * A grid of six, not a ladder of six.
+     *
+     * The old panel was one 206 dp column of full-width rows with a view-once switch on top: it
+     * was taller than the keyboard it replaced and the switch armed a future action nobody could
+     * see. Six tiles in two rows fit under the thumb, and view-once now lives on the photo it
+     * applies to (see [MediaPreviewScreen]).
+     */
+    val tiles = listOf(
+        MediaTile("Camera", Icons.Rounded.PhotoCamera, Color(0xFF0EA5E9), Color(0xFF0369A1)) to onCamera,
+        MediaTile("Photos", Icons.Rounded.Image, Color(0xFFA855F7), Color(0xFF7E22CE)) to {
+            onPick(MessageKind.Photo)
+        },
+        MediaTile("Videos", Icons.Rounded.Videocam, Color(0xFFEC4899), Color(0xFFBE185D)) to {
+            onPick(MessageKind.Video)
+        },
+        MediaTile("Poll", Icons.Rounded.Poll, Color(0xFF8B5CF6), Color(0xFF6D28D9)) to onPoll,
+        MediaTile("Files", Icons.Rounded.Description, Color(0xFF3B82F6), Color(0xFF1D4ED8)) to {
+            onPick(MessageKind.Document)
+        },
+        MediaTile("Location", Icons.Rounded.LocationOn, Color(0xFF10B981), Color(0xFF047857)) to onLocation
+    )
     Column(
         modifier = Modifier
-            .width(206.dp)
-            .shadow(12.dp, RoundedCornerShape(20.dp))
+            .width(292.dp)
+            .shadow(14.dp, RoundedCornerShape(20.dp))
             .clip(RoundedCornerShape(20.dp))
             .background(extra.surfaceElevated)
             .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
+            .padding(horizontal = 8.dp, vertical = 10.dp)
     ) {
-        if (allowViewOnce) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleViewOnce)
-                    .background(if (viewOnceArmed) extra.accentSurface else Color.Transparent)
-                    .padding(horizontal = NcSpace.lg, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (viewOnceArmed) Brush.linearGradient(extra.brandGradient)
-                            else Brush.linearGradient(listOf(extra.surfaceMuted, extra.surfaceMuted))
-                        )
-                        .border(
-                            width = 1.5.dp,
-                            color = if (viewOnceArmed) Color.Transparent else extra.accentText,
-                            shape = CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "1",
-                        color = if (viewOnceArmed) Color.White else extra.accentText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (viewOnceArmed) "View once: ON" else "View once",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (viewOnceArmed) extra.accentText else extra.textPrimary
-                    )
-                    Text(
-                        text = "Applies to next photo/video",
-                        fontSize = 10.sp,
-                        color = extra.textTertiary
-                    )
+        tiles.chunked(3).forEach { row ->
+            Row(modifier = Modifier.fillMaxWidth()) {
+                row.forEach { (tile, action) ->
+                    MediaTileButton(tile = tile, modifier = Modifier.weight(1f), onClick = action)
                 }
             }
-            HorizontalDivider(thickness = 1.dp, color = extra.divider)
         }
-        MediaOption(
-            label = "Camera",
-            icon = Icons.Rounded.PhotoCamera,
-            tint = Color(0xFF0EA5E9),
-            background = Brush.linearGradient(listOf(Color(0xFFE0F2FE), Color(0xFFBAE6FD))),
-            onClick = onCamera
-        )
-        MediaOption(
-            label = "Photos",
-            icon = Icons.Rounded.Image,
-            tint = Color(0xFF9333EA),
-            background = Brush.linearGradient(listOf(Color(0xFFF3E8FF), Color(0xFFE9D5FF))),
-            onClick = { onPick(MessageKind.Photo) }
-        )
-        MediaOption(
-            label = "Videos",
-            icon = Icons.Rounded.Videocam,
-            tint = Color(0xFFDB2777),
-            background = Brush.linearGradient(listOf(Color(0xFFFCE7F3), Color(0xFFFBCFE8))),
-            onClick = { onPick(MessageKind.Video) }
-        )
-        MediaOption(
-            label = "Poll",
-            icon = Icons.Rounded.Poll,
-            tint = Color(0xFF7C3AED),
-            background = Brush.linearGradient(listOf(Color(0xFFEDE9FE), Color(0xFFDDD6FE))),
-            onClick = onPoll
-        )
-        MediaOption(
-            label = "Files",
-            icon = Icons.Rounded.Description,
-            tint = Color(0xFF2563EB),
-            background = Brush.linearGradient(listOf(Color(0xFFDBEAFE), Color(0xFFBFDBFE))),
-            onClick = { onPick(MessageKind.Document) }
-        )
-        MediaOption(
-            label = "Location",
-            icon = Icons.Rounded.LocationOn,
-            tint = Color(0xFF059669),
-            background = Brush.linearGradient(listOf(Color(0xFFD1FAE5), Color(0xFFA7F3D0))),
-            onClick = onLocation
+    }
+}
+
+/** One cell of the attachment grid: a coloured square and its word. */
+private data class MediaTile(
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val tint: Color,
+    val deep: Color
+)
+
+@Composable
+private fun MediaTileButton(tile: MediaTile, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val extra = NcTheme.extra
+    val interaction = rememberPressSource()
+    Column(
+        modifier = modifier
+            .pressFeedback(interaction)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(17.dp))
+                .background(Brush.linearGradient(listOf(tile.tint, tile.deep))),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = tile.icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+        Text(
+            text = tile.label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = extra.textSecondary,
+            maxLines = 1
         )
     }
 }
 
-@Composable
-private fun MediaOption(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    tint: Color,
-    background: Brush,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = NcSpace.lg, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NcSpace.md)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(background),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            color = NcTheme.extra.textPrimary
-        )
-    }
-}
+/**
+ * A file the picker returned, waiting for Send.
+ *
+ * [allowViewOnce] is decided where the chat is known: view-once is a 1:1 photo/video feature and
+ * a group has no switch to offer.
+ */
+private data class PendingMedia(
+    val uri: Uri,
+    val kind: MessageKind,
+    val allowViewOnce: Boolean
+)
 
 /** Which call surface the header buttons open. */
 private enum class CallKind { Audio, Video }

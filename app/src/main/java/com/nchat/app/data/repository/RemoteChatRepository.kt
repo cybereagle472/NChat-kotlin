@@ -2374,6 +2374,11 @@ class RemoteChatRepository(
         _chats.update { list ->
             list.map { if (it.id == chatId) it.copy(unreadCount = 0) else it }
         }
+        // The Groups tab is a second list with its own badge; leaving it lit after the group was
+        // opened made the tab bar claim unread messages that had just been read.
+        _groups.update { rows ->
+            rows.map { if (it.id == chatId) it.copy(unreadCount = 0) else it }
+        }
         scope.launch {
             runCatching {
                 if (isGroup(chatId)) api.markGroupRead(chatId)
@@ -3069,6 +3074,37 @@ class RemoteChatRepository(
                 )
             }
         }
+        // An edit or a delete that changed the newest message changed the Groups tab too.
+        if (chat.isGroup) bumpGroupPreview(chatId, newest)
+    }
+
+    /**
+     * The Groups tab's row, kept in step with the group's newest message.
+     *
+     * The tab is a second list of the same conversations, and until now only `/groups` could
+     * change it: a message that arrived over the socket moved the Chats row at once and left the
+     * group's row saying yesterday's words with yesterday's badge until the next refresh. Both
+     * lists are written from here now, from the same message.
+     */
+    private fun bumpGroupPreview(groupId: String, message: Message?, unreadStep: Int = 0) {
+        val line = message?.let { previewLine(it, isGroup = true) }.orEmpty()
+        val at = message?.timestamp ?: 0L
+        val unsealed = message?.reachedServerReadable == true
+        _groups.update { rows ->
+            if (rows.none { it.id == groupId }) {
+                rows
+            } else {
+                rows.map { row ->
+                    if (row.id != groupId) row
+                    else row.copy(
+                        lastActivity = line.ifEmpty { row.lastActivity },
+                        lastActivityAt = if (at > 0) at else row.lastActivityAt,
+                        lastActivityUnsealed = unsealed,
+                        unreadCount = row.unreadCount + unreadStep
+                    )
+                }
+            }
+        }
     }
 
     private fun bumpPreview(chatId: String, dto: MessageDto) {
@@ -3112,6 +3148,10 @@ class RemoteChatRepository(
                 }
             }
         }
+
+        // The same message, on the Groups tab's row. Groups have badges there too, and they
+        // used to wait for a refresh that a closed group chat may never trigger.
+        if (isGroupChat) bumpGroupPreview(chatId, message, unreadStep = 1)
 
         // Newly created rows have no profile yet; fetch one so the row is not "NChat user".
         if (names[chatId] == null) {
@@ -3249,7 +3289,9 @@ class RemoteChatRepository(
             name = name,
             description = description.orEmpty(),
             memberCount = if (roster.isEmpty()) 1 else roster.size,
-            unreadCount = unreadCount,
+            // The same read-mark rule the chat rows use: a `/groups` answer that raced the
+            // back gesture must not light the badge again for messages already read here.
+            unreadCount = badgeCount(id, unreadCount, isoMillis(lastMessage?.createdAt ?: createdAt)),
             avatarEmoji = "👥",
             lastActivity = lastMessage?.let { previewOf(it, id, isGroup = true) }.orEmpty(),
             lastActivityAt = isoMillis(lastMessage?.createdAt ?: createdAt),
