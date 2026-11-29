@@ -73,7 +73,7 @@ fun ChatMediaSheet(
     var tab by remember { mutableStateOf(MediaTab.Media) }
 
     val media = remember(messages) {
-        messages.filter { !it.deleted && (it.kind == MessageKind.Photo || it.kind == MessageKind.Video) }
+        messages.filter { !it.deleted && !it.viewOnce && (it.kind == MessageKind.Photo || it.kind == MessageKind.Video) }
             .asReversed()
     }
     val documents = remember(messages) {

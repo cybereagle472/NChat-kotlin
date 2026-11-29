@@ -210,6 +210,28 @@ class NcNotifications(
                 .putExtra(EXTRA_CALL_ID, callId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val answer = PendingIntent.getActivity(
+            context,
+            ("answer:$callId").hashCode(),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_CALL_ID, callId)
+                putExtra(EXTRA_AUTO_ANSWER, true)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val fullScreen = PendingIntent.getActivity(
+            context,
+            ("fullscreen:$callId").hashCode(),
+            Intent(context, com.nchat.app.feature.calls.IncomingCallActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_CALL_ID, callId)
+                putExtra(EXTRA_CALLER_NAME, callerName)
+                putExtra(EXTRA_CALL_VIDEO, video)
+                if (avatarUrl != null) putExtra(EXTRA_CALL_AVATAR, avatarUrl)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_message)
@@ -218,12 +240,15 @@ class NcNotifications(
             .setContentText("Tap to answer in NChat")
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
             .setShowWhen(true)
             .setTimeoutAfter(CALL_NOTIFICATION_TIMEOUT_MS)
             .setContentIntent(openIntent(chatId = null, chatTitle = callerName, callId = callId))
+            .setFullScreenIntent(fullScreen, true)
             .addAction(R.drawable.ic_stat_message, "Decline", decline)
+            .addAction(R.drawable.ic_stat_message, "Answer", answer)
             .apply { if (avatar != null) setLargeIcon(avatar) }
 
         runCatching { manager.notify(CALL_TAG.hashCode() * 31 + callId.hashCode(), builder.build()) }
@@ -488,6 +513,10 @@ class NcNotifications(
     }
 
     private fun bodyOf(message: Message): String = when {
+        message.viewOnce && !message.viewedAt.isNullOrBlank() -> "Opened"
+        message.viewOnce && message.kind == MessageKind.Video -> "1️⃣ View-once video"
+        message.viewOnce -> "1️⃣ View-once photo"
+        message.kind == MessageKind.Poll -> com.nchat.app.data.model.parsePollSummary(message.text)?.let { "📊 Poll · ${it.question}" } ?: "📊 Poll"
         message.kind == MessageKind.Text -> message.text
         message.kind == MessageKind.Photo -> "📷 Photo"
         message.kind == MessageKind.Video -> "🎥 Video"
@@ -506,6 +535,10 @@ class NcNotifications(
 
         /** The call a notification was about, so tapping it re-opens the call screen. */
         const val EXTRA_CALL_ID = "com.nchat.app.extra.CALL_ID"
+        const val EXTRA_CALLER_NAME = "com.nchat.app.extra.CALLER_NAME"
+        const val EXTRA_CALL_VIDEO = "com.nchat.app.extra.CALL_VIDEO"
+        const val EXTRA_CALL_AVATAR = "com.nchat.app.extra.CALL_AVATAR"
+        const val EXTRA_AUTO_ANSWER = "com.nchat.app.extra.AUTO_ANSWER"
         const val EXTRA_CHAT_TITLE = "com.nchat.app.extra.CHAT_TITLE"
         const val KEY_REPLY = "com.nchat.app.extra.REPLY_TEXT"
 

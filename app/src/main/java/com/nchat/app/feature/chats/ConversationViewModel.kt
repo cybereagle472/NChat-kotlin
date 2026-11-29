@@ -318,21 +318,47 @@ class ConversationViewModel(
     }
 
     /** A real attachment: the bytes are uploaded, then the message points at them. */
-    fun onSendMedia(kind: MessageKind, file: PickedFile) {
+    fun onSendMedia(kind: MessageKind, file: PickedFile, viewOnce: Boolean = false) {
         repository.sendMedia(
             chatId = chatId,
             kind = kind,
             fileName = file.name,
             mimeType = file.mimeType,
             bytes = file.bytes,
-            thumbnail = file.thumbnail
+            thumbnail = file.thumbnail,
+            viewOnce = viewOnce
         )
     }
 
     /** A video goes out once it has been made ready (re-encoded); see `prepareVideo`. */
-    fun onSendVideo(prepare: suspend () -> PickedFile) {
-        repository.sendPreparedMedia(chatId = chatId, kind = MessageKind.Video, prepare = prepare)
+    fun onSendVideo(viewOnce: Boolean = false, prepare: suspend () -> PickedFile) {
+        repository.sendPreparedMedia(
+            chatId = chatId,
+            kind = MessageKind.Video,
+            viewOnce = viewOnce,
+            prepare = prepare
+        )
     }
+
+    val disappearingTimers = repository.disappearingTimers
+    val polls = repository.polls
+
+    fun refreshDisappearingTimer() = repository.loadDisappearingTimer(chatId)
+
+    suspend fun onSetDisappearingTimer(timer: com.nchat.app.data.model.DisappearingTimer) =
+        repository.setDisappearingTimer(chatId, timer)
+
+    suspend fun onOpenViewOnce(messageId: String) = repository.openViewOnce(chatId, messageId)
+
+    fun onLoadPoll(pollId: String) = repository.loadPoll(pollId)
+
+    suspend fun onCreatePoll(question: String, options: List<String>, allowMultiple: Boolean) =
+        repository.createPoll(chatId, question, options, allowMultiple)
+
+    suspend fun onVotePoll(pollId: String, optionIndices: List<Int>) =
+        repository.votePoll(pollId, optionIndices)
+
+    suspend fun onClosePoll(pollId: String) = repository.closePoll(pollId)
 
     /** React from the full-reactions sheet, where the target outlives the context menu. */
     fun reactTo(messageId: String, emoji: String) {

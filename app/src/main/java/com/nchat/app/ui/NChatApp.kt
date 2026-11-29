@@ -172,15 +172,24 @@ private fun HomeRoot() {
         )
     }
 
-    // A call alert tapped in the shade: bring the call screen back, if it is still ringing.
+    // A call alert tapped in the shade or answered from IncomingCallActivity: bring the call screen back.
     val pendingCall by ServiceLocator.pendingCall.collectAsStateWithLifecycle()
+    val callGate = rememberCallPermissionGate()
     LaunchedEffect(pendingCall) {
         val callId = pendingCall ?: return@LaunchedEffect
+        val autoAnswer = ServiceLocator.pendingCallAutoAnswer.value
         ServiceLocator.pendingCall.value = null
+        ServiceLocator.pendingCallAutoAnswer.value = false
         ServiceLocator.notifications.cancelIncomingCall(callId)
         val opened = ServiceLocator.callRepository.openFromNotification(callId)
-        // The call ended while the notification sat there: say so instead of doing nothing.
-        if (!opened) NcToaster.show("That call has ended")
+        if (!opened) {
+            NcToaster.show("That call has ended")
+        } else if (autoAnswer) {
+            val active = ServiceLocator.callRepository.active.value
+            if (active != null) {
+                callGate(active.isVideo) { ServiceLocator.callRepository.answer() }
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -270,7 +279,6 @@ private fun HomeRoot() {
         val activeCall by callRepository.active.collectAsStateWithLifecycle()
         val localVideo by callRepository.localVideoTrack.collectAsStateWithLifecycle()
         val remoteVideo by callRepository.remoteVideoTrack.collectAsStateWithLifecycle()
-        val callGate = rememberCallPermissionGate()
         activeCall?.let { call ->
             CallOverlay(
                 call = call,

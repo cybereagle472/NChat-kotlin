@@ -356,6 +356,9 @@ object ServiceLocator {
      */
     val pendingCall = MutableStateFlow<String?>(null)
 
+    /** True when the user tapped Answer directly from the full-screen call screen or shade. */
+    val pendingCallAutoAnswer = MutableStateFlow(false)
+
 
     // ------------------------------------------------------- system notifications
 

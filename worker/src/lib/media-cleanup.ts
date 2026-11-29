@@ -46,6 +46,7 @@ export type MediaCleanupResult =
   | {
       ok: true;
       expiredStatusesDeleted: number;
+      expiredMessagesDeleted: number;
       unreferencedDeleted: number;
       expiredSealedDeleted: number;
       r2GhostsDeleted: number;
@@ -152,6 +153,18 @@ export async function runMediaCleanup(
     ).bind(nowIso).all<{ id: string }>();
     const expiredStatusesDeleted = (statusResult.results ?? []).length;
 
+    // 1b. Remove expired disappearing messages from D1 so their unreferenced R2 media
+    // blobs are reclaimed on the same pass (gracefully skipped pre-migration 0011).
+    let expiredMessagesDeleted = 0;
+    try {
+      const msgResult = await env.DB.prepare(
+        `DELETE FROM messages WHERE expires_at IS NOT NULL AND datetime(expires_at) <= datetime(?1) RETURNING id`
+      ).bind(nowIso).all<{ id: string }>();
+      expiredMessagesDeleted = (msgResult.results ?? []).length;
+    } catch (err) {
+      if (!String(err).toLowerCase().includes('no such column: expires_at')) throw err;
+    }
+
     // 2. Gather live references across all active tables before deciding any R2 deletion.
     const { liveKeys, liveGroupIds } = await collectLiveReferences(env, nowIso);
 
@@ -234,6 +247,7 @@ export async function runMediaCleanup(
     return {
       ok: true,
       expiredStatusesDeleted,
+      expiredMessagesDeleted,
       unreferencedDeleted: unreferencedPaths.length,
       expiredSealedDeleted: expiredSealedPaths.length,
       r2GhostsDeleted: ghostKeys.length,

@@ -86,8 +86,11 @@ class MainActivity : ComponentActivity() {
          * the screen (the call may have ended while the notification sat there).
          */
         intent.getStringExtra(NcNotifications.EXTRA_CALL_ID)?.let { callId ->
+            val autoAnswer = intent.getBooleanExtra(NcNotifications.EXTRA_AUTO_ANSWER, false)
+            ServiceLocator.pendingCallAutoAnswer.value = autoAnswer
             ServiceLocator.pendingCall.value = callId
             intent.removeExtra(NcNotifications.EXTRA_CALL_ID)
+            intent.removeExtra(NcNotifications.EXTRA_AUTO_ANSWER)
         }
 
         val chatId = intent.getStringExtra(NcNotifications.EXTRA_CHAT_ID) ?: return

@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Env, Variables } from '../types';
 import { requireAuth } from '../middleware/auth';
 import { limitSend } from '../middleware/rate-limit';
-import { attachmentProofs, attachmentProofGuard, writeWithMediaReferences } from '../lib/media-access';
+import { attachmentProofs, attachmentProofGuard, localMediaKey, writeWithMediaReferences } from '../lib/media-access';
 import { decodeExact, exceedsTextLimits, DIRECT_MESSAGE_TYPES, SEALED_CONTENT_BYTES, SPKI_BYTES, TEXT_CONTENT_BYTES } from '../lib/input';
 import { mayMessage } from '../lib/contacts';
 import { registeredIdentityKey } from '../lib/keys';
@@ -22,22 +22,63 @@ function isMissingDeliveredColumn(err: unknown): boolean {
   return String(err).toLowerCase().includes('no such column: delivered_at');
 }
 
+/** Migration 0011 adds disappearing_settings + messages.(expires_at, view_once, viewed_at). */
+function isMissingStep5Schema(err: unknown): boolean {
+  const s = String(err).toLowerCase();
+  return (
+    s.includes('no such table: disappearing_settings') ||
+    s.includes('no such column: expires_at') ||
+    s.includes('no such column: view_once') ||
+    s.includes('no such column: viewed_at') ||
+    s.includes('no column named expires_at') ||
+    s.includes('no column named view_once') ||
+    s.includes('no column named viewed_at')
+  );
+}
+
+const ALLOWED_DISAPPEARING_TTLS = new Set([0, 86400, 604800, 2592000, 7776000]);
+const VIEW_ONCE_ALLOWED_TYPES = new Set(['image', 'video', 'e2ee']);
+
+function orderedPair(a: string, b: string): [string, string] {
+  return a < b ? [a, b] : [b, a];
+}
+
+async function getDisappearingTtl(env: Env, userA: string, userB: string): Promise<number> {
+  const [u1, u2] = orderedPair(userA, userB);
+  try {
+    const row = await env.DB.prepare(
+      'SELECT ttl_seconds FROM disappearing_settings WHERE user1_id = ? AND user2_id = ?'
+    ).bind(u1, u2).first<{ ttl_seconds: number }>();
+    return row?.ttl_seconds ?? 0;
+  } catch (err) {
+    if (isMissingStep5Schema(err)) return 0;
+    throw err;
+  }
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function messageJson(row: any) {
+  const viewOnce = !!row.view_once;
+  const viewedAt = row.viewed_at ?? undefined;
+  // Once a view-once message has been opened, media URLs are never returned again.
+  const openedViewOnce = viewOnce && !!viewedAt;
   return {
     id: row.id,
     sender_id: row.sender_id,
     receiver_id: row.receiver_id,
-    content: row.content,
+    content: openedViewOnce ? '' : row.content,
     type: row.type,
-    media_url: row.media_url ?? undefined,
-    thumbnail_url: row.thumbnail_url ?? undefined,
+    media_url: openedViewOnce ? undefined : (row.media_url ?? undefined),
+    thumbnail_url: openedViewOnce ? undefined : (row.thumbnail_url ?? undefined),
     fileName: row.file_name ?? undefined,
     fileSize: row.file_size ?? undefined,
     duration: row.duration ?? undefined,
     client_message_id: row.client_message_id ?? undefined,
     reply_to: row.reply_to ?? undefined,
     delivered_at: row.delivered_at ?? undefined,
+    expires_at: row.expires_at ?? undefined,
+    view_once: viewOnce || undefined,
+    viewed_at: viewedAt,
     is_read: !!row.is_read,
     is_edited: !!row.is_edited,
     edited_at: row.edited_at ?? undefined,
@@ -93,13 +134,82 @@ messages.get('/with/:otherId', async (c) => {
   // screen describes it ("Show when you've read messages").
   const otherSettings = await getPrivacySettings(c.env, otherId);
 
+  const now = nowIso();
   const msgs = (results ?? [])
     .map(messageJson)
     .filter((m) => !(m.deleted_for ?? []).includes(userId))
+    .filter((m) => !m.expires_at || m.expires_at > now)
     .map((m) => (m.sender_id === userId && !otherSettings.read_receipts ? { ...m, is_read: false } : m))
     .reverse();
 
   return c.json({ messages: msgs });
+});
+
+// GET /messages/disappearing/:otherId — current disappearing-messages timer for a 1:1 chat.
+messages.get('/disappearing/:otherId', async (c) => {
+  const userId = c.get('userId');
+  const otherId = c.req.param('otherId');
+  if (!otherId || otherId === userId) return c.json({ error: 'Invalid chat peer' }, 400);
+  if (!(await mayMessage(c.env, userId, otherId))) {
+    return c.json({ error: 'Direct messaging is unavailable for this user' }, 403);
+  }
+  const [u1, u2] = orderedPair(userId, otherId);
+  try {
+    const row = await c.env.DB.prepare(
+      'SELECT ttl_seconds, updated_by, updated_at FROM disappearing_settings WHERE user1_id = ? AND user2_id = ?'
+    ).bind(u1, u2).first<{ ttl_seconds: number; updated_by: string | null; updated_at: string | null }>();
+    return c.json({
+      ttl_seconds: row?.ttl_seconds ?? 0,
+      updated_by: row?.updated_by ?? undefined,
+      updated_at: row?.updated_at ?? undefined,
+    });
+  } catch (err) {
+    if (isMissingStep5Schema(err)) return c.json({ ttl_seconds: 0 });
+    throw err;
+  }
+});
+
+// PUT /messages/disappearing/:otherId — set disappearing-messages timer (0 = Off, 24h, 7d, 30d, 90d).
+messages.put('/disappearing/:otherId', async (c) => {
+  const userId = c.get('userId');
+  const otherId = c.req.param('otherId');
+  if (!otherId || otherId === userId) return c.json({ error: 'Invalid chat peer' }, 400);
+  if (!(await mayMessage(c.env, userId, otherId))) {
+    return c.json({ error: 'Direct messaging is unavailable for this user' }, 403);
+  }
+  const body = await c.req.json().catch(() => ({}));
+  const ttl = Number(body?.ttl_seconds);
+  if (!Number.isInteger(ttl) || !ALLOWED_DISAPPEARING_TTLS.has(ttl)) {
+    return c.json({ error: 'ttl_seconds must be one of 0, 86400, 604800, 2592000, 7776000' }, 400);
+  }
+  const [u1, u2] = orderedPair(userId, otherId);
+  const updatedAt = nowIso();
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO disappearing_settings (user1_id, user2_id, ttl_seconds, updated_by, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5)
+       ON CONFLICT(user1_id, user2_id) DO UPDATE SET
+         ttl_seconds = excluded.ttl_seconds,
+         updated_by = excluded.updated_by,
+         updated_at = excluded.updated_at`
+    ).bind(u1, u2, ttl, userId, updatedAt).run();
+  } catch (err) {
+    if (isMissingStep5Schema(err)) {
+      return c.json({ error: 'Disappearing messages require migration 0011', code: 'migration_required' }, 503);
+    }
+    throw err;
+  }
+
+  await broadcastToParticipants(c.env, userId, otherId, {
+    type: 'disappearing:updated',
+    user1_id: u1,
+    user2_id: u2,
+    ttl_seconds: ttl,
+    updated_by: userId,
+    updated_at: updatedAt,
+  });
+
+  return c.json({ ttl_seconds: ttl, updated_by: userId, updated_at: updatedAt });
 });
 
 // GET /messages/chats — chat list: active (unblocked) friends + last message + unread count
@@ -130,19 +240,42 @@ messages.get('/chats', async (c) => {
       )
     )
   );
+  const now = nowIso();
   for (let i = 0; i < rows.length; i++) {
     const u = rows[i];
-    const last = await c.env.DB.prepare(
-      `SELECT * FROM messages WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
-       ORDER BY created_at DESC LIMIT 1`
-    )
-      .bind(userId, u.id, u.id, userId)
-      .first();
-    const unread = await c.env.DB.prepare(
-      `SELECT COUNT(*) as n FROM messages WHERE sender_id = ? AND receiver_id = ? AND is_read = 0`
-    )
-      .bind(u.id, userId)
-      .first<{ n: number }>();
+    // Exclude expired disappearing messages from chat preview & unread count.
+    let last: Record<string, unknown> | null = null;
+    let unread: { n: number } | null = null;
+    try {
+      last = await c.env.DB.prepare(
+        `SELECT * FROM messages
+         WHERE ((sender_id = ?1 AND receiver_id = ?2) OR (sender_id = ?2 AND receiver_id = ?1))
+           AND (expires_at IS NULL OR expires_at > ?3)
+         ORDER BY created_at DESC LIMIT 1`
+      )
+        .bind(userId, u.id, now)
+        .first();
+      unread = await c.env.DB.prepare(
+        `SELECT COUNT(*) as n FROM messages
+         WHERE sender_id = ?1 AND receiver_id = ?2 AND is_read = 0
+           AND (expires_at IS NULL OR expires_at > ?3)`
+      )
+        .bind(u.id, userId, now)
+        .first<{ n: number }>();
+    } catch (err) {
+      if (!isMissingStep5Schema(err)) throw err;
+      last = await c.env.DB.prepare(
+        `SELECT * FROM messages WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
+         ORDER BY created_at DESC LIMIT 1`
+      )
+        .bind(userId, u.id, u.id, userId)
+        .first();
+      unread = await c.env.DB.prepare(
+        `SELECT COUNT(*) as n FROM messages WHERE sender_id = ? AND receiver_id = ? AND is_read = 0`
+      )
+        .bind(u.id, userId)
+        .first<{ n: number }>();
+    }
     let lastMessage = last ? messageJson(last) : undefined;
     if (lastMessage && lastMessage.sender_id === userId && lastMessage.is_read) {
       const theirSettings = await getPrivacySettings(c.env, u.id);
@@ -172,6 +305,10 @@ messages.post('/', limitSend, async (c) => {
   if ((body.content != null && typeof body.content !== 'string') || body.content === null || exceedsTextLimits(body, {receiver_id:512, content: type === 'e2ee' ? SEALED_CONTENT_BYTES : TEXT_CONTENT_BYTES, type:512, client_message_id:512, media_url:2048, thumbnail_url:65536, fileName:512, fileSize:512, duration:512, reply_to:512, recipient_identity_key:512})) return c.json({ error: 'Invalid or oversized message' }, 400);
   if (typeof receiver_id !== 'string' || !receiver_id) return c.json({ error: 'receiver_id is required' }, 400);
   if (typeof type !== 'string' || !DIRECT_MESSAGE_TYPES.has(type)) return c.json({ error: 'Unknown message type' }, 400);
+  const viewOnce = body.view_once === true;
+  if (viewOnce && !VIEW_ONCE_ALLOWED_TYPES.has(type)) {
+    return c.json({ error: 'View-once is only supported for photos and videos' }, 400);
+  }
   // A sealed message must say which identity key it was sealed for (public
   // material only). It is compared below, never stored and never echoed.
   const sealedFor = type === 'e2ee' ? body.recipient_identity_key : null;
@@ -201,6 +338,10 @@ messages.post('/', limitSend, async (c) => {
 
   const id = newId();
   const created_at = nowIso();
+  const ttlSeconds = await getDisappearingTtl(c.env, userId, receiver_id);
+  const expires_at = ttlSeconds > 0
+    ? new Date(Date.now() + ttlSeconds * 1000).toISOString()
+    : null;
 
   // Every field of the row we're about to insert is already known here —
   // there's no DB-generated column (defaults are all 0/null for a brand
@@ -220,6 +361,9 @@ messages.post('/', limitSend, async (c) => {
     duration: body.duration ?? null,
     client_message_id: client_message_id ?? null,
     reply_to: body.reply_to ?? null,
+    expires_at,
+    view_once: viewOnce ? 1 : 0,
+    viewed_at: null,
     is_read: 0,
     is_edited: 0,
     edited_at: null,
@@ -229,7 +373,38 @@ messages.post('/', limitSend, async (c) => {
     created_at,
   });
 
-  const write = c.env.DB.prepare(
+  let inserted: D1Result;
+  try {
+    const write = c.env.DB.prepare(
+      `INSERT INTO messages (id, sender_id, receiver_id, content, type, media_url, thumbnail_url, file_name, file_size, duration, client_message_id, reply_to, expires_at, view_once, created_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+       WHERE EXISTS (SELECT 1 FROM friendships f WHERE
+         (f.user1_id = ?2 AND f.user2_id = ?3) OR (f.user1_id = ?3 AND f.user2_id = ?2))
+       AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE
+         (b.user_id = ?2 AND b.blocked_user_id = ?3) OR (b.user_id = ?3 AND b.blocked_user_id = ?2))
+       AND ${attachmentProofGuard('?2', '?16')}`
+    ).bind(
+      id,
+      userId,
+      receiver_id,
+      content,
+      type,
+      body.media_url ?? null,
+      body.thumbnail_url ?? null,
+      body.fileName ?? null,
+      body.fileSize ?? null,
+      body.duration ?? null,
+      client_message_id ?? null,
+      body.reply_to ?? null,
+      expires_at,
+      viewOnce ? 1 : 0,
+      created_at,
+      JSON.stringify(mediaProofs)
+    );
+    inserted = await writeWithMediaReferences(c.env, write, 'message', id, userId, [body.media_url, body.thumbnail_url]);
+  } catch (err) {
+    if (!isMissingStep5Schema(err)) throw err;
+    const legacyWrite = c.env.DB.prepare(
       `INSERT INTO messages (id, sender_id, receiver_id, content, type, media_url, thumbnail_url, file_name, file_size, duration, client_message_id, reply_to, created_at)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
        WHERE EXISTS (SELECT 1 FROM friendships f WHERE
@@ -237,29 +412,97 @@ messages.post('/', limitSend, async (c) => {
        AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE
          (b.user_id = ?2 AND b.blocked_user_id = ?3) OR (b.user_id = ?3 AND b.blocked_user_id = ?2))
        AND ${attachmentProofGuard('?2', '?14')}`
-    )
-      .bind(
-        id,
-        userId,
-        receiver_id,
-        content,
-        type,
-        body.media_url ?? null,
-        body.thumbnail_url ?? null,
-        body.fileName ?? null,
-        body.fileSize ?? null,
-        body.duration ?? null,
-        client_message_id ?? null,
-        body.reply_to ?? null,
-        created_at,
-        JSON.stringify(mediaProofs)
-      );
-  const inserted = await writeWithMediaReferences(c.env, write, 'message', id, userId, [body.media_url, body.thumbnail_url]);
+    ).bind(
+      id,
+      userId,
+      receiver_id,
+      content,
+      type,
+      body.media_url ?? null,
+      body.thumbnail_url ?? null,
+      body.fileName ?? null,
+      body.fileSize ?? null,
+      body.duration ?? null,
+      client_message_id ?? null,
+      body.reply_to ?? null,
+      created_at,
+      JSON.stringify(mediaProofs)
+    );
+    inserted = await writeWithMediaReferences(c.env, legacyWrite, 'message', id, userId, [body.media_url, body.thumbnail_url]);
+  }
   if (!inserted.meta.changes) return c.json({ error: 'Direct messaging is unavailable for this user' }, 403);
   // Fan out only after the row is durable.
   await broadcastToParticipants(c.env, userId, receiver_id, { type: 'message:new', message: msg });
 
   return c.json({ message: msg }, 201);
+});
+
+// POST /messages/:id/view-once — recipient opens a view-once photo/video once.
+// Atomically wipes media URLs + marks viewed_at, removes unreferenced R2 blobs,
+// and broadcasts message:view-once-opened to both participants.
+messages.post('/:id/view-once', async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id');
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const row = await c.env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(id).first<any>();
+  if (!row || (row.sender_id !== userId && row.receiver_id !== userId)) {
+    return c.json({ error: 'Message not found' }, 404);
+  }
+  if (row.receiver_id !== userId) {
+    return c.json({ error: 'Only the recipient can open a view-once message' }, 403);
+  }
+  if (!row.view_once) {
+    return c.json({ error: 'This message is not view-once' }, 400);
+  }
+  if (row.viewed_at) {
+    return c.json({ error: 'This view-once media has already been opened', viewed_at: row.viewed_at }, 410);
+  }
+
+  const viewedAt = nowIso();
+  try {
+    const res = await c.env.DB.prepare(
+      `UPDATE messages
+       SET viewed_at = ?1, media_url = NULL, thumbnail_url = NULL, content = ''
+       WHERE id = ?2 AND receiver_id = ?3 AND view_once = 1 AND viewed_at IS NULL`
+    ).bind(viewedAt, id, userId).run();
+    if (!res.meta.changes) {
+      return c.json({ error: 'This view-once media has already been opened' }, 410);
+    }
+  } catch (err) {
+    if (isMissingStep5Schema(err)) {
+      return c.json({ error: 'View-once media requires migration 0011', code: 'migration_required' }, 503);
+    }
+    throw err;
+  }
+
+  // Clean up R2 blobs if no other live row references them.
+  const candidateKeys = new Set<string>();
+  for (const addr of [row.media_url, row.thumbnail_url]) {
+    const parsed = localMediaKey(c.env, addr);
+    if (parsed.local && parsed.key) candidateKeys.add(parsed.key);
+  }
+  for (const key of candidateKeys) {
+    await c.env.DB.prepare('DELETE FROM media_references WHERE owner_type = ? AND owner_id = ? AND file_path = ?')
+      .bind('message', id, key).run().catch(() => undefined);
+    const stillUsed = await c.env.DB.prepare(
+      'SELECT 1 FROM media_references WHERE file_path = ? LIMIT 1'
+    ).bind(key).first().catch(() => null);
+    if (!stillUsed) {
+      await c.env.MEDIA.delete(key).catch(() => undefined);
+      await c.env.DB.prepare('DELETE FROM media_attachments WHERE file_path = ?').bind(key).run().catch(() => undefined);
+    }
+  }
+
+  await broadcastToParticipants(c.env, row.sender_id, row.receiver_id, {
+    type: 'message:view-once-opened',
+    id,
+    sender_id: row.sender_id,
+    receiver_id: row.receiver_id,
+    viewed_at: viewedAt,
+  });
+
+  return c.json({ ok: true, id, viewed_at: viewedAt });
 });
 
 messages.patch('/:id', async (c) => {

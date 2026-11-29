@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
@@ -900,6 +901,7 @@ private fun KindIcon(kind: MessageKind) {
         MessageKind.Voice -> Icons.Rounded.Mic
         MessageKind.Document -> Icons.Rounded.Description
         MessageKind.Location -> Icons.Rounded.LocationOn
+        MessageKind.Poll -> Icons.Rounded.Poll
         MessageKind.Text -> null
     }
     if (icon != null) {

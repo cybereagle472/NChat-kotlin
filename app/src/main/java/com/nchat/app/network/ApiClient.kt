@@ -79,6 +79,9 @@ class ApiClient(
     suspend fun post(path: String, body: JsonObject? = null): String =
         send("POST", path, body, emptyMap())
 
+    suspend fun put(path: String, body: JsonObject? = null): String =
+        send("PUT", path, body, emptyMap())
+
     suspend fun patch(path: String, body: JsonObject? = null): String =
         send("PATCH", path, body, emptyMap())
 
