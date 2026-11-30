@@ -88,6 +88,8 @@ jobs:
           python3 .github/scripts/verify_release_apk.py /tmp/nchat-badging.txt /tmp/nchat-signers.txt version.json
           # What shrinking left in, and what it took out: see the script.
           python3 .github/scripts/release_contents.py "$APK"
+          # Android 15/16 native crash source: a 64-bit library that is not 16 KB page aligned.
+          python3 .github/scripts/apk_native_alignment.py "$APK"
           } 2>&1 | tee -a /tmp/gradle-build.log
       - name: Capture build log on failure
         if: failure()

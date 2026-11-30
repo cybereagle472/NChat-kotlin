@@ -1,0 +1,77 @@
+package com.nchat.app.contract
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * The 1.0.82 foreground-service crash, pinned so it cannot come back, plus the native-crash answer.
+ *
+ * `RemoteServiceException: startForegroundService() did not then call Service.startForeground()`
+ * closed the app on a TECNO KD7 (Android 10) the moment a call started. The cause was a guard
+ * around a mandatory call. These tests read the source and refuse the shape that produced it.
+ */
+class CallForegroundContractTest {
+
+    private val root: File = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+        .first { File(it, "worker/src/routes/polls.ts").isFile }
+
+    private fun read(path: String) = File(root, path).readText()
+
+    private val service get() = read("app/src/main/java/com/nchat/app/data/calls/CallService.kt")
+
+    @Test
+    fun theForegroundClaimHappensBeforeAnythingCanFail() {
+        val create = service.indexOf("override fun onCreate()")
+        val claim = service.indexOf("startForegroundWithType(baseNotification(), type = 0)")
+        val command = service.indexOf("override fun onStartCommand")
+        assertTrue("onCreate must claim the foreground", create >= 0 && claim > create)
+        assertTrue("the claim must come before onStartCommand", claim in (create + 1) until command)
+        assertTrue("the claim is remembered", service.contains("private var foregroundClaimed"))
+        assertTrue("the service stops itself rather than breaking its promise", service.contains("stopSelf()"))
+    }
+
+    @Test
+    fun aRefusedTypeIsADowngradeNotACrash() {
+        assertTrue("types are chosen by permission", service.contains("private fun foregroundType(video: Boolean)"))
+        assertTrue(
+            "a refusal falls back to the untyped claim",
+            service.contains("startForegroundWithType(notification(title, video), 0)")
+        )
+        assertFalse(
+            "the type must not be decided inside the claim itself",
+            service.contains("val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {\n                if (video)")
+        )
+    }
+
+    @Test
+    fun theServiceIsNeverRequestedWithoutTheMicrophone() {
+        assertTrue(service.contains("private fun granted(permission: String)"))
+        assertTrue(service.contains("if (!mic)"))
+        assertTrue(service.contains("call service skipped: no microphone permission"))
+    }
+
+    @Test
+    fun aNativeCrashChangesHowTheNextCallRuns() {
+        val app = read("app/src/main/java/com/nchat/app/NChatApplication.kt")
+        assertTrue("native deaths are attributed to calls", app.contains("report.native && "))
+        assertTrue(app.contains("CallSafeMode.enable("))
+        val engine = read("app/src/main/java/com/nchat/app/data/calls/WebRtcEngine.kt")
+        assertTrue("software encoder exists as a path", engine.contains("SoftwareVideoEncoderFactory()"))
+        assertTrue("the camera may wait for the line", engine.contains("private fun resumeDeferredCapture()"))
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/CallRepository.kt")
+        assertTrue("the group session gets the same treatment", repo.contains("deferCapture ="))
+        val screen = read("app/src/main/java/com/nchat/app/feature/settings/SettingsScreen.kt")
+        assertTrue("the owner can see and clear it", screen.contains("Call compatibility mode"))
+    }
+
+    @Test
+    fun theReportNamesTheStep() {
+        val trace = read("app/src/main/java/com/nchat/app/core/diagnostics/CallTrace.kt")
+        assertTrue("steps survive a native death", trace.contains("commit()") || trace.contains(".commit"))
+        val exit = read("app/src/main/java/com/nchat/app/core/diagnostics/ExitReasons.kt")
+        assertTrue("the report includes them", exit.contains("CallTrace.lastSteps()"))
+        assertTrue("and says they are ordered", exit.contains("The call system was doing this, in order:"))
+    }
+}

@@ -95,6 +95,13 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    // Read on every settings open: the flag changes when a call crashes, and when it is reset here.
+    var compatibilityTick by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(0)
+    }
+    val callCompatibilityMode = androidx.compose.runtime.remember(compatibilityTick) {
+        com.nchat.app.data.calls.CallSafeMode.enabled(context)
+    }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val profile by ServiceLocator.profileRepository.profile.collectAsStateWithLifecycle()
     val avatar by ServiceLocator.profileRepository.avatar.collectAsStateWithLifecycle()
@@ -300,6 +307,24 @@ fun SettingsScreen(
                             title = "About",
                             subtitle = "Version ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}"
                         )
+                        /*
+                         * Only present on a phone whose WebRTC died natively during a call: the app
+                         * switched itself to software video and a delayed camera (CallSafeMode).
+                         * Shown so it is a decision the owner can see and undo, not a hidden mood.
+                         */
+                        if (callCompatibilityMode) {
+                            SettingsMenuItem(
+                                tone = MenuTone.Teal,
+                                icon = Icons.Rounded.Security,
+                                title = "Call compatibility mode",
+                                subtitle = "On — video uses software encoding after a crash. Tap to reset.",
+                                onClick = {
+                                    com.nchat.app.data.calls.CallSafeMode.disable(context)
+                                    compatibilityTick += 1
+                                    NcToaster.show("Calling will try the normal path again")
+                                }
+                            )
+                        }
                         SettingsMenuItem(
                             tone = MenuTone.Indigo,
                             icon = Icons.Rounded.Refresh,

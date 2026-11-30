@@ -21,6 +21,15 @@ import android.os.Build
  *
  * On Android 10 and older the API does not exist and this does nothing — the app is unchanged there.
  */
+/** One abnormal exit, with everything we can say about it without adb. */
+data class ExitReport(
+    /** Ready to show on the crash screen. */
+    val text: String,
+    /** True when the process died inside a native library — the case Kotlin cannot catch. */
+    val native: Boolean,
+    val reason: Int
+)
+
 object ExitReasons {
 
     private const val PREFS = "nchat_exit_reasons"
@@ -33,7 +42,7 @@ object ExitReasons {
      * A human line describing the last abnormal exit, or `null` when the app exited normally, the
      * system has no record, or this exit has already been reported.
      */
-    fun takeUnreported(context: Context): String? {
+    fun takeUnreported(context: Context): ExitReport? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val manager = context.getSystemService(ActivityManager::class.java) ?: return null
         val exits = runCatching {
@@ -53,14 +62,25 @@ object ExitReasons {
             .format(java.util.Date(latest.timestamp))
         val detail = runCatching { latest.description }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: latest.status.toString()
-        return buildString {
+        val steps = com.nchat.app.core.diagnostics.CallTrace.lastSteps()
+        val text = buildString {
             appendLine("NChat was closed by Android — not by a mistake in the app's own code.")
             appendLine("when:    $when_")
             appendLine("why:     ${reasonName(latest.reason)}")
             appendLine("detail:  $detail")
             appendLine("android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("app:     ${com.nchat.app.BuildConfig.VERSION_NAME} (build ${com.nchat.app.BuildConfig.VERSION_CODE})")
+            if (steps != null) {
+                appendLine()
+                appendLine("The call system was doing this, in order:")
+                appendLine(steps)
+            }
         }
+        return ExitReport(
+            text = text,
+            native = latest.reason == ApplicationExitInfo.REASON_CRASH_NATIVE,
+            reason = latest.reason
+        )
     }
 
     private val ABNORMAL = setOf(
