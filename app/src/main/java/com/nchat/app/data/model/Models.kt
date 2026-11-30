@@ -568,7 +568,13 @@ data class UserProfile(
      * only exists until the process dies, so without this the app fell back to initials on every
      * launch even though the server had the picture all along.
      */
-    val avatarUrl: String? = null
+    val avatarUrl: String? = null,
+    /**
+     * When this account may change its @handle again (ISO, from the server) and when it last did.
+     * A username is unique and changeable once a week — see `UsernamePolicy`.
+     */
+    val usernameChangeAllowedAt: String? = null,
+    val usernameLastChanged: String? = null
 )
 
 /** Newlines and runs of spaces have no place in a one-line snippet. */

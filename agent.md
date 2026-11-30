@@ -3463,3 +3463,21 @@ The six tests are in the entry above, as they were given to the owner. They stay
 **Pinned by tests:** `ChatSoundAndBackdropTest` (nine source-reading tests: the six tone files exist, the call channel uses our ringtone and never the system's, a tone change rebuilds the channels, the call screen rings then stops on answer/leave, arrivals pop once and history is silent, the menu offers both tones and the switch, the default is the mesh with both palettes, the backdrop sits behind the messages). Python release suite 73/73 green.
 
 **Not done, deliberately:** no per-chat custom tones; no wallpaper per conversation (one choice, as before); the mesh animates with the chat on screen only because the composable leaves with the screen — there is no fps governor beyond that.
+### Usernames: unique, and changeable once every seven days (2026-11-30)
+
+**Does this reach users? Not until PR #116 is merged and a version is raised.** `worker/` **and** `app/` — this is the first round in the PR that needs the backend deployed, because the week is enforced on the server (the owner chose that from three options: 7 days, old handle free immediately, enforced server-side).
+
+**Why the server.** A week that reinstalling the app resets is not a rule. `PATCH /users/me` in `worker/src/routes/users.ts` now:
+- validates the shape (`/^[a-z0-9_]{3,20}$/`, 400 otherwise),
+- keeps uniqueness (409, unchanged),
+- refuses a change inside seven days with **429** and `next_change_at` (the exact moment it lifts),
+- does **not** treat sending back the handle you already have as a change (no 429, no spent week — answers 200 with the profile),
+- and never spends the week on a refusal (taken / bad shape happen before the cooldown check).
+
+There is **no migration**: `users.username_last_changed` has existed since `0001_init.sql`; it was written but never read. `GET /users/me` and `PATCH /users/me` now also return `username_change_allowed_at`, computed on the server, so no phone has to guess the date or trust its own clock.
+
+**The app.** `UsernamePolicy` (`core/util/`) is the clock and the shape (sanitize, `isValid`, `allowedAt`, `canChange`, `formatDay`, `lockedMessage`); `UserProfile` carries both dates; `ProfileRepository.changeUsername` is **deliberately not optimistic** — it returns `Changed / Taken / TooSoon(allowedAt) / NotAllowed / Failed` so the screen can say why instead of showing a handle that snaps back. Settings ▸ Profile's Username row is no longer a lock: while the week runs it shows the date it lifts (*"You can change it again in 6 days, on 6 Dec 2026."*), and when it is open the pencil turns the row into a field with a debounced availability check, a spinner, a green tick or a quiet "Somebody already has this one." Sign-up caps the field at 20 characters so the server's 400 is never reached by ordinary typing.
+
+**The clock starts with the first choice**, including the one made at sign-up — the literal "once every 7 days" the owner picked, and what TikTok does. If he wants the first change after sign-up to be free, it is one line in the Worker.
+
+**Pinned by:** `worker/test/username-change.test.ts` (five D1 tests: first set + refusal + 8-days-later + uniqueness + no-op + shape + account that never had one) and two Kotlin suites — `UsernamePolicyTest` (arithmetic and wording) and `UsernameRulesTest` (the Worker rule, the payload key, the wiring, the absence of the read-only row, the existence of the Worker tests).

@@ -200,6 +200,8 @@ fun SettingsScreen(
             onUpdateName = ServiceLocator.profileRepository::updateName,
             onUpdateAbout = ServiceLocator.profileRepository::updateAbout,
             onAvatarChanged = { ServiceLocator.profileRepository.setAvatar(it) },
+            onChangeUsername = { ServiceLocator.profileRepository.changeUsername(it) },
+            onCheckUsername = { ServiceLocator.profileRepository.isUsernameAvailable(it) },
             modifier = modifier
         )
         return

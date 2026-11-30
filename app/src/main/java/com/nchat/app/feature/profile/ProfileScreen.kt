@@ -21,21 +21,26 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,6 +55,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -60,6 +67,9 @@ import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.designsystem.NcSpace
 import com.nchat.app.core.designsystem.NcTheme
 import com.nchat.app.core.util.ImageCrop
+import com.nchat.app.core.util.UsernamePolicy
+import com.nchat.app.data.repository.UsernameChange
+import kotlinx.coroutines.launch
 import com.nchat.app.data.model.UserProfile
 
 private val Violet: Color
@@ -86,6 +96,8 @@ fun ProfileScreen(
     onUpdateName: (String) -> Unit,
     onUpdateAbout: (String) -> Unit,
     onAvatarChanged: (ImageBitmap) -> Unit,
+    onChangeUsername: suspend (String) -> UsernameChange = { UsernameChange.Failed },
+    onCheckUsername: suspend (String) -> Boolean = { true },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -350,10 +362,12 @@ fun ProfileScreen(
 
                     FieldDivider()
 
-                    ReadOnlyField(
-                        icon = Icons.Rounded.Lock,
-                        label = "Username",
-                        value = profile.handle
+                    UsernameField(
+                        handle = profile.handle,
+                        allowedAtIso = profile.usernameChangeAllowedAt,
+                        lastChangedIso = profile.usernameLastChanged,
+                        onChange = onChangeUsername,
+                        onCheck = onCheckUsername
                     )
 
                     FieldDivider()
@@ -494,6 +508,250 @@ private fun ProfileField(
                             modifier = Modifier.size(15.dp)
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The @handle: unique, and changeable **once every seven days** (the owner's rule of 2026-11-30,
+ * enforced by the server).
+ *
+ * While the week is running the row carries a lock and the date it lifts, not a pencil that fails
+ * on press. When it is open, the pencil turns the row into a field that checks availability as you
+ * type and reports the server's answer in a quiet line — taken, too soon, or not a valid shape —
+ * never a red banner and never a value that appears and then snaps back.
+ */
+@Composable
+private fun UsernameField(
+    handle: String,
+    allowedAtIso: String?,
+    lastChangedIso: String?,
+    onChange: suspend (String) -> UsernameChange,
+    onCheck: suspend (String) -> Boolean
+) {
+    val current = handle.removePrefix("@")
+    val allowedAt = remember(allowedAtIso, lastChangedIso) {
+        UsernamePolicy.allowedAt(allowedAtIso, lastChangedIso)
+    }
+    val locked = !UsernamePolicy.canChange(allowedAt)
+    var editing by remember { mutableStateOf(false) }
+    var draft by remember(current) { mutableStateOf(current) }
+    var checking by remember { mutableStateOf(false) }
+    var available by remember { mutableStateOf<Boolean?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(editing, draft) {
+        if (!editing) return@LaunchedEffect
+        available = null
+        val value = draft
+        if (value == current || !UsernamePolicy.isValid(value)) return@LaunchedEffect
+        checking = true
+        kotlinx.coroutines.delay(350)
+        available = runCatching { onCheck(value) }.getOrNull()
+        checking = false
+    }
+
+    fun save() {
+        if (saving) return
+        val value = UsernamePolicy.sanitize(draft)
+        if (value == current) {
+            editing = false
+            notice = null
+            return
+        }
+        if (!UsernamePolicy.isValid(value)) {
+            notice = "A username is 3–20 letters, numbers or underscores."
+            return
+        }
+        saving = true
+        notice = null
+        scope.launch {
+            when (val result = onChange(value)) {
+                UsernameChange.Changed -> {
+                    editing = false
+                    draft = value
+                }
+                UsernameChange.Taken -> notice = "That username is already taken."
+                is UsernameChange.TooSoon -> {
+                    notice = result.allowedAtMillis
+                        ?.let { UsernamePolicy.lockedMessage(it) }
+                        ?: "A username can be changed once every 7 days."
+                }
+                UsernameChange.NotAllowed ->
+                    notice = "A username is 3–20 letters, numbers or underscores."
+                UsernameChange.Failed ->
+                    notice = "Could not save that username. Check your connection and try again."
+            }
+            saving = false
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = NcSpace.md, vertical = NcSpace.md),
+        verticalAlignment = Alignment.Top
+    ) {
+        FieldIcon(if (locked) Icons.Rounded.Lock else Icons.Rounded.AlternateEmail, muted = locked)
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 12.dp)
+        ) {
+            Text(text = "Username", color = Slate500, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+
+            if (editing) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NcTheme.extra.surfaceMuted)
+                        .border(1.dp, NcTheme.extra.inputBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = "@", color = Slate400, fontSize = 15.sp)
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { raw ->
+                            draft = UsernamePolicy.sanitize(raw).take(UsernamePolicy.MAX_LENGTH)
+                            notice = null
+                        },
+                        singleLine = true,
+                        enabled = !saving,
+                        textStyle = TextStyle(fontSize = 15.sp, color = Slate800),
+                        cursorBrush = SolidColor(Violet),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            imeAction = ImeAction.Done
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 4.dp)
+                            .padding(vertical = 8.dp)
+                    )
+                    when {
+                        checking -> CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = Slate400
+                        )
+                        available == true -> Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Available",
+                            tint = Color(0xFF10B981),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        available == false -> Text(
+                            text = "Taken",
+                            color = Slate500,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                val line = notice ?: when {
+                    draft == current -> "This is your current username."
+                    !UsernamePolicy.isValid(draft) -> "3–20 letters, numbers or underscores."
+                    available == false -> "Somebody already has this one."
+                    available == true -> "This one is free."
+                    else -> null
+                }
+                if (line != null) {
+                    Text(
+                        text = line,
+                        color = Slate400,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(top = 6.dp, start = 2.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f))
+                    SmallPill(
+                        label = if (saving) "Saving…" else "Save",
+                        filled = true,
+                        onClick = { save() }
+                    )
+                    Box(modifier = Modifier.size(8.dp))
+                    SmallPill(
+                        label = "Cancel",
+                        filled = false,
+                        onClick = {
+                            editing = false
+                            draft = current
+                            notice = null
+                            available = null
+                        }
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = handle.ifBlank { "No username yet" },
+                        color = Slate800,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!locked) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    draft = current
+                                    notice = null
+                                    available = null
+                                    editing = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Change username",
+                                tint = Violet,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = if (locked && allowedAt != null) {
+                        UsernamePolicy.lockedMessage(allowedAt)
+                    } else {
+                        "Unique to you. You can change it once every 7 days."
+                    },
+                    color = Slate400,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                if (notice != null) {
+                    Text(
+                        text = notice.orEmpty(),
+                        color = Slate500,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                 }
             }
         }

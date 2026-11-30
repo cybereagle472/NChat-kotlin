@@ -420,7 +420,10 @@ fun ProfileSetupScreen(
                     label = "Username",
                     value = username,
                     onValueChange = { value ->
-                        username = value.lowercase().filter { it.isLetterOrDigit() || it == '_' }
+                        // The same shape the server accepts: 3–20 lowercase letters, digits or _.
+                        username = value.lowercase()
+                            .filter { it.isLetterOrDigit() || it == '_' }
+                            .take(com.nchat.app.core.util.UsernamePolicy.MAX_LENGTH)
                         usernameAvailable = null
                     },
                     placeholder = "janedoe",
