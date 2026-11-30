@@ -82,10 +82,10 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import androidx.compose.ui.unit.sp
-import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.designsystem.BubbleShapeMine
 import com.nchat.app.core.designsystem.BubbleShapeTheirs
 import com.nchat.app.core.designsystem.NcTheme
+import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.util.chatFormatted
 import com.nchat.app.core.util.TimeFormat
@@ -342,7 +342,10 @@ fun MessageBubble(
                 } else {
                     PhotoContent(
                         mediaUrl = message.mediaUrl,
-                        onClick = onMediaClick,
+                        onClick = {
+                            if (MissingMedia.isGone(message.mediaUrl)) NcToaster.show(MissingMedia.GONE_TOAST)
+                            else onMediaClick()
+                        },
                         onLongPress = onLongPress,
                         uploadProgress = message.uploadProgress
                     )
@@ -368,7 +371,10 @@ fun MessageBubble(
                         mine = mine,
                         mediaUrl = message.mediaUrl,
                         thumbnailUrl = message.thumbnailUrl,
-                        onClick = onMediaClick,
+                        onClick = {
+                            if (MissingMedia.isGone(message.mediaUrl)) NcToaster.show(MissingMedia.GONE_TOAST)
+                            else onMediaClick()
+                        },
                         onLongPress = onLongPress,
                         uploadProgress = message.uploadProgress
                     )
@@ -774,6 +780,7 @@ private fun PhotoContent(
                 }
             },
             error = {
+                // Nothing is written on the picture: a tap says the sentence (see MissingMedia).
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Image,
@@ -907,6 +914,8 @@ private fun VoiceContent(
     var audioFile by remember(mediaUrl) { mutableStateOf(MediaFiles.existingLocal(mediaUrl)) }
     var loading by remember(mediaUrl) { mutableStateOf(false) }
     var loadError by remember(mediaUrl) { mutableStateOf<String?>(null) }
+    /** Bumped by a tap that retries a clip which failed to load for a reason worth retrying. */
+    var retryKey by remember(mediaUrl) { mutableStateOf(0) }
     /** Bumped when a player dies, so the next tap gets a fresh one instead of a reset one. */
     var generation by remember(mediaUrl) { mutableStateOf(0) }
     /**
@@ -978,7 +987,7 @@ private fun VoiceContent(
      * `Dispatchers.IO` inside [MediaFiles] (never on the frame), the result is cached, and a clip
      * that has been played once plays again offline.
      */
-    LaunchedEffect(mediaUrl) {
+    LaunchedEffect(mediaUrl, retryKey) {
         val url = mediaUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (audioFile != null) return@LaunchedEffect
         loading = true
@@ -988,11 +997,16 @@ private fun VoiceContent(
         result.fold(
             onSuccess = { file -> audioFile = file },
             onFailure = { error ->
-                val reason = error.message?.takeIf { it.isNotBlank() } ?: "the download failed"
-                loadError = reason
+                if (MediaFiles.isGone(error)) {
+                    // The server no longer has it. Remembered, so the next tap answers at once
+                    // with the toast instead of going to the network to fail again. The bubble
+                    // itself keeps its normal look (owner, 2026-11-30).
+                    MissingMedia.mark(mediaUrl)
+                } else {
+                    loadError = error.message?.takeIf { it.isNotBlank() } ?: "the download failed"
+                }
                 playWhenReady = false
                 playing = false
-                NcToaster.show("Couldn't load this voice message — $reason")
             }
         )
     }
@@ -1053,6 +1067,7 @@ private fun VoiceContent(
         positionMs = 0
         if (VoicePlayback.current == messageId) VoicePlayback.current = null
         generation += 1
+        // Said on the tap that asked for it, and only then (owner, 2026-11-30).
         NcToaster.show(message)
     }
 
@@ -1111,13 +1126,23 @@ private fun VoiceContent(
         val current = player
         val path = filePath
         if (current == null || path == null) {
+            if (MissingMedia.isGone(mediaUrl)) {
+                NcToaster.show(MissingMedia.GONE_TOAST)
+                return
+            }
             if (loadError != null) {
-                NcToaster.show("Couldn't load this voice message — $loadError")
+                // A tap on a clip that failed is a request to try again — quietly.
+                loadError = null
+                retryKey++
+                playWhenReady = true
+                playing = true
+                positionMs = from
+                pendingStartAt = from
                 return
             }
             if (mediaUrl.isNullOrBlank()) {
-                // No file behind this bubble: say so instead of pretending to play silence.
-                NcToaster.show("This voice message has no audio attached")
+                // No file behind this bubble at all: nothing can ever play here.
+                NcToaster.show(MissingMedia.GONE_TOAST)
                 return
             }
             playWhenReady = true

@@ -20,6 +20,8 @@ import com.nchat.app.data.backup.ChatBackup
 import com.nchat.app.data.local.ArchivedStore
 import com.nchat.app.data.local.BlockedContactsStore
 import com.nchat.app.data.local.DraftStore
+import com.nchat.app.core.media.ChatSounds
+import com.nchat.app.data.local.SoundSettings
 import com.nchat.app.data.local.WallpaperStore
 import com.nchat.app.core.network.NetworkMonitor
 import com.nchat.app.data.local.ChatListCache
@@ -126,6 +128,12 @@ object ServiceLocator {
                 // with them when the account logs out, and are erased with them.
                 sealedDirectory = { endToEnd.mediaDirectory() }
             )
+        }
+        // The two in-chat effects are preloaded once, here, so the first message in the first
+        // chat of the session pops on time instead of after a decode.
+        runCatching {
+            ChatSounds.setEnabled(sounds.chatSounds.value)
+            ChatSounds.ensure(requireContext())
         }
         startNetworkWatch()
         // Channels must exist before the first message can arrive, not on the first notification.
@@ -310,6 +318,12 @@ object ServiceLocator {
 
     /** The chat wallpaper choice (Settings ▸ Chats). Device-local, no account data. */
     val wallpapers: WallpaperStore by lazy { WallpaperStore(requireContext()) }
+
+    /**
+     * The ringtone and notification tone (Settings ▸ Chats ▸ Sounds), and whether an open chat
+     * makes its two little sounds. Device-local, exactly like the wallpaper.
+     */
+    val sounds: SoundSettings by lazy { SoundSettings(requireContext()) }
 
     /** Private, per-device starred messages behind "Starred messages". */
     val stars: StarredStore by lazy { StarredStore(requireContext(), localSeal) }

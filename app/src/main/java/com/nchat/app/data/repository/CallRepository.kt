@@ -3,6 +3,7 @@ package com.nchat.app.data.repository
 import android.content.Context
 import android.media.AudioManager
 import android.util.Log
+import com.nchat.app.core.util.IsoTime
 import com.nchat.app.core.designsystem.NcToaster
 import androidx.compose.runtime.Immutable
 import com.nchat.app.data.calls.GroupCallSession
@@ -38,9 +39,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonPrimitive
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
-import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.TimeZone
 
 /** How long a group-call invite stays on screen before it gives up on its own. */
 private const val GROUP_INVITE_TTL_MS = 45_000L
@@ -1097,10 +1096,14 @@ class RemoteCallRepository(
         )
     }
 
-    private fun isoMillis(value: String?): Long {
-        if (value.isNullOrBlank()) return 0L
-        return synchronized(ISO) { runCatching { ISO.parse(value)?.time ?: 0L }.getOrDefault(0L) }
-    }
+    /**
+     * A server timestamp as UTC epoch milliseconds.
+     *
+     * One pattern used to be accepted here and everything else became 0 — see [IsoTime], which
+     * now reads every shape the API and SQLite produce. 0 still means "no timestamp", and the
+     * screens draw nothing rather than 1970.
+     */
+    private fun isoMillis(value: String?): Long = IsoTime.parse(value)
 
     /**
      * SDP arrives either as the object the caller posted (`call:incoming`) or as the JSON
@@ -1134,9 +1137,6 @@ class RemoteCallRepository(
         /** How long the UI gets to detach video sinks before the media is torn down. */
         const val SINK_DETACH_MS = 400L
 
-        val ISO = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
     }
 }
 

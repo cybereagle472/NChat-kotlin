@@ -1,5 +1,6 @@
 package com.nchat.app.data.repository
 
+import com.nchat.app.core.util.IsoTime
 import com.nchat.app.data.local.BlockedContactsStore
 import com.nchat.app.data.local.FriendGraphCache
 import com.nchat.app.network.ApiException
@@ -26,9 +27,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.cancellation.CancellationException
-import java.text.SimpleDateFormat
-import java.util.Locale
-import java.util.TimeZone
 
 /**
  * The friend graph against the Rust backend.
@@ -598,14 +596,15 @@ class RemoteFriendRepository(
             ?: email?.substringBefore('@')
             ?: "NChat user"
 
-    private fun isoMillis(value: String?): Long {
-        if (value.isNullOrBlank()) return 0L
-        return synchronized(ISO) { runCatching { ISO.parse(value)?.time ?: 0L }.getOrDefault(0L) }
-    }
+    /**
+     * A server timestamp as UTC epoch milliseconds.
+     *
+     * One pattern used to be accepted here and everything else became 0 — see [IsoTime], which
+     * now reads every shape the API and SQLite produce. 0 still means "no timestamp", and the
+     * screens draw nothing rather than 1970.
+     */
+    private fun isoMillis(value: String?): Long = IsoTime.parse(value)
 
     private companion object {
-        val ISO = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
     }
 }

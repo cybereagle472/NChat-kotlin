@@ -57,6 +57,7 @@ import com.nchat.app.core.designsystem.NChatTheme
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.data.ServiceLocator
 import com.nchat.app.data.model.CallState
+import com.nchat.app.core.media.CallRingtone
 import com.nchat.app.data.notifications.NcNotifications
 
 /**
@@ -108,6 +109,18 @@ class IncomingCallActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // The phone's own ringtone is some other app's sound: this is NChat's (Settings ▸ Chats ▸
+        // Sounds), looping for as long as this screen is up — exactly like WhatsApp rings.
+        CallRingtone.start(this, ServiceLocator.sounds.ringtone.value)
+    }
+
+    override fun onStop() {
+        CallRingtone.stop()
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -132,6 +145,8 @@ class IncomingCallActivity : ComponentActivity() {
     }
 
     private fun acceptCall() {
+        // Silent before the hand-off: the ringtone must not bleed over the first second of the call.
+        CallRingtone.stop()
         ServiceLocator.notifications.cancelIncomingCall(callId)
         val openMain = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -163,6 +178,7 @@ class IncomingCallActivity : ComponentActivity() {
     }
 
     private fun rejectCall() {
+        CallRingtone.stop()
         ServiceLocator.markCallHandled(callId)
         runCatching { ServiceLocator.callRepository.decline() }
         ServiceLocator.notifications.cancelIncomingCall(callId)

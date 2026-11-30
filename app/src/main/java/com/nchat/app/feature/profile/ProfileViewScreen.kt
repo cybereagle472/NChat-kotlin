@@ -238,14 +238,19 @@ fun ProfileViewScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = NcSpace.md)
             )
-            Text(
-                text = "@$handle",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color(0xFF7C3AED),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            // Only a handle that is one. The line used to print whatever it was handed — on a
+            // profile reached from the call log that was the account id, forty hex characters of
+            // it, which reads as a bug to anybody who sees it.
+            readableHandle(handle, id, name)?.let { shown ->
+                Text(
+                    text = "@$shown",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF7C3AED),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(
                 text = if (isOnline) "online" else "last seen recently",
                 fontSize = 12.sp,
@@ -428,4 +433,26 @@ private fun ProfileAction(icon: ImageVector, label: String, onClick: () -> Unit)
         }
         Text(text = label, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFF7C3AED))
     }
+}
+
+
+/**
+ * The handle worth printing under a name, or null when there is none.
+ *
+ * Three things used to reach this line: a real `@username`, the account's UUID when the server
+ * had no username (call-log profiles were built as `@<personId>`), and a name squeezed into a
+ * handle (`"usa"` for "USA"). The first is a handle; the other two are noise, and the middle one
+ * is actively alarming. Anything of that shape is refused here, so no screen can print it.
+ */
+internal fun readableHandle(handle: String, id: String, name: String): String? {
+    val raw = handle.trim().removePrefix("@").trim()
+    if (raw.isEmpty() || raw.length > 32) return null
+    if (id.isNotBlank() && raw.equals(id, ignoreCase = true)) return null
+    // 15ab856d-c463-4418-a7eb-7ee45c2d8e90
+    if (raw.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) return null
+    if (!raw.all { it.isLetterOrDigit() || it == '_' || it == '.' }) return null
+    // A handle that is only the display name with the spaces taken out was made up here, not
+    // by the account: no real username is derived from a name.
+    if (raw.equals(name.filterNot { it.isWhitespace() }, ignoreCase = true)) return null
+    return raw
 }

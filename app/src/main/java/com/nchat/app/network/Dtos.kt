@@ -60,6 +60,7 @@ data class UserDto(
     @SerialName("is_online") val isOnline: Boolean = false,
     @SerialName("last_seen") val lastSeen: String? = null,
     @SerialName("username_last_changed") val usernameLastChanged: String? = null,
+    @SerialName("username_change_allowed_at") val usernameChangeAllowedAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
 )
 

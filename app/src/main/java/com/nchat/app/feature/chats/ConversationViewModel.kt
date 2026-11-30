@@ -35,6 +35,25 @@ class ConversationViewModel(
 
     val messages: StateFlow<List<Message>> = repository.conversation(chatId, chatTitle)
 
+    /**
+     * Quietly asks for the messages this phone cannot show yet, a few times, then stops.
+     *
+     * WhatsApp does not leave a "Waiting for this message" bubble there forever: the key usually
+     * arrives a moment later and the real message takes its place. So after the chat opens the
+     * screen re-reads the conversation at 4 s, 15 s and 45 s — three attempts, no spinner, no
+     * toast, nothing the person has to answer — and stops as soon as no waiting message is left.
+     * The owner asked for exactly this on 2026-11-30 ("later it should recover … like WhatsApp").
+     */
+    init {
+        viewModelScope.launch {
+            for (pause in WAITING_RETRY_PAUSES) {
+                delay(pause)
+                if (messages.value.none { it.lockedHere }) return@launch
+                repository.retryLocked(chatId)
+            }
+        }
+    }
+
     val chat: StateFlow<Chat?> = repository.chats
         .map { chats -> chats.firstOrNull { it.id == chatId } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -382,6 +401,9 @@ class ConversationViewModel(
     }
 
     companion object {
+        /** When the waiting-message retries happen, counted from the chat opening. */
+        private val WAITING_RETRY_PAUSES = listOf(4_000L, 15_000L, 45_000L)
+
         fun factory(
             chatId: String,
             chatTitle: String,

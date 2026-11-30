@@ -123,6 +123,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nchat.app.network.MediaFiles
@@ -138,6 +139,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.layout.ContentScale
@@ -153,6 +155,7 @@ import com.nchat.app.core.util.readPickedFile
 import com.nchat.app.core.designsystem.NcTypingDots
 import com.nchat.app.core.util.TimeFormat
 import com.nchat.app.core.util.chatFormatted
+import com.nchat.app.core.media.ChatSounds
 import com.nchat.app.data.ServiceLocator
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -218,6 +221,33 @@ fun ConversationScreen(
     val wallpaper = remember(wallpaperId) {
         com.nchat.app.data.local.Wallpaper.entries.firstOrNull { it.id == wallpaperId }
             ?: com.nchat.app.data.local.Wallpaper.Default
+    }
+
+    /*
+     * The two sounds of an open conversation (owner, 2026-11-30): a message arriving while you are
+     * looking at the chat pops once, and your own message leaving the composer whooshes once.
+     *
+     * The first emission is the history already on screen — opening a chat is silent. After that it
+     * is one sound per *event*, not per recomposition, and only while this screen is actually in
+     * front: a chat that was backgrounded while six messages arrived makes one sound on return,
+     * not six in a row.
+     */
+    val soundContext = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(Unit) { ChatSounds.ensure(soundContext) }
+    var seenMessageIds by remember(chatId) { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(chatId, messages) {
+        val ids = messages.mapTo(HashSet()) { it.id }
+        val previous = seenMessageIds
+        seenMessageIds = ids
+        if (previous == null) return@LaunchedEffect
+        val arrivals = messages.filter { it.id !in previous && !it.isMine }
+        if (arrivals.isEmpty()) return@LaunchedEffect
+        // A chat opens with its history: the first emission that is *everything new* is a load,
+        // not six messages arriving at once, and must be silent.
+        if (previous.isEmpty() && arrivals.size == messages.size) return@LaunchedEffect
+        if (lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED) return@LaunchedEffect
+        ChatSounds.incoming()
     }
 
     /*
@@ -358,6 +388,7 @@ fun ConversationScreen(
     var pendingKind by remember { mutableStateOf<MessageKind?>(null) }
     var preview by remember { mutableStateOf<PendingMedia?>(null) }
     fun deliverPicked(uri: Uri, kind: MessageKind, viewOnce: Boolean, caption: String?) {
+        ChatSounds.sent()
         if (kind == MessageKind.Video) {
             // A camera clip is far larger than an attachment may be. It is re-encoded first —
             // which takes a while, so the bubble appears now and the work goes on behind it.
@@ -575,12 +606,14 @@ fun ConversationScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        // Settings ▸ Chats ▸ Wallpaper. The default is the app's own low-poly field, drawn by
+        // Compose; the picture presets are scrimmed so they are a mood behind the bubbles and
+        // never a photograph the text has to fight.
+        ChatBackdrop(wallpaper = wallpaper)
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                // Settings ▸ Chats ▸ Wallpaper. A gradient drawn by Compose, so there is no image
-                // to load and the text behind it can never be an unreadable photograph.
-                .background(wallpaper.brush())
         ) {
             if (selection.isEmpty()) {
                 ConversationHeader(
@@ -700,8 +733,9 @@ fun ConversationScreen(
                     when (item) {
                         is TimelineItem.Separator -> DateSeparatorPill(label = item.label)
                         is TimelineItem.UnreadDivider -> UnreadDivider()
-                        // Messages this phone has no key for, however many: one notice, and the way to a backup.
-                        is TimelineItem.Locked -> LockedNotice(count = item.messages.size, onRestore = onOpenBackup)
+                        // A message this phone cannot open yet: its own quiet bubble, in its own
+                        // place — the shape the owner asked for on 2026-11-30.
+                        is TimelineItem.Locked -> LockedNotice(timestamp = item.messages.first().timestamp)
                         is TimelineItem.Bubble -> {
                             val message = item.message
                             // Keyed lambdas keep each bubble skippable while the list scrolls.
@@ -832,6 +866,9 @@ fun ConversationScreen(
                 replyTo = replyTo,
                 onTextChange = viewModel::onComposerChange,
                 onSend = {
+                    // The whoosh belongs to the tap: waiting for the bubble to come back through
+                    // the store would be the "delayed" the owner asked us to avoid.
+                    ChatSounds.sent()
                     viewModel.onSend()
                     keyboard?.hide()
                 },
@@ -1032,7 +1069,13 @@ fun ConversationScreen(
             ProfileViewScreen(
                 name = chatTitle,
                 id = if (chat?.isGroup == true) "" else chatId,
-                handle = chatTitle.lowercase().replace(" ", ""),
+                // The title is not a handle: this used to print "@usa" for a chat with USA.
+                // The friend graph knows the account's own username, when it has one.
+                handle = if (chat?.isGroup == true) {
+                    ""
+                } else {
+                    ServiceLocator.friendRepository.friends.value.firstOrNull { it.id == chatId }?.handle.orEmpty()
+                },
                 about = if (chat?.isGroup == true) "Group conversation" else "Hey there! I am using NChat.",
                 isOnline = chat?.isOnline == true,
                 emoji = chat?.avatarEmoji,
@@ -1557,8 +1600,16 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
         MediaFiles.local(url).fold(
             onSuccess = { downloaded -> file = downloaded },
             onFailure = { error ->
-                failure = error.message ?: "the download failed"
-                NcToaster.show("Couldn't play this video — $failure")
+                if (MediaFiles.isGone(error)) {
+                    // The owner's rule of 2026-11-30: the bubble looks as it always does, and the
+                    // news is a short toast at the moment of the tap. It is remembered so a second
+                    // tap answers without going to the network again.
+                    MissingMedia.mark(url)
+                    NcToaster.show(MissingMedia.GONE_TOAST)
+                    failure = "No longer available"
+                } else {
+                    failure = "Couldn't play this video. Close this and tap it again."
+                }
             }
         )
     }
@@ -1576,9 +1627,10 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
             Text(
                 text = failure ?: "",
                 color = Color(0xE6FFFFFF),
-                fontSize = 13.sp,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(NcSpace.lg)
+                modifier = Modifier.padding(NcSpace.md)
             )
         }
 
@@ -1596,7 +1648,7 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
                         start()
                     }
                     setOnErrorListener { _, _, _ ->
-                        NcToaster.show("Couldn't play this video")
+                        failure = "Couldn't play this video on this phone."
                         true
                     }
                     val controller = MediaController(ctx)
@@ -2161,9 +2213,11 @@ private fun MessageInfoDialog(
     onDismiss: () -> Unit
 ) {
     val extra = NcTheme.extra
-    val stamp = remember(message.timestamp) {
-        java.text.SimpleDateFormat("d MMMM yyyy, HH:mm", java.util.Locale.getDefault())
-            .format(java.util.Date(message.timestamp))
+    // The date is written here, but the clock is the app's one clock: 12- or 24-hour exactly as
+    // the phone is set, and in the phone's own timezone (see TimeFormat).
+    val stamp = remember(message.timestamp, TimeFormat.use24Hour) {
+        java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale.getDefault())
+            .format(java.util.Date(message.timestamp)) + ", " + TimeFormat.clock(message.timestamp)
     }
     val status = when {
         message.failed -> "Not sent"

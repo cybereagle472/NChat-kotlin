@@ -1,5 +1,6 @@
 package com.nchat.app.data.repository
 
+import com.nchat.app.core.util.IsoTime
 import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.data.local.ChatListCache
 import com.nchat.app.data.local.GroupListCache
@@ -424,18 +425,48 @@ class RemoteChatRepository(
 
     // ------------------------------------------------------------- loading
 
+    /** How many quiet retries are already queued for the current run of failures. */
+    private var quietRetries = 0
+
+    /**
+     * Tries the same load again, without telling anybody, when the last one failed.
+     *
+     * Two attempts, four seconds and then twelve: long enough for a phone that has just woken up
+     * or walked out of a lift, short enough that a real recovery happens while the person is
+     * still looking at the list. Capped, so a dead backend does not become a busy loop. A single
+     * success resets the count, so the next genuine failure gets its two tries again.
+     */
+    private fun scheduleQuietRetry(failed: Boolean) {
+        if (!failed) {
+            quietRetries = 0
+            return
+        }
+        if (quietRetries >= 2) return
+        val wait = if (quietRetries == 0) 4_000L else 12_000L
+        quietRetries++
+        scope.launch {
+            delay(wait)
+            runCatching { reload() }
+        }
+    }
+
     private suspend fun reload() {
         val directResult = runCatching { api.chats().chats }
         val groupResult = runCatching { api.groups().groups }
         val direct = directResult.getOrDefault(emptyList())
         val groupRows = groupResult.getOrDefault(emptyList())
 
-        // Surface the reason instead of an empty screen (Settings ▸ Sync check has the rest).
+        // The reason is kept for the log and for anything that needs it, but it is no longer a
+        // red bar on the chat list: the owner's screenshot of "Couldn't load your groups —
+        // timeout" over a list that was perfectly readable is why. A messenger that complains
+        // about its own network reads as broken, so the list keeps what it already had (every
+        // row is cached) and the refresh is simply tried again below, without a word.
         _syncError.value = when {
             directResult.isFailure -> "Couldn't load your chats — ${directResult.describe()}"
             groupResult.isFailure -> "Couldn't load your groups — ${groupResult.describe()}"
             else -> null
         }
+        scheduleQuietRetry(failed = directResult.isFailure || groupResult.isFailure)
 
         // Only a complete answer may be written to the list caches — see [chatsTrusted].
         // Set before the flows below are updated, so their emissions are the ones persisted.
@@ -581,6 +612,17 @@ class RemoteChatRepository(
             )
         }
         return historyPeers.filterNot { it.id in knownIds }
+    }
+
+    /**
+     * Another attempt at the messages this phone could not open.
+     *
+     * The rows stay in the database sealed; only the in-memory list is rebuilt, so a key that has
+     * arrived since the screen opened turns a "Waiting for this message" bubble into the real one
+     * without re-downloading the history.
+     */
+    override suspend fun retryLocked(chatId: String) {
+        runCatching { loadConversation(chatId) }
     }
 
     private suspend fun loadConversation(chatId: String) {
@@ -3684,12 +3726,14 @@ class RemoteChatRepository(
             ?: email?.substringBefore('@')
             ?: "NChat user"
 
-    private fun isoMillis(value: String?): Long {
-        if (value.isNullOrBlank()) return 0L
-        return synchronized(ISO) {
-            runCatching { ISO.parse(value)?.time ?: 0L }.getOrDefault(0L)
-        }
-    }
+    /**
+     * A server timestamp as UTC epoch milliseconds.
+     *
+     * One pattern used to be accepted here and everything else became 0 — see [IsoTime], which
+     * now reads every shape the API and SQLite produce. 0 still means "no timestamp", and the
+     * screens draw nothing rather than 1970.
+     */
+    private fun isoMillis(value: String?): Long = IsoTime.parse(value)
 
     private fun formatIso(value: Long): String = synchronized(ISO) { ISO.format(java.util.Date(value)) }
 

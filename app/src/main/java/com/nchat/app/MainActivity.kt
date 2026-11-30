@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.nchat.app.core.update.UpdateForeground
 import com.nchat.app.core.util.CrashLog
+import com.nchat.app.core.util.TimeFormat
 import com.nchat.app.data.PendingOpen
 import com.nchat.app.data.ServiceLocator
 import com.nchat.app.data.notifications.NcNotifications
@@ -40,6 +41,10 @@ class MainActivity : ComponentActivity() {
         // Composition root: the backend address comes from BuildConfig (see nchat.properties),
         // so there is nothing to configure here at runtime.
         ServiceLocator.init(applicationContext)
+        // 12-hour or 24-hour is the phone's answer, and every stamp in the app follows it — the
+        // same rule WhatsApp uses. Read again on resume, so flipping the phone's switch shows up
+        // the next time the app comes back rather than only after a restart.
+        TimeFormat.followDeviceSetting(this)
         // Keeps messages arriving while the app is closed — see BackgroundSyncService.
         ServiceLocator.applyBackgroundSync()
         requestNotificationPermission()
@@ -133,5 +138,7 @@ class MainActivity : ComponentActivity() {
         }
         // The update page looks for a release again, and carries on after "Install unknown apps".
         UpdateForeground.onResume()
+        // 12-hour or 24-hour is the phone's answer, and every stamp follows it (see TimeFormat).
+        TimeFormat.followDeviceSetting(this)
     }
 }

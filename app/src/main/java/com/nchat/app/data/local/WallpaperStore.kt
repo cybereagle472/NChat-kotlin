@@ -45,18 +45,52 @@ class WallpaperStore(context: Context) {
 }
 
 /**
- * The wallpapers, as data rather than images.
+ * How a wallpaper is painted. [LowPoly] is the faceted mesh the owner designed for nchat-friends
+ * and asked to be the default; the three art presets are the pictures he supplied, each with a
+ * light and a dark dressing so neither theme looks like an accident.
+ */
+enum class WallpaperArt { LowPoly, Birds, Blossom, Flowers, Gradient }
+
+/**
+ * The wallpapers.
  *
- * [Default] follows the active theme's body gradient (Light Violet Glass or Obsidian Aurora / AMOLED).
- * Every other preset also pairs a rich midnight companion gradient when Dark Mode is active.
+ * [Default] is the low-poly mesh from nchat-friends — the same violet/purple/fuchsia facets behind
+ * every opened 1:1 and group chat, at a size and opacity that keeps message text first. It has a
+ * light palette and a deep one, so Dark Mode is the same design, not a compromise.
+ *
+ * The three picture presets are `drawable-nodpi/chat_theme_*`: the two paintings are transparent
+ * motifs that sit on a tinted base of their own, the floral mosaic is a full-bleed pattern with a
+ * scrim, and each gets its own dark dressing.
  */
 enum class Wallpaper(
     val id: String,
     val label: String,
     private val stops: List<Color>,
-    private val darkStops: List<Color> = stops
+    private val darkStops: List<Color> = stops,
+    val art: WallpaperArt = WallpaperArt.Gradient
 ) {
-    Default("default", "NChat", emptyList(), emptyList()),
+    Default("default", "NChat", emptyList(), emptyList(), WallpaperArt.LowPoly),
+    Birds(
+        "birds",
+        "Parrots",
+        listOf(Color(0xFFFFFCF3), Color(0xFFFFF6E4), Color(0xFFFDF0DC)),
+        listOf(Color(0xFF17111F), Color(0xFF120D18), Color(0xFF0C0812)),
+        WallpaperArt.Birds
+    ),
+    Blossom(
+        "blossom",
+        "Blossom",
+        listOf(Color(0xFFF7FBFF), Color(0xFFEFF4FF), Color(0xFFEDEFFF)),
+        listOf(Color(0xFF0C1220), Color(0xFF0A0E1A), Color(0xFF07090F)),
+        WallpaperArt.Blossom
+    ),
+    Flowers(
+        "flowers",
+        "Meadow",
+        listOf(Color(0xFFFFFBF5), Color(0xFFFFF7EE), Color(0xFFFFF3EC)),
+        listOf(Color(0xFF0B0712), Color(0xFF09060F), Color(0xFF060409)),
+        WallpaperArt.Flowers
+    ),
     Violet(
         "violet",
         "Violet",
@@ -107,7 +141,7 @@ enum class Wallpaper(
     @Composable
     fun isDarkEffective(): Boolean = NcTheme.isDark || isDark
 
-    /** The brush to paint behind a conversation, adapting cleanly to Dark Mode. */
+    /** The flat colour field a picture preset is drawn on (and the whole of a gradient preset). */
     @Composable
     fun brush(): Brush = when {
         this == Default -> Brush.linearGradient(NcTheme.extra.bodyGradient)

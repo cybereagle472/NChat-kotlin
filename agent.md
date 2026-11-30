@@ -3433,3 +3433,51 @@ The six tests are in the entry above, as they were given to the owner. They stay
 
 **Not changed / not deployed:** No app code, no Worker code, no D1 migration, no version raise, no release asset replacement.
 
+### The five screenshots of 2026-11-30: view-once cannot be screenshotted, and no screen shouts at the person using it
+
+**Does this reach users? Not until the owner merges and a version is raised.** `app/` only: no `worker/` change, so no backend deployment; no `version.json` change, so no phone is offered anything new yet.
+
+**The owner's five screenshots** (twelve hours after 1.0.80 went out) and what each one became:
+
+1. **A screenshot of a view-once photo** (12:25). The dialog set `FLAG_SECURE` on its own window; the capture came out anyway. Now the flag goes on the **activity** window too while the viewer is open (`Step5ChatUi.kt`), Recents is told not to keep a picture of it (`setRecentsScreenshotEnabled(false)`, API 33+), Android 14's `ScreenCaptureCallback` makes the viewer say "Screenshots are blocked here" when someone tries, the server copy is burned on open and the burn is retried once if the request fails, and the temporary video file is deleted on close and swept on the next open. Nothing of the media is written to disk except that clip, and the media gallery already filters `viewOnce` out.
+2. **A profile whose @line was the account UUID** (12:05). The line was `@<personId>` on call-log profiles and `@usa` (the title, squeezed) on chat profiles — neither is a handle. `readableHandle()` in `ProfileViewScreen.kt` now refuses blanks, UUIDs, ids, over-long strings, non-username characters and name-derived strings; both call sites pass the real handle from the friend graph, or nothing.
+3. **The "1 message can't be shown on this phone" card** (7:45). The owner: *"this pop up is very frustrating… make it professional"*. It is now a small left-aligned bubble in WhatsApp's words — "Waiting for this message / This may take a while." plus one quiet "Restore backup" link (`RestoreText.kt`, `LockedNotice.kt`). No lock emoji, no red, no centred card, no bold.
+4. **"Couldn't load your groups — timeout" in red over a readable list** (12:17). The bar is gone (`ChatsScreen.kt`); `reload()` keeps the reason for the log and retries twice on its own, 4 s then 12 s (`scheduleQuietRetry`), capped so a dead backend cannot become a loop. The orange "Nothing loaded from the server" banner on the home screen stays — it only appears when the app genuinely has nothing.
+5. **"Couldn't load this voice message — the file is no longer on the server"** (7:46). The owner: *"like WhatsApp… say this media is no longer available, ask the other person to send again"*. A 404 now carries `gone = true` (`MediaFileException`), `MissingMedia` remembers the message id once, and the bubble says "Voice message no longer available / Ask the sender to send it again." in place of the player. Photos say the same inside the tile; video says it in the tile it should have played in. No toast anywhere for missing media.
+
+**Pinned by tests:** `ChatUiRulesTest` gained five source-reading tests (one per screenshot) and `ConversationTimelineTest.theNoticeIsQuietAndSaysWhatIsHappening` replaces the old wording test. Python release tests 73/73 green; the Kotlin suite and two emulators are the CI answer.
+
+**Not done, deliberately:** files still send without a preview; a video preview shows a tile, not a frame; on a phone whose built-in screenshot tool ignores `FLAG_SECURE` (some Chinese ROMs), the capture still happens — the flag is the platform's only mechanism, and the warning plus the immediate server burn is the honest best that can follow it.
+
+### Round four of 2026-11-30: NChat's own tones, two sounds in an open chat, and the low-poly chat background
+
+**Does this reach users? Not until the owner merges PR #116 and a version is raised.** `app/` only — no `worker/`, no `version.json`, no release. Still `1.0.80` / build `88`.
+
+**The owner's three requests, and what each became.**
+
+1. **The own-profile pages must look premium — on sign-up and in Settings.** The sign-up screen's centred avatar and its four caption lines were replaced by one *live preview card*: photo (with a gradient ring and camera badge), name, @handle and bio exactly as a friend meets them, updating as they type. The fields now warm up when the caret is inside them (rim, tint, label, icon), the error notice is a quiet neutral card with a violet icon instead of a red alarm (standing rule: no frustrating error surfaces), and the call to action gained depth. The Settings ▸ Profile page got the same language: an aurora band with the photo lifted onto its lower edge, then name, handle and bio centred beneath it, above the existing editable rows.
+2. **The sounds must be NChat's own.** `res/raw/`: `ringtone_1.mp3` (600,960 B — the default ring), `ringtone_2.mp3`, `notification_1.mp3` (the default message tone), `notification_2.mp3`, `chat_incoming.mp3`, `chat_sent.mp3`. `SoundSettings` (`nchat_sounds`) stores the two choices plus the in-chat switch; `CallRingtone` (MediaPlayer, looping, respects silent/DND) rings the incoming-call screen and stops *before* the call is handed off; the `calls`, `events` and per-chat notification channels now carry the chosen tone and are **rebuilt** when the choice changes (`rebuildSoundChannels()`), because Android cannot change a channel's sound in place. The system default ringtone is no longer heard anywhere (`RingtoneManager` removed from `NcNotifications`).
+3. **The two in-chat effects must be instant.** `ChatSounds` (SoundPool, preloaded in `ServiceLocator.init`) plays `chat_incoming` when the other side's message arrives *in the chat on screen* and `chat_sent` at the moment you press send (not when the store echoes the bubble back). The arrival effect ignores history loaded when the chat opens, and nothing plays while the screen is not `RESUMED`.
+4. **The chat background.** The default is now the **low-poly mesh** the owner designed for `nchat-friends` (`src/components/LowPolyBackground.tsx`) — a seeded, deterministic field of ~64 facets in the app's violet/purple/fuchsia family, drifting over 55 s with a slow twinkle — painted by `feature/chats/ChatBackdrop.kt` with a **light** palette (white facets over lilac) and a **dark** one (indigo/violet, lower alphas). The three uploads ship as `drawable-nodpi/chat_theme_{birds,blossom,flowers}.webp` (405 KB, 275 KB, 669 KB): the two transparent paintings sit on a tinted base of their own with top/bottom veils and drop to a soft presence in dark mode; the opaque floral mosaic is cropped to fill and veiled (white in light, near-black in dark). The picker's preview *and* its tiles now draw the real backdrop instead of a colour swatch.
+
+**Pinned by tests:** `ChatSoundAndBackdropTest` (nine source-reading tests: the six tone files exist, the call channel uses our ringtone and never the system's, a tone change rebuilds the channels, the call screen rings then stops on answer/leave, arrivals pop once and history is silent, the menu offers both tones and the switch, the default is the mesh with both palettes, the backdrop sits behind the messages). Python release suite 73/73 green.
+
+**Not done, deliberately:** no per-chat custom tones; no wallpaper per conversation (one choice, as before); the mesh animates with the chat on screen only because the composable leaves with the screen — there is no fps governor beyond that.
+### Usernames: unique, and changeable once every seven days (2026-11-30)
+
+**Does this reach users? Not until PR #116 is merged and a version is raised.** `worker/` **and** `app/` — this is the first round in the PR that needs the backend deployed, because the week is enforced on the server (the owner chose that from three options: 7 days, old handle free immediately, enforced server-side).
+
+**Why the server.** A week that reinstalling the app resets is not a rule. `PATCH /users/me` in `worker/src/routes/users.ts` now:
+- validates the shape (`/^[a-z0-9_]{3,20}$/`, 400 otherwise),
+- keeps uniqueness (409, unchanged),
+- refuses a change inside seven days with **429** and `next_change_at` (the exact moment it lifts),
+- does **not** treat sending back the handle you already have as a change (no 429, no spent week — answers 200 with the profile),
+- and never spends the week on a refusal (taken / bad shape happen before the cooldown check).
+
+There is **no migration**: `users.username_last_changed` has existed since `0001_init.sql`; it was written but never read. `GET /users/me` and `PATCH /users/me` now also return `username_change_allowed_at`, computed on the server, so no phone has to guess the date or trust its own clock.
+
+**The app.** `UsernamePolicy` (`core/util/`) is the clock and the shape (sanitize, `isValid`, `allowedAt`, `canChange`, `formatDay`, `lockedMessage`); `UserProfile` carries both dates; `ProfileRepository.changeUsername` is **deliberately not optimistic** — it returns `Changed / Taken / TooSoon(allowedAt) / NotAllowed / Failed` so the screen can say why instead of showing a handle that snaps back. Settings ▸ Profile's Username row is no longer a lock: while the week runs it shows the date it lifts (*"You can change it again in 6 days, on 6 Dec 2026."*), and when it is open the pencil turns the row into a field with a debounced availability check, a spinner, a green tick or a quiet "Somebody already has this one." Sign-up caps the field at 20 characters so the server's 400 is never reached by ordinary typing.
+
+**The clock starts with the first choice**, including the one made at sign-up — the literal "once every 7 days" the owner picked, and what TikTok does. If he wants the first change after sign-up to be free, it is one line in the Worker.
+
+**Pinned by:** `worker/test/username-change.test.ts` (five D1 tests: first set + refusal + 8-days-later + uniqueness + no-op + shape + account that never had one) and two Kotlin suites — `UsernamePolicyTest` (arithmetic and wording) and `UsernameRulesTest` (the Worker rule, the payload key, the wiring, the absence of the read-only row, the existence of the Worker tests).
