@@ -5,8 +5,8 @@ package com.nchat.app.feature.chats
  * signing in. Apart from the screens, so that every sentence can be checked without a phone.
  *
  * The wording is the owner's decision of 2026-11-29, after a screenshot of the old notice: a
- * centred card that said "1 message can't be shown on this phone", in the middle of a chat, read
- * as an error and made people feel the app was broken. It is not an error — a message that
+ * centred card that reported the count of unreadable messages in the middle of a chat read as an
+ * error and made people feel the app was broken. It is not an error — a message that
  * arrives while the key is missing is a message that is still on its way — so it is now said the
  * way WhatsApp says it, in a small quiet bubble: "Waiting for this message. This may take a
  * while." The way to a backup is still offered, quietly, as a single small link.
