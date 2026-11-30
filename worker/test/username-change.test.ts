@@ -37,6 +37,13 @@ function setUsername(token: string, username: string) {
 
 const DAY = 24 * 60 * 60 * 1000;
 
+/**
+ * Handles are globally unique and this suite runs against one database for the whole file, so every
+ * test names its own: `alice` here and `alice` there are two different people, and a handle from an
+ * earlier test is still taken (which is the rule working).
+ */
+const fresh = (name: string) => `${name}_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+
 beforeEach(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
@@ -44,19 +51,21 @@ beforeEach(async () => {
 describe('username: unique, and changeable once a week', () => {
   it('accepts the first choice, refuses a second one inside the week, and allows it after', async () => {
     const alice = await signup('alice');
+    const firstHandle = fresh('alice');
+    const secondHandle = fresh('alice');
 
-    const first = await setUsername(alice.token, 'alice_one');
+    const first = await setUsername(alice.token, firstHandle);
     expect(first.status).toBe(200);
     const firstBody = (await first.json()) as {
       profile: { username: string; username_change_allowed_at: string };
     };
-    expect(firstBody.profile.username).toBe('alice_one');
+    expect(firstBody.profile.username).toBe(firstHandle);
     // The payload tells the app exactly when the pencil may come back, so no phone has to guess.
     const allowedAt = Date.parse(firstBody.profile.username_change_allowed_at);
     expect(allowedAt - Date.now()).toBeGreaterThan(6.9 * DAY);
     expect(allowedAt - Date.now()).toBeLessThan(7.1 * DAY);
 
-    const tooSoon = await setUsername(alice.token, 'alice_two');
+    const tooSoon = await setUsername(alice.token, secondHandle);
     expect(tooSoon.status).toBe(429);
     const tooSoonBody = (await tooSoon.json()) as { error: string; next_change_at: string };
     expect(tooSoonBody.next_change_at).toBe(firstBody.profile.username_change_allowed_at);
@@ -66,48 +75,52 @@ describe('username: unique, and changeable once a week', () => {
     const me = await SELF.fetch('https://example.test/users/me', {
       headers: { Authorization: `Bearer ${alice.token}` },
     });
-    expect(((await me.json()) as { profile: { username: string } }).profile.username).toBe('alice_one');
+    expect(((await me.json()) as { profile: { username: string } }).profile.username).toBe(firstHandle);
 
     // Eight days later the same request succeeds.
     await env.DB.prepare('UPDATE users SET username_last_changed = ? WHERE id = ?')
       .bind(new Date(Date.now() - 8 * DAY).toISOString(), alice.id)
       .run();
-    const later = await setUsername(alice.token, 'alice_two');
+    const later = await setUsername(alice.token, secondHandle);
     expect(later.status).toBe(200);
-    expect(((await later.json()) as { profile: { username: string } }).profile.username).toBe('alice_two');
+    expect(((await later.json()) as { profile: { username: string } }).profile.username).toBe(secondHandle);
   });
 
   it('never accepts a handle somebody else holds', async () => {
     const alice = await signup('alice');
     const bob = await signup('bob');
-    expect((await setUsername(bob.token, 'bob_one')).status).toBe(200);
+    const bobsHandle = fresh('bob');
+    const alicesHandle = fresh('alice');
+    expect((await setUsername(bob.token, bobsHandle)).status).toBe(200);
 
-    const taken = await setUsername(alice.token, 'bob_one');
+    const taken = await setUsername(alice.token, bobsHandle);
     expect(taken.status).toBe(409);
     expect(((await taken.json()) as { error: string }).error).toBe('Username already taken');
 
     // And the week is not spent by a refusal.
-    expect((await setUsername(alice.token, 'alice_one')).status).toBe(200);
+    expect((await setUsername(alice.token, alicesHandle)).status).toBe(200);
   });
 
   it('does not treat saving the same handle as a change', async () => {
     const alice = await signup('alice');
-    expect((await setUsername(alice.token, 'alice_one')).status).toBe(200);
+    const handle = fresh('alice');
+    expect((await setUsername(alice.token, handle)).status).toBe(200);
     // The Settings screen sends the whole field; pressing Save on an untouched handle is a no-op,
     // not a 429 for the next seven days.
-    const same = await setUsername(alice.token, 'alice_one');
+    const same = await setUsername(alice.token, handle);
     expect(same.status).toBe(200);
-    expect(((await same.json()) as { profile: { username: string } }).profile.username).toBe('alice_one');
+    expect(((await same.json()) as { profile: { username: string } }).profile.username).toBe(handle);
   });
 
   it('refuses handles that do not fit the shape', async () => {
     const alice = await signup('alice');
+    const handle = fresh('alice');
     expect((await setUsername(alice.token, 'ab')).status).toBe(400);
     expect((await setUsername(alice.token, 'has space')).status).toBe(400);
     expect((await setUsername(alice.token, 'no-dashes')).status).toBe(400);
     expect((await setUsername(alice.token, 'x'.repeat(21))).status).toBe(400);
     // A refused shape does not spend the week either.
-    expect((await setUsername(alice.token, 'alice_one')).status).toBe(200);
+    expect((await setUsername(alice.token, handle)).status).toBe(200);
   });
 
   it('files the first handle without a cooldown for accounts that never had one', async () => {
@@ -115,7 +128,7 @@ describe('username: unique, and changeable once a week', () => {
     await env.DB.prepare('UPDATE users SET username = NULL, username_last_changed = NULL WHERE id = ?')
       .bind(alice.id)
       .run();
-    const first = await setUsername(alice.token, 'alice_one');
+    const first = await setUsername(alice.token, fresh('alice'));
     expect(first.status).toBe(200);
     const me = await SELF.fetch('https://example.test/users/me', {
       headers: { Authorization: `Bearer ${alice.token}` },
