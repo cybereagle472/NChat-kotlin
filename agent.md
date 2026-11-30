@@ -3539,3 +3539,35 @@ There is **no migration**: `users.username_last_changed` has existed since `0001
 **Pinned by** `contract/CallForegroundContractTest` (five source-reading tests: the claim before anything can fail, refusal as a downgrade, no service without the microphone, safe mode reaching the engine and the settings row, and the report naming steps). Python suite 76/76.
 
 **Not done, deliberately (owner's decisions):** group calls stay a mesh; no SFU. The owner could not supply `adb logcat`, so the evidence is collected by the app itself instead — the next native report will name the step even without a cable.
+### 1.0.84 — the same crash again, and the real reason (2026-11-30)
+
+**The report that changed the diagnosis.** TECNO KD7, Android 10, 1.0.83: the *same*
+`RemoteServiceException: startForegroundService() did not then call Service.startForeground()`. The
+1.0.83 fix moved the claim into `onCreate` and made it unconditional — and it still fired, which
+means the claim was not the problem. **The `startForegroundService()` call itself was.**
+
+That exception exists only for services started with `startForegroundService()`. It has no analogue
+for `startService()`. Every call in NChat is started or answered from a screen inside the app, so the
+obligation was never actually needed — and on this vendor ROM it could not be met, twice.
+
+**What changed.**
+- `AppLifecycle` (new, `core/util`) tracks activity start/stop counts: `isVisible`.
+- `CallService.start` uses **`startService()` while NChat is visible** — no five-second contract, so
+  no way to break one — and `startForegroundService()` only for the hidden case (answering from a
+  notification). The service still promotes itself in `onCreate`, so a visible start becomes a
+  foreground call exactly as before.
+- `claimForeground()` tries **three shapes** (manifest type · explicit none · microphone), records
+  which was accepted into `CallTrace`, and **never stops the service**: `stopSelf()` before a claim
+  is itself the exception, so 1.0.83's tidy-up was the crash, not the cure.
+- A refused claim is **retried** in `onStartCommand`; `ServiceLocator` no longer stops the service in
+  the same breath as starting it (400 ms hold, so a start cannot be left unfulfilled by a stop).
+- `CrashLog` now appends `CallTrace` steps to **every** report, not only the exit-reason one — so the
+  next report says which line was reached instead of just naming the exception.
+
+**Why this is the fix rather than another guess.** The failing mechanism is now chosen away instead of
+satisfied: with `startService()` there is no obligation to fulfil, and the platform has no code path
+that can raise this exception for it. The fallback shapes and the retry cover the case where a
+promotion itself is refused — which then costs the microphone type, not the process.
+
+**Pinned by** `CallForegroundContractTest` (the claim before anything can fail, no stop-before-claim,
+the visible path, all three shapes, `AppLifecycle` installed, steps in every report). Python 76/76.

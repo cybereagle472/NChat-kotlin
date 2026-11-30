@@ -95,7 +95,20 @@ object CrashLog {
             appendLine("where:   $where")
             appendLine()
         }
-        val body = header + trace
+        /*
+         * What the call system was doing, appended to every report.
+         *
+         * `CallTrace` commits its steps to disk as they happen precisely because a native crash or a
+         * platform kill erases memory — and a report that says only "RemoteServiceException" costs
+         * another release cycle to interpret. This is the difference between "it closed" and "the
+         * service was created, then the foreground claim was refused".
+         */
+        val steps = runCatching { com.nchat.app.core.diagnostics.CallTrace.lastSteps() }.getOrNull()
+        val body = header + trace + if (steps != null) {
+            "\nThe call system was doing this, in order:\n$steps\n"
+        } else {
+            ""
+        }
         val target = file(ctx)
         target.parentFile?.mkdirs()
         target.writeText(body)

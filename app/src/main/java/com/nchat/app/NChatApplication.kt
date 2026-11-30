@@ -29,6 +29,7 @@ class NChatApplication : Application(), ImageLoaderFactory {
         // killer) and then nothing of ours runs. Android keeps that record; this hands it to the
         // crash screen, so "it just closed" becomes a reason and a time.
         com.nchat.app.core.diagnostics.CallTrace.install(this)
+        com.nchat.app.core.util.AppLifecycle.install(this)
         runCatching {
             ExitReasons.takeUnreported(this)?.let { report ->
                 CrashLog.noteText("previous exit", report.text)

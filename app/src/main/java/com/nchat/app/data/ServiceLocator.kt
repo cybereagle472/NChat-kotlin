@@ -179,8 +179,17 @@ object ServiceLocator {
                     val previous = callServiceKey
                     callServiceKey = key
                     if (key == null) {
-                        // Ringing (its own full-screen notification covers it) or over.
-                        if (previous != null) com.nchat.app.data.calls.CallService.stop(context)
+                        // Ringing (its own full-screen notification covers it) or over. The stop is
+                        // delayed a beat: a start immediately followed by a stop is the other shape
+                        // that can leave a foreground obligation unfulfilled.
+                        if (previous != null) {
+                            appScope.launch {
+                                kotlinx.coroutines.delay(400)
+                                if (callServiceKey == null) {
+                                    com.nchat.app.data.calls.CallService.stop(context)
+                                }
+                            }
+                        }
                     } else {
                         com.nchat.app.data.calls.CallService.start(
                             context,

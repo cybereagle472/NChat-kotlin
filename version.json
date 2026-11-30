@@ -1,9 +1,9 @@
 {
-  "versionCode": 91,
-  "versionName": "1.0.83",
-  "releaseTag": "nchat-v1.0.83",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.83/nchat-ui-lab.apk",
+  "versionCode": 92,
+  "versionName": "1.0.84",
+  "releaseTag": "nchat-v1.0.84",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.84/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.83 fixes the bug that closed the app when you pressed call, and makes calling survive a phone that crashes inside WebRTC.\\n\\n- The crash you reported is fixed at its cause. Android requires a call to claim its foreground slot within about five seconds; in 1.0.82 that claim could be refused and the refusal was silently swallowed, so Android closed the app exactly as it is designed to. The claim now happens first, unconditionally. A phone that refuses the microphone/camera variant simply runs the call without it.\\n- The call service is never requested without the microphone permission, and can no longer be left half-started.\\n- If WebRTC dies inside a native library during a call (the Samsung report), the app remembers it and switches that phone to a compatibility mode: software video encoding, and the camera opened only after the line is live. It is visible in Settings - About and can be reset there.\\n- The crash report now lists the last steps the call system performed, in order (engine, camera, offer, connection), so a native death names the step instead of saying only crash.\\n- The release build checks its own native libraries for 16 KB page alignment, a known Android 15/16 native-crash source.\\n\\nPackage identity and the verified signing key are unchanged."
+  "releaseNotes": "NChat 1.0.84 stops the app from closing when a call starts, on the phones where 1.0.83 still closed.\n\n- Root cause, finally: the crash only exists for services started with startForegroundService(). While NChat is on screen, the call service is now started with the ordinary startService(), which carries no five-second obligation and therefore cannot produce that exception. startForegroundService() remains only for answering a call from a notification while the app is hidden.\n- The foreground claim now tries all three shapes Android accepts (manifest type, none, microphone) and remembers which worked; a refusal is a log line, never a stop — stopping before the claim is what raised the crash in the first place.\n- A failed claim is retried when the service starts, and the service is no longer stopped in the same breath as it is started.\n- Every crash report now includes the last steps the call system performed, so the next report says which line it reached instead of only naming the exception.\n\nPackage identity and the verified signing key are unchanged."
 }
