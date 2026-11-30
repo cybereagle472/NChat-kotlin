@@ -25,12 +25,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Notifications
@@ -118,12 +116,19 @@ fun SettingsScreen(
             PrivacyPane(
                 settings = privacy,
                 onBack = { section = SettingsPane.Main },
-                onLastSeenChange = { preferences.setLastSeen(privacy.lastSeen.next()) },
+                onLastSeenChange = {
+                    val next = privacy.lastSeen.next()
+                    preferences.setLastSeen(next)
+                    // WhatsApp behaviour: "Online" rides with "Last seen". Choosing Nobody hides the
+                    // green dot too, instead of leaving a second switch to contradict it.
+                    preferences.setOnlineStatus(next != com.nchat.app.data.repository.Visibility.Nobody)
+                },
                 onProfilePhotoChange = { preferences.setProfilePhoto(privacy.profilePhoto.next()) },
                 onAboutChange = { preferences.setAbout(privacy.about.next()) },
                 onStatusChange = { preferences.setStatus(privacy.status.next()) },
                 onReadReceiptsChange = preferences::setReadReceipts,
-                onOnlineStatusChange = preferences::setOnlineStatus
+                blockedCount = blockedPeople.size,
+                onOpenBlocked = { section = SettingsPane.Blocked }
             )
             return
         }
@@ -165,7 +170,7 @@ fun SettingsScreen(
         SettingsPane.Blocked -> {
             BlockedUsersPane(
                 blockedPeople = blockedPeople,
-                onBack = { section = SettingsPane.Main },
+                onBack = { section = SettingsPane.Privacy },
                 onUnblock = { person ->
                     ServiceLocator.friendRepository.unblock(person.id)
                     NcToaster.show("${person.name} unblocked — your chat is back")
@@ -243,18 +248,6 @@ fun SettingsScreen(
                             subtitle = "Messages, calls, sounds",
                             onClick = { section = SettingsPane.Notifications }
                         )
-                        SettingsMenuItem(
-                            tone = MenuTone.Red,
-                            icon = Icons.Rounded.Block,
-                            title = "Blocked Users",
-                            subtitle = if (blockedPeople.isEmpty()) {
-                                "Manage blocked contacts"
-                            } else {
-                                "${blockedPeople.size} blocked"
-                            },
-                            onClick = { section = SettingsPane.Blocked },
-                            last = true
-                        )
                     }
                 }
 
@@ -286,14 +279,7 @@ fun SettingsScreen(
                             icon = Icons.Rounded.Palette,
                             title = "Appearance",
                             subtitle = "${appearance.themeMode.label} · ${appearance.darkStyle.label}",
-                            onClick = { section = SettingsPane.Appearance }
-                        )
-                        SettingsMenuItem(
-                            tone = MenuTone.Indigo,
-                            icon = Icons.Rounded.Language,
-                            title = "Language",
-                            subtitle = "English",
-                            onClick = { NcToaster.show("More languages coming soon") },
+                            onClick = { section = SettingsPane.Appearance },
                             last = true
                         )
                     }

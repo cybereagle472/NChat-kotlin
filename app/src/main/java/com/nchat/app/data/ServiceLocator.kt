@@ -36,6 +36,7 @@ import com.nchat.app.data.local.VoiceClipStore
 import com.nchat.app.data.notifications.NcNotifications
 import com.nchat.app.data.push.BackgroundSyncService
 import com.nchat.app.data.push.BatteryExemption
+import com.nchat.app.data.model.CallState
 import com.nchat.app.data.model.UserProfile
 import com.nchat.app.feature.chats.announcesSecurityChange
 import com.nchat.app.feature.chats.securityNotification
@@ -143,6 +144,41 @@ object ServiceLocator {
         // First launch after installing an update: ask Android to stop freezing us, once.
         runCatching { maybeAskBatteryOnce() }
         startKeyWatch()
+        startCallForegroundWatch()
+    }
+
+    private var callForegroundWatchStarted = false
+
+    /**
+     * Keeps the call alive while the phone is in a pocket.
+     *
+     * A connected call is a foreground job with the microphone (and camera) in use; without the
+     * service Android 11+ can take the microphone away as soon as the app leaves the screen, and
+     * Android 12+ may freeze or close the process. The service is started when a call stops being
+     * just an incoming ring, refreshed when it changes, and stopped the moment there is no call —
+     * so it can never outlive the call it belongs to.
+     */
+    private fun startCallForegroundWatch() {
+        if (callForegroundWatchStarted) return
+        callForegroundWatchStarted = true
+        appScope.launch {
+            callRepository.active.collect { call ->
+                val context = runCatching { requireContext() }.getOrNull() ?: return@collect
+                val ended = call == null || call.state == CallState.Ended
+                val ringing = call != null && call.state == CallState.Ringing && call.incoming
+                if (ended) {
+                    com.nchat.app.data.calls.CallService.stop(context)
+                } else if (!ringing) {
+                    // A ringing *incoming* call already has its full-screen notification; the
+                    // service begins once the line is answered (or while we are dialling out).
+                    com.nchat.app.data.calls.CallService.start(
+                        context,
+                        call?.peerName.orEmpty().ifBlank { "NChat" },
+                        call?.isVideo == true
+                    )
+                }
+            }
+        }
     }
 
     private var keyWatchStarted = false

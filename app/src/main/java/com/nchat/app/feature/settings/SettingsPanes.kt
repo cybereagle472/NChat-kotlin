@@ -349,7 +349,8 @@ fun PrivacyPane(
     onAboutChange: () -> Unit,
     onStatusChange: () -> Unit,
     onReadReceiptsChange: (Boolean) -> Unit,
-    onOnlineStatusChange: (Boolean) -> Unit
+    blockedCount: Int = 0,
+    onOpenBlocked: () -> Unit = {}
 ) {
     SettingsPaneScaffold(
         title = "Privacy",
@@ -359,8 +360,8 @@ fun PrivacyPane(
         item(key = "visibility") {
             PaneSection(title = "Who can see my info") {
                 SettingRow(
-                    title = "Last seen",
-                    subtitle = "When you were last online",
+                    title = "Last seen and online",
+                    subtitle = "When you were last online, and whether the green dot shows",
                     value = settings.lastSeen.label,
                     onClick = onLastSeenChange
                 )
@@ -394,11 +395,14 @@ fun PrivacyPane(
                     checked = settings.readReceipts,
                     onCheckedChange = onReadReceiptsChange
                 )
-                SwitchRow(
-                    title = "Online status",
-                    subtitle = "Let friends see when you are active",
-                    checked = settings.onlineStatus,
-                    onCheckedChange = onOnlineStatusChange,
+                SettingRow(
+                    title = "Blocked contacts",
+                    subtitle = if (blockedCount == 0) {
+                        "Nobody is blocked"
+                    } else {
+                        "$blockedCount ${if (blockedCount == 1) "person" else "people"} blocked"
+                    },
+                    onClick = onOpenBlocked,
                     last = true
                 )
             }
@@ -454,7 +458,45 @@ fun NotificationsPane(
                     title = "Show preview",
                     subtitle = "Include the message text in the alert",
                     checked = settings.preview,
-                    onCheckedChange = onPreviewChange,
+                    onCheckedChange = onPreviewChange
+                )
+                SwitchRow(
+                    title = "Sound",
+                    subtitle = "Play a tone for new messages",
+                    checked = settings.sound,
+                    onCheckedChange = onSoundChange
+                )
+                HorizontalDivider(color = NcTheme.extra.sectionBorder)
+                SoundToneRow(
+                    title = "Message tone",
+                    subtitle = "For a message that arrives while the chat is closed. Tap to hear it.",
+                    options = listOf(
+                        com.nchat.app.R.raw.notification_1 to "Tone 1",
+                        com.nchat.app.R.raw.notification_2 to "Tone 2"
+                    ),
+                    selected = notificationRes,
+                    onPick = { res ->
+                        ServiceLocator.sounds.setNotification(res)
+                        TonePreview.play(previewContext, res)
+                        ServiceLocator.notifications.rebuildSoundChannels()
+                    }
+                )
+                HorizontalDivider(color = NcTheme.extra.sectionBorder)
+                SoundToggleRow(
+                    title = "Sounds in chats",
+                    subtitle = "A soft pop when a message arrives in the open chat, and one for your own message.",
+                    checked = chatSounds,
+                    onChange = { on ->
+                        ServiceLocator.sounds.setChatSounds(on)
+                        ChatSounds.setEnabled(on)
+                    }
+                )
+                HorizontalDivider(color = NcTheme.extra.sectionBorder)
+                SwitchRow(
+                    title = "Vibrate",
+                    subtitle = "Buzz when a message arrives",
+                    checked = settings.vibrate,
+                    onCheckedChange = onVibrateChange,
                     last = true
                 )
             }
@@ -503,50 +545,6 @@ fun NotificationsPane(
                     title = "Battery usage",
                     subtitle = "Let NChat stay awake so alerts are not delayed",
                     onClick = onBatterySettings,
-                    last = true
-                )
-            }
-        }
-
-        item(key = "sound") {
-            PaneSection(title = "Sound") {
-                SwitchRow(
-                    title = "Sound",
-                    subtitle = "Play a tone for new messages",
-                    checked = settings.sound,
-                    onCheckedChange = onSoundChange
-                )
-                HorizontalDivider(color = NcTheme.extra.sectionBorder)
-                SoundToneRow(
-                    title = "Message tone",
-                    subtitle = "For a new message when the chat is not open.",
-                    options = listOf(
-                        com.nchat.app.R.raw.notification_1 to "Tone 1",
-                        com.nchat.app.R.raw.notification_2 to "Tone 2"
-                    ),
-                    selected = notificationRes,
-                    onPick = { res ->
-                        ServiceLocator.sounds.setNotification(res)
-                        TonePreview.play(previewContext, res)
-                        ServiceLocator.notifications.rebuildSoundChannels()
-                    }
-                )
-                HorizontalDivider(color = NcTheme.extra.sectionBorder)
-                SoundToggleRow(
-                    title = "Sounds in chats",
-                    subtitle = "A soft pop when a message arrives in the open chat, and one for your own message.",
-                    checked = chatSounds,
-                    onChange = { on ->
-                        ServiceLocator.sounds.setChatSounds(on)
-                        ChatSounds.setEnabled(on)
-                    }
-                )
-                HorizontalDivider(color = NcTheme.extra.sectionBorder)
-                SwitchRow(
-                    title = "Vibrate",
-                    subtitle = "Buzz when a message arrives",
-                    checked = settings.vibrate,
-                    onCheckedChange = onVibrateChange,
                     last = true
                 )
             }

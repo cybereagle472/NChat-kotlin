@@ -20,6 +20,8 @@ import com.nchat.app.network.NChatSocket
 import com.nchat.app.network.NcJson
 import com.nchat.app.network.RealtimeEvent
 import com.nchat.app.network.TokenStore
+import com.nchat.app.core.util.CrashLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -271,7 +273,8 @@ class RemoteCallRepository(
             audioManager?.requestAudioFocus(
                 focusListener,
                 AudioManager.STREAM_VOICE_CALL,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                // A call does not play *over* the music — WhatsApp stops it, and so do we.
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
             )
         }
     }
@@ -288,47 +291,68 @@ class RemoteCallRepository(
         refresh()
     }
 
+    private fun granted(permission: String): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
     /** True while a call is on screen *or* being prepared (before the server returns an id). */
     private fun busy(): Boolean =
         _active.value != null || dialJob?.isActive == true || answerJob?.isActive == true
+
+    /**
+     * Starts a call-side coroutine that cannot take the app down.
+     *
+     * The owner, 2026-11-30: tapping the call button *"the app is lagging or crashing or closing
+     * itself"*, with no crash report afterwards. Whatever the cause turns out to be — a missing
+     * codec, a native library that will not load on this phone, a dead socket — the tap must never
+     * be able to end the process. A failure now closes the half-built media, records itself and
+     * says one calm sentence instead.
+     */
+    private fun CoroutineScope.safeCallLaunch(where: String, block: suspend CoroutineScope.() -> Unit): Job =
+        launch {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                runCatching { closeMedia() }
+                CrashLog.note("call: $where", failure)
+                _active.value = null
+                NcToaster.show("That call could not start on this phone")
+            }
+        }
 
     // -------------------------------------------------------------- dial / answer
 
     override fun dial(personId: String, name: String, avatarUrl: String?, video: Boolean) {
         if (personId.isBlank()) return
+        // Ask before building anything: a call without a microphone is not a call, and the honest
+        // answer is one sentence, not a half-built engine and a generic failure later.
+        if (!granted(android.Manifest.permission.RECORD_AUDIO)) {
+            NcToaster.show("Allow the microphone to make calls")
+            return
+        }
+        if (video && !granted(android.Manifest.permission.CAMERA)) {
+            NcToaster.show("Allow the camera for video calls")
+            return
+        }
         if (busy()) {
             NcToaster.show("You're already on a call")
             return
         }
-        dialJob = scope.launch {
-            val ice = iceServers()
-            val callEngine = withContext(Dispatchers.Default) {
-                WebRtcEngine.create(context, video, listener)
-            }
-            if (callEngine == null) {
-                NcToaster.show("This device can't make calls")
-                return@launch
-            }
-            engine = callEngine
-            val offer = callEngine.createOffer(ice)
-            if (offer == null) {
-                closeMedia()
-                NcToaster.show("Couldn't start the call — check microphone/camera access")
-                return@launch
-            }
-            val id = runCatching {
-                api.startCall(personId, if (video) "video" else "audio", offer).call?.id
-            }.getOrNull()
-            if (id == null) {
-                closeMedia()
-                NcToaster.show("Couldn't start the call — check your connection")
-                return@launch
-            }
-            callId = id
-            terminated = false
-            drainPendingCandidates()
+        dialJob = scope.safeCallLaunch("dial") {
+            /*
+             * The screen goes up before the engine does.
+             *
+             * The first WebRTC initialisation of a session loads a native library and builds audio
+             * and video factories — seconds on a mid-range phone. Waiting for it before showing
+             * anything is what made the call button feel like a freeze (owner, 2026-11-30). Now the
+             * tap immediately shows the person and "Ringing…", and the real offer is attached when
+             * it is ready. [ActiveCall.id] is blank until the server answers, and nothing is sent
+             * to the server about a call that has no id yet.
+             */
             _active.value = ActiveCall(
-                id = id,
+                id = "",
                 peerId = personId,
                 peerName = name,
                 peerAvatarUrl = avatarUrl,
@@ -339,6 +363,52 @@ class RemoteCallRepository(
             )
             applyAudioRoute(video)
             requestAudioFocus()
+
+            fun abort(message: String) {
+                closeMedia()
+                _active.value = null
+                NcToaster.show(message)
+            }
+
+            val ice = iceServers()
+            val callEngine = withContext(Dispatchers.Default) {
+                WebRtcEngine.create(context, video, listener)
+            }
+            if (callEngine == null) {
+                abort("This device can't make calls")
+                return@launch
+            }
+            engine = callEngine
+            val offer = callEngine.createOffer(ice)
+            if (offer == null) {
+                abort("Couldn't start the call — check microphone/camera access")
+                return@launch
+            }
+            val id = runCatching {
+                api.startCall(personId, if (video) "video" else "audio", offer).call?.id
+            }.getOrNull()
+            if (id == null) {
+                abort("Couldn't start the call — check your connection")
+                return@launch
+            }
+            callId = id
+            terminated = false
+            drainPendingCandidates()
+            // Hung up while the offer was being built: nothing to show, tell the server we gave up.
+            if (_active.value == null) {
+                runCatching { api.endCall(id, "missed", 0L) }
+                return@launch
+            }
+            _active.value = (_active.value ?: ActiveCall(
+                id = id,
+                peerId = personId,
+                peerName = name,
+                peerAvatarUrl = avatarUrl,
+                isVideo = video,
+                incoming = false,
+                state = CallState.Ringing,
+                speakerOn = video
+            )).copy(id = id, state = CallState.Ringing)
             // No voicemail: nobody picked up within the ring window, so record it as missed.
             ringJob = scope.launch {
                 delay(RING_TIMEOUT_MS)
@@ -354,7 +424,7 @@ class RemoteCallRepository(
         val call = _active.value ?: return
         if (call.state != CallState.Ringing || !call.incoming) return
         if (answerJob?.isActive == true) return
-        answerJob = scope.launch {
+        answerJob = scope.safeCallLaunch("answer") {
             val offer = pendingOffer
             if (offer == null) {
                 NcToaster.show("This call's setup didn't arrive — ask them to call again")
@@ -403,7 +473,7 @@ class RemoteCallRepository(
         _active.value = call.copy(state = CallState.Ended, note = "Declined")
         closeMedia()
         scope.launch {
-            runCatching { api.endCall(call.id, "declined", 0L) }
+            if (call.id.isNotBlank()) runCatching { api.endCall(call.id, "declined", 0L) }
             refresh()
         }
         scheduleDismiss()
@@ -417,6 +487,8 @@ class RemoteCallRepository(
             0L
         }
         stopTimeouts()
+        // "Cancel" before the server even had an id: stop building the call, do not wait for it.
+        if (call.id.isBlank()) dialJob?.cancel()
         _active.value = if (call.state == CallState.Ringing) {
             call.copy(state = CallState.Ended, note = "Cancelled")
         } else {
@@ -430,7 +502,7 @@ class RemoteCallRepository(
                 call.state == CallState.Ringing -> "missed"
                 else -> "ended"
             }
-            runCatching { api.endCall(call.id, status, seconds) }
+            if (call.id.isNotBlank()) runCatching { api.endCall(call.id, status, seconds) }
             refresh()
         }
         scheduleDismiss()
@@ -921,15 +993,58 @@ class RemoteCallRepository(
     }
 
     /** Speaker for video calls and the speakerphone toggle; earpiece otherwise. */
+    /**
+     * Where the call's voice comes out.
+     *
+     * Speaker on means the loudspeaker; speaker off means **the headset if one is plugged in or
+     * paired**, and the earpiece only when there is nothing else. Setting `isSpeakerphoneOn = false`
+     * alone (what this did before) sends the call to the earpiece and leaves a paired headset
+     * silent, which is not what pressing "speaker off" means to anybody. Android 12+ has one call
+     * to choose the device; older versions get the SCO and speaker flags.
+     */
     private fun applyAudioRoute(speaker: Boolean?) {
         val manager = audioManager ?: return
         runCatching {
             if (speaker == null) {
-                manager.isSpeakerphoneOn = false
                 manager.mode = AudioManager.MODE_NORMAL
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    manager.clearCommunicationDevice()
+                }
+                @Suppress("DEPRECATION")
+                manager.isSpeakerphoneOn = false
+                return@runCatching
+            }
+            manager.mode = AudioManager.MODE_IN_COMMUNICATION
+            val outputs = runCatching {
+                manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            }.getOrDefault(emptyList())
+
+            fun ofType(vararg types: Int): android.media.AudioDeviceInfo? =
+                outputs.firstOrNull { device -> types.contains(device.type) }
+
+            val headset = ofType(
+                android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+            )
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                val device = when {
+                    speaker -> ofType(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+                    headset != null -> headset
+                    else -> ofType(android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+                }
+                if (device != null) manager.setCommunicationDevice(device)
             } else {
-                manager.mode = AudioManager.MODE_IN_COMMUNICATION
-                manager.isSpeakerphoneOn = speaker
+                @Suppress("DEPRECATION")
+                manager.isSpeakerphoneOn = speaker && headset == null
+                if (!speaker && headset?.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    @Suppress("DEPRECATION")
+                    runCatching { manager.startBluetoothSco() }
+                }
             }
         }
     }

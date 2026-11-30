@@ -576,7 +576,11 @@ class WebRtcEngine private constructor(
         /** Null when this device cannot do WebRTC at all; the call then runs signal-only. */
         fun create(context: Context, video: Boolean, listener: Listener): WebRtcEngine? {
             if (!WebRtcFactory.ensure(context)) return null
-            return WebRtcEngine(context.applicationContext, video, listener)
+            // Building the engine touches native factories, EGL and the audio device. Anything that
+            // goes wrong here is reported rather than thrown, so a call tap can never end the app.
+            return runCatching { WebRtcEngine(context.applicationContext, video, listener) }
+                .onFailure { com.nchat.app.core.util.CrashLog.note("WebRtcEngine.create", it) }
+                .getOrNull()
         }
     }
 }
@@ -603,8 +607,26 @@ internal object WebRtcFactory {
     /** Shared by every call-screen renderer; see [WebRtcEngine.eglContext]. */
     val renderContext: EglBase.Context? get() = eglBase?.eglBaseContext
 
+    /**
+     * Whether this installation actually has libwebrtc for the phone's ABI.
+     *
+     * The APK ships `libjingle_peerconnection_so.so`. If a split install or an unusual ABI leaves
+     * it out, calling into WebRTC is not a catchable Kotlin failure the way an ordinary exception
+     * is — the linker raises [UnsatisfiedLinkError] at the first `native` call, and depending on
+     * where that lands the process can die without our handler running. Checking the file first
+     * turns that into an ordinary "this device can't make calls" answer.
+     */
+    fun nativeLibraryPresent(context: Context): Boolean = runCatching {
+        val dir = context.applicationInfo.nativeLibraryDir ?: return@runCatching false
+        java.io.File(dir, "libjingle_peerconnection_so.so").exists()
+    }.getOrDefault(true)
+
     fun ensure(context: Context): Boolean {
         factory?.let { return true }
+        if (!nativeLibraryPresent(context)) {
+            Log.e(TAG, "libwebrtc is missing for this device's ABI; calls run signal-only")
+            return false
+        }
         return synchronized(this) {
             factory?.let { return true }
             runCatching {
@@ -622,7 +644,12 @@ internal object WebRtcFactory {
                     )
                     .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
                     .createPeerConnectionFactory()
-            }.onFailure { Log.e(TAG, "WebRTC init failed", it) }
+            }.onFailure {
+                // Native init failing is the one failure that can take the process with it, so it is
+                // recorded where the crash screen can show it — see CrashLog / ExitReasons.
+                Log.e(TAG, "WebRTC init failed", it)
+                com.nchat.app.core.util.CrashLog.note("WebRTC init", it)
+            }
             factory != null
         }
     }

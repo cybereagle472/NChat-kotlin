@@ -19,6 +19,13 @@ import com.nchat.app.data.ServiceLocator
 class CallActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_END) {
+            // "End" on the ongoing-call notification: the same hang-up the on-screen button runs,
+            // without pulling the user out of whatever they were doing.
+            ServiceLocator.init(context.applicationContext)
+            runCatching { ServiceLocator.callRepository.hangUp() }
+            return
+        }
         val callId = intent.getStringExtra(NcNotifications.EXTRA_CALL_ID) ?: return
         if (intent.action != ACTION_DECLINE) return
 
@@ -31,5 +38,8 @@ class CallActionReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_DECLINE = "com.nchat.app.action.DECLINE_CALL"
+
+        /** Ends the call that is already connected (the ongoing-call notification's action). */
+        const val ACTION_END = "com.nchat.app.action.END_CALL"
     }
 }
