@@ -148,6 +148,8 @@ object ServiceLocator {
     }
 
     private var callForegroundWatchStarted = false
+    /** The situation the call service was last started for; see the collector below. */
+    private var callServiceKey: String? = null
 
     /**
      * Keeps the call alive while the phone is in a pocket.
@@ -166,16 +168,26 @@ object ServiceLocator {
                 val context = runCatching { requireContext() }.getOrNull() ?: return@collect
                 val ended = call == null || call.state == CallState.Ended
                 val ringing = call != null && call.state == CallState.Ringing && call.incoming
-                if (ended) {
-                    com.nchat.app.data.calls.CallService.stop(context)
-                } else if (!ringing) {
-                    // A ringing *incoming* call already has its full-screen notification; the
-                    // service begins once the line is answered (or while we are dialling out).
-                    com.nchat.app.data.calls.CallService.start(
-                        context,
-                        call?.peerName.orEmpty().ifBlank { "NChat" },
-                        call?.isVideo == true
-                    )
+                /*
+                 * One request per distinct situation, not one per state emission: mute, speaker and
+                 * the quality indicator all republish `active`, and each repetition used to be a
+                 * fresh `startForegroundService` — a stream of unnecessary start/stop traffic around
+                 * the very contract the platform is strict about.
+                 */
+                val key = if (ended || ringing) null else "${call?.id}:${call?.isVideo}:${call?.state}"
+                if (key != callServiceKey) {
+                    val previous = callServiceKey
+                    callServiceKey = key
+                    if (key == null) {
+                        // Ringing (its own full-screen notification covers it) or over.
+                        if (previous != null) com.nchat.app.data.calls.CallService.stop(context)
+                    } else {
+                        com.nchat.app.data.calls.CallService.start(
+                            context,
+                            call?.peerName.orEmpty().ifBlank { "NChat" },
+                            call?.isVideo == true
+                        )
+                    }
                 }
             }
         }

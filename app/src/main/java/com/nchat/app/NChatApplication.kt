@@ -28,8 +28,24 @@ class NChatApplication : Application(), ImageLoaderFactory {
         // A process can die below Java (a native crash inside libwebrtc, an ANR, the low-memory
         // killer) and then nothing of ours runs. Android keeps that record; this hands it to the
         // crash screen, so "it just closed" becomes a reason and a time.
+        com.nchat.app.core.diagnostics.CallTrace.install(this)
         runCatching {
-            ExitReasons.takeUnreported(this)?.let { CrashLog.noteText("previous exit", it) }
+            ExitReasons.takeUnreported(this)?.let { report ->
+                CrashLog.noteText("previous exit", report.text)
+                /*
+                 * A native death during a call is the one failure the app cannot catch, so it is
+                 * answered by remembering it: this phone's WebRTC gets software video and a
+                 * delayed camera from now on (see CallSafeMode), and the report says which step it
+                 * died on, because CallTrace persisted them before the process went away.
+                 */
+                if (report.native && com.nchat.app.core.diagnostics.CallTrace.wasCallRunning()) {
+                    com.nchat.app.data.calls.CallSafeMode.enable(
+                        this,
+                        "WebRTC crashed natively during a call on this phone"
+                    )
+                }
+                com.nchat.app.core.diagnostics.CallTrace.callEnded()
+            }
         }
         ServiceLocator.init(this)
         // End-to-end encryption: confirm this phone's public keys with the server. Somebody

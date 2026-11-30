@@ -58,6 +58,8 @@ class GroupCallSession(
     private val myId: String,
     private val iceServers: List<PeerConnection.IceServer>,
     private val video: Boolean = false,
+    /** Safe mode: the camera starts with the first connected peer — see [CallSafeMode]. */
+    private val deferCapture: Boolean = false,
     private val listener: Listener
 ) {
 
@@ -105,6 +107,7 @@ class GroupCallSession(
     private var videoSource: org.webrtc.VideoSource? = null
     private var surfaceHelper: org.webrtc.SurfaceTextureHelper? = null
     private var capturer: org.webrtc.CameraVideoCapturer? = null
+    private var captureStarted = false
     private var frontCamera = true
 
     /** Our camera, for the overlay's self-view. Null when this is a voice call. */
@@ -160,7 +163,7 @@ class GroupCallSession(
             val camera = enumerator.createCapturer(picked, null) ?: return@runCatching
             val source = factory.createVideoSource(camera.isScreencast)
             camera.initialize(helper, appContext, source.capturerObserver)
-            camera.startCapture(videoSize, videoSize * 3 / 4, videoFps)
+            if (!deferCapture) camera.startCapture(videoSize, videoSize * 3 / 4, videoFps)
             capturer = camera
             videoSource = source
             localVideoTrack = factory.createVideoTrack("nchat-group-video", source)
@@ -252,6 +255,17 @@ class GroupCallSession(
         }
     }
 
+    /** Safe mode: the camera opens once somebody is actually connected. */
+    private fun startDeferredCapture() {
+        if (!deferCapture || capturer == null || captureStarted) return
+        worker.execute {
+            runCatching {
+                capturer?.startCapture(videoSize, videoSize * 3 / 4, videoFps)
+                captureStarted = true
+            }.onFailure { Log.w(TAG, "deferred group capture failed", it) }
+        }
+    }
+
     fun setMicMuted(mt: Boolean) {
         muted = mt
         worker.execute { runCatching { audioTrack?.setEnabled(!mt) } }
@@ -325,7 +339,10 @@ class GroupCallSession(
 
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
             when (newState) {
-                PeerConnection.PeerConnectionState.CONNECTED -> post { listener.onPeerConnected(peer.id) }
+                PeerConnection.PeerConnectionState.CONNECTED -> {
+                    startDeferredCapture()
+                    post { listener.onPeerConnected(peer.id) }
+                }
                 PeerConnection.PeerConnectionState.FAILED -> post { listener.onPeerFailed(peer.id) }
                 else -> Unit
             }

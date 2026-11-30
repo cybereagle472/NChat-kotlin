@@ -514,6 +514,8 @@ class RemoteCallRepository(
              * it is ready. [ActiveCall.id] is blank until the server answers, and nothing is sent
              * to the server about a call that has no id yet.
              */
+            com.nchat.app.core.diagnostics.CallTrace.callStarted()
+            com.nchat.app.core.diagnostics.CallTrace.step("dial: preparing $name (video=$video)")
             _active.value = ActiveCall(
                 id = "",
                 peerId = personId,
@@ -542,6 +544,7 @@ class RemoteCallRepository(
                 return@safeCallLaunch
             }
             engine = callEngine
+            com.nchat.app.core.diagnostics.CallTrace.step("dial: engine ready, creating offer")
             val offer = callEngine.createOffer(ice)
             if (offer == null) {
                 abort("Couldn't start the call — check microphone/camera access")
@@ -554,6 +557,7 @@ class RemoteCallRepository(
                 abort("Couldn't start the call — check your connection")
                 return@safeCallLaunch
             }
+            com.nchat.app.core.diagnostics.CallTrace.step("dial: call created on server")
             callId = id
             isOfferer = true
             terminated = false
@@ -604,6 +608,8 @@ class RemoteCallRepository(
                 return@safeCallLaunch
             }
             engine = callEngine
+            com.nchat.app.core.diagnostics.CallTrace.callStarted()
+            com.nchat.app.core.diagnostics.CallTrace.step("answer: joining the call")
             _active.value = call.copy(state = CallState.Connecting, startedAt = 0L)
             val answer = callEngine.acceptOffer(offer, iceServers())
             if (answer == null) {
@@ -737,7 +743,7 @@ class RemoteCallRepository(
         participants: List<GroupCallParticipantDto>,
         video: Boolean
     ) {
-        if (!WebRtcFactory.ensure(context)) {
+        if (!WebRtcFactory.ensure(context, softwareVideo = com.nchat.app.data.calls.CallSafeMode.enabled(context))) {
             NcToaster.show("This device can't make calls")
             return
         }
@@ -749,6 +755,7 @@ class RemoteCallRepository(
                 myId = myId,
                 iceServers = iceServers(),
                 video = video,
+                deferCapture = com.nchat.app.data.calls.CallSafeMode.enabled(context),
                 listener = groupListener
             )
         }
@@ -1059,6 +1066,7 @@ class RemoteCallRepository(
             val current = _active.value ?: return
             if (current.state == CallState.Ended) return
             everConnected = true
+            com.nchat.app.core.diagnostics.CallTrace.step("media connected")
             disconnectJob?.cancel()
             connectingJob?.cancel()
             ringJob?.cancel()
@@ -1183,6 +1191,8 @@ class RemoteCallRepository(
     }
 
     private fun closeMedia() {
+        // The call is over: nothing that happens next should be blamed on a call.
+        com.nchat.app.core.diagnostics.CallTrace.callEnded()
         val dying = engine
         engine = null
         // Compose removes the video sinks when these become null; give it a frame or two before

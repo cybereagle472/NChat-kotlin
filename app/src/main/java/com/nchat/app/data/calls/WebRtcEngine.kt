@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.nchat.app.core.diagnostics.CallTrace
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -67,7 +68,9 @@ import kotlin.coroutines.resume
 class WebRtcEngine private constructor(
     private val appContext: Context,
     private val isVideo: Boolean,
-    private val listener: Listener
+    private val listener: Listener,
+    /** Safe mode: the camera is opened only once the line is live — see [CallSafeMode]. */
+    private val deferCamera: Boolean = false
 ) {
 
     /** What the call screen has to know while media is running. */
@@ -180,7 +183,15 @@ class WebRtcEngine private constructor(
             }
             val source = factory.createVideoSource(camera.isScreencast)
             camera.initialize(helper, appContext, source.capturerObserver)
-            camera.startCapture(VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_FPS)
+            if (deferCamera) {
+                // Configured but not capturing: the offer still carries a video track, the frames
+                // begin when ICE is up. A camera/EGL fault on a fragile phone can therefore only
+                // kill an established call, never the setup that is trying to establish one.
+                CallTrace.step("camera prepared (capture deferred)")
+            } else {
+                camera.startCapture(VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_FPS)
+                CallTrace.step("camera capturing")
+            }
             val track = factory.createVideoTrack("nchat-video", source)
             capturer = camera
             videoSource = source
@@ -190,6 +201,21 @@ class WebRtcEngine private constructor(
         }.onFailure {
             Log.w(TAG, "video setup failed", it)
             listener.onError("Could not start the camera")
+        }
+    }
+
+    /** Safe mode: start the deferred camera now that media is flowing. */
+    private fun resumeDeferredCapture() {
+        if (!deferCamera) return
+        val camera = capturer ?: return
+        worker.execute {
+            runCatching {
+                camera.startCapture(VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_FPS)
+                CallTrace.step("camera capturing (after connect)")
+            }.onFailure {
+                Log.w(TAG, "deferred camera start failed", it)
+                listener.onError("Could not start the camera")
+            }
         }
     }
 
@@ -413,7 +439,10 @@ class WebRtcEngine private constructor(
 
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
             when (newState) {
-                PeerConnection.PeerConnectionState.CONNECTED -> post { listener.onConnected() }
+                PeerConnection.PeerConnectionState.CONNECTED -> {
+                    resumeDeferredCapture()
+                    post { listener.onConnected() }
+                }
                 PeerConnection.PeerConnectionState.DISCONNECTED -> post { listener.onDisconnected() }
                 PeerConnection.PeerConnectionState.FAILED -> post { listener.onFailed() }
                 else -> Unit
@@ -638,12 +667,21 @@ class WebRtcEngine private constructor(
 
         /** Null when this device cannot do WebRTC at all; the call then runs signal-only. */
         fun create(context: Context, video: Boolean, listener: Listener): WebRtcEngine? {
-            if (!WebRtcFactory.ensure(context)) return null
+            val safe = CallSafeMode.enabled(context)
+            val started = System.currentTimeMillis()
+            CallTrace.step("engine: start (video=$video, safe=$safe)")
+            if (!WebRtcFactory.ensure(context, softwareVideo = safe)) return null
             // Building the engine touches native factories, EGL and the audio device. Anything that
             // goes wrong here is reported rather than thrown, so a call tap can never end the app.
-            return runCatching { WebRtcEngine(context.applicationContext, video, listener) }
+            return runCatching { WebRtcEngine(context.applicationContext, video, listener, safe) }
                 .onFailure { com.nchat.app.core.util.CrashLog.note("WebRtcEngine.create", it) }
                 .getOrNull()
+                .also { engine ->
+                    CallTrace.step(
+                        "engine: ${if (engine == null) "failed" else "ready"} in " +
+                            "${System.currentTimeMillis() - started} ms"
+                    )
+                }
         }
     }
 }
@@ -684,7 +722,7 @@ internal object WebRtcFactory {
         java.io.File(dir, "libjingle_peerconnection_so.so").exists()
     }.getOrDefault(true)
 
-    fun ensure(context: Context): Boolean {
+    fun ensure(context: Context, softwareVideo: Boolean = false): Boolean {
         factory?.let { return true }
         if (!nativeLibraryPresent(context)) {
             Log.e(TAG, "libwebrtc is missing for this device's ABI; calls run signal-only")
@@ -700,10 +738,20 @@ internal object WebRtcFactory {
                 )
                 val egl = EglBase.create()
                 eglBase = egl
+                CallTrace.step(
+                    if (softwareVideo) "webrtc factory (software video)"
+                    else "webrtc factory (hardware video)"
+                )
                 factory = PeerConnectionFactory.builder()
                     .setOptions(PeerConnectionFactory.Options())
                     .setVideoEncoderFactory(
-                        DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+                        if (softwareVideo) {
+                            // A phone whose hardware encoder aborted inside libwebrtc once gets the
+                            // software one: softer at 320–720p, and no vendor code in the crash path.
+                            org.webrtc.SoftwareVideoEncoderFactory()
+                        } else {
+                            DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+                        }
                     )
                     .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
                     .createPeerConnectionFactory()
