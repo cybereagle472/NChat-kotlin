@@ -141,8 +141,10 @@ class ConversationTimelineTest {
             listOf(
                 TimelineItem.Separator("day 0"),
                 TimelineItem.Bubble(read, showSender = true),
-                TimelineItem.UnreadDivider,
                 TimelineItem.Locked(listOf(l1)),
+                // The marker stands before the waiting message that was first unread — its own
+                // bubble now, so the marker sits exactly where the unread run begins.
+                TimelineItem.UnreadDivider,
                 TimelineItem.Locked(listOf(l2)),
                 TimelineItem.Locked(listOf(l3)),
                 TimelineItem.Bubble(new, showSender = true),
@@ -172,39 +174,31 @@ class ConversationTimelineTest {
         val l2 = locked("l2", 30)
         val b = text("b", 40)
         val items = timeline(listOf(a, l1, l2, b))
-        // separator, a, notice, b
+        // separator, a, waiting, waiting, b
         assertEquals(1, items.indexOfMessage("a"))
-        assertEquals("a message inside the notice is where the notice is", 2, items.indexOfMessage("l1"))
-        assertEquals(2, items.indexOfMessage("l2"))
-        assertEquals(3, items.indexOfMessage("b"))
+        assertEquals("a waiting message is found in its own row", 2, items.indexOfMessage("l1"))
+        assertEquals(3, items.indexOfMessage("l2"))
+        assertEquals(4, items.indexOfMessage("b"))
         assertEquals(-1, items.indexOfMessage("not loaded"))
     }
 
     @Test
-    fun everyRowHasAKeyOfItsOwnAndANoticeKeepsItsWhenOlderMessagesJoinIt() {
+    fun everyRowHasAKeyOfItsOwnAndKeepsItWhenOlderMessagesJoinTheList() {
         val l2 = locked("l2", day + 20)
         val l3 = locked("l3", day + 30)
         val readable = text("r", 2 * day + 10)
         val later = locked("l4", 2 * day + 20)
         val page = timeline(listOf(l2, l3, readable, later))
         assertEquals("no two rows share a key", page.size, page.map { it.key }.toSet().size)
+        assertEquals("one row per message", 4, page.count { it is TimelineItem.Locked })
 
-        // An older page arrives and its messages cannot be shown either: the same notice, grown.
+        // An older page arrives: older messages are new rows above, and every row that was
+        // already on screen keeps the key it had, so the list does not jump.
         val l0 = locked("l0", 10)
         val l1 = locked("l1", day + 10)
         val more = timeline(listOf(l0, l1, l2, l3, readable, later))
-        assertEquals(page.size, more.size)
-        val before = page.first { it is TimelineItem.Locked }
-        val grown = more.first { it is TimelineItem.Locked } as TimelineItem.Locked
-        assertEquals(4, grown.messages.size)
-        assertEquals("the list holds its place by this", before.key, grown.key)
-        assertEquals(more.size, more.map { it.key }.toSet().size)
-
-        // A message that a backup brings back becomes a bubble, known by its own id. The notice
-        // it stood in must not have been known by that id: it is another row, not the same one.
-        for (notice in (page + more).filterIsInstance<TimelineItem.Locked>()) {
-            assertTrue("a notice is not known by the id of a message", notice.messages.none { it.id == notice.key })
-        }
+        assertEquals(page.map { it.key }, more.takeLast(page.size).map { it.key })
+        assertEquals(6, more.count { it is TimelineItem.Locked })
     }
 
     @Test
