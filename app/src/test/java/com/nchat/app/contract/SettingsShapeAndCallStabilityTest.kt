@@ -88,7 +88,10 @@ class SettingsShapeAndCallStabilityTest {
 
         val engine = read("app/src/main/java/com/nchat/app/data/calls/WebRtcEngine.kt")
         assertTrue("native library presence is checked first", engine.contains("libjingle_peerconnection_so.so"))
-        assertTrue("engine construction is guarded", engine.contains("runCatching { WebRtcEngine(context.applicationContext, video, listener) }"))
+        assertTrue(
+            "engine construction is guarded",
+            engine.contains("runCatching { WebRtcEngine(context.applicationContext, video, listener, safe) }")
+        )
     }
 
     @Test
