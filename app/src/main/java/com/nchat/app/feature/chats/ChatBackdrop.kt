@@ -169,7 +169,7 @@ private fun LowPolyMesh(dark: Boolean) {
         val sway = drift * 2f - 1f
         scale(1f + 0.035f * drift, pivot = center) {
             rotate(0.7f * sway, pivot = center) {
-                translate(dx = size.width * 0.016f * sway, dy = -size.height * 0.006f * sway) {
+                translate(left = size.width * 0.016f * sway, top = -size.height * 0.006f * sway) {
                     val sx = size.width / MESH_WIDTH
                     val sy = size.height / MESH_HEIGHT
                     scale(sx, sy, pivot = Offset.Zero) {
