@@ -197,18 +197,26 @@ class ConversationTimelineTest {
     }
 
     @Test
-    fun theNoticeSaysHowManyAndWhatCanBeDone() {
-        assertEquals("1 message can't be shown on this phone", RestoreText.lockedTitle(1))
-        assertEquals("12 messages can't be shown on this phone", RestoreText.lockedTitle(12))
-        // Why, in words that are true of a new phone and of one the account came back to.
-        for (count in listOf(1, 12)) {
-            val body = RestoreText.lockedBody(count)
-            assertTrue(body, body.contains("before you signed in on this phone"))
-            assertTrue("and what brings them back", body.contains("backup"))
-            assertFalse("no promise that a backup holds them", body.contains("will be back"))
+    fun theNoticeIsQuietAndSaysWhatIsHappening() {
+        // The owner's screenshot: "this pop up is very frustrating… make it professional".
+        // A missing key is a message still on its way, not an error, so the notice says so in
+        // WhatsApp's words and never in the language of a failure.
+        assertEquals("Waiting for this message", RestoreText.waitingTitle(1))
+        assertEquals("Waiting for 12 messages", RestoreText.waitingTitle(12))
+        assertEquals("This may take a while.", RestoreText.WAITING_BODY)
+        assertTrue(
+            "why, in words true of a new phone and of one the account came back to",
+            RestoreText.WAITING_WHY.contains("before you signed in on this phone")
+        )
+        val said = listOf(
+            RestoreText.waitingTitle(1),
+            RestoreText.WAITING_BODY,
+            RestoreText.WAITING_WHY
+        )
+        for (line in said) {
+            assertFalse("no alarm in: $line", line.contains("can't be shown") || line.contains("error"))
+            assertFalse("no emoji in: $line", line.contains("\uD83D\uDD12"))
         }
-        assertTrue(RestoreText.lockedBody(1).startsWith("It was sent"))
-        assertTrue(RestoreText.lockedBody(12).startsWith("They were sent"))
         assertEquals("Restore backup", RestoreText.RESTORE)
     }
 

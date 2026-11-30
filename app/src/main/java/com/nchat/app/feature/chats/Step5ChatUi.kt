@@ -1,7 +1,11 @@
 package com.nchat.app.feature.chats
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.view.WindowManager
 import android.widget.VideoView
 import androidx.compose.animation.core.animateFloatAsState
@@ -83,6 +87,7 @@ import com.nchat.app.data.model.Poll
 import com.nchat.app.data.model.parsePollSummary
 import com.nchat.app.network.MediaFiles
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -357,8 +362,11 @@ fun ViewOnceViewerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val isVideo = message.kind == MessageKind.Video
     var loading by remember(message.id) { mutableStateOf(true) }
+    /** A capture was attempted (Android 14 tells us): the viewer says it was refused. */
+    var captureRefused by remember(message.id) { mutableStateOf(false) }
     var error by remember(message.id) { mutableStateOf<String?>(null) }
     var imageBitmap by remember(message.id) { mutableStateOf<ImageBitmap?>(null) }
     var tempVideoFile by remember(message.id) { mutableStateOf<File?>(null) }
@@ -368,6 +376,53 @@ fun ViewOnceViewerDialog(
             runCatching { tempVideoFile?.delete() }
             tempVideoFile = null
             imageBitmap = null
+        }
+    }
+
+    /*
+     * Two walls, not one.
+     *
+     * A `FLAG_SECURE` on the dialog's own window is what the platform documents, and it was the
+     * only wall here — a screenshot of this very screen still reached the owner's gallery. Some
+     * phones' screenshot tools decide on the activity rather than the top window, and the Recents
+     * thumbnail is a capture of the activity as well. So while this viewer is open the flag goes
+     * on the activity window too, and Recents is told not to keep a picture of it. Every change is
+     * undone on the way out, whether or not the flag was already there.
+     */
+    DisposableEffect(activity, message.id) {
+        val window = activity?.window
+        val hadSecure = (window?.attributes?.flags ?: 0) and WindowManager.LayoutParams.FLAG_SECURE != 0
+        runCatching { window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { activity?.setRecentsScreenshotEnabled(false) }
+        }
+        onDispose {
+            if (!hadSecure) runCatching { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching { activity?.setRecentsScreenshotEnabled(true) }
+            }
+        }
+    }
+
+    /*
+     * And a word when someone tries anyway.
+     *
+     * Android 14 reports a capture attempt even when the window refuses it, which is the only
+     * honest way to answer "did it save something?": it did not, and now the viewer says so
+     * instead of leaving the person wondering.
+     */
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        DisposableEffect(activity) {
+            val host = activity
+            val callback = Activity.ScreenCaptureCallback { captureRefused = true }
+            if (host != null) runCatching { host.registerScreenCaptureCallback(context.mainExecutor, callback) }
+            onDispose { if (host != null) runCatching { host.unregisterScreenCaptureCallback(callback) } }
+        }
+    }
+    LaunchedEffect(captureRefused) {
+        if (captureRefused) {
+            delay(2600)
+            captureRefused = false
         }
     }
 
@@ -386,6 +441,10 @@ fun ViewOnceViewerDialog(
         }
         if (isVideo) {
             val file = withContext(Dispatchers.IO) {
+                // Sweep first: a clip left behind by a process that died mid-view must not sit in
+                // the cache folder, which is the one place a view-once file is ever written.
+                context.cacheDir.listFiles { f -> f.name.startsWith("nc_vo_") }
+                    ?.forEach { stale -> runCatching { stale.delete() } }
                 File.createTempFile("nc_vo_", ".mp4", context.cacheDir).apply { writeBytes(bytes) }
             }
             tempVideoFile = file
@@ -400,8 +459,12 @@ fun ViewOnceViewerDialog(
             }
             imageBitmap = decoded
         }
-        // Burn on the server immediately once loaded for display.
-        onOpened()
+        // Burn on the server immediately once loaded for display. A hiccup on the way must not
+        // leave a copy behind, so it is asked once more before the viewer is dismissed.
+        if (onOpened().isFailure) {
+            delay(500)
+            onOpened()
+        }
         loading = false
     }
 
@@ -529,8 +592,34 @@ fun ViewOnceViewerDialog(
                     )
                 }
             }
+
+            if (captureRefused) {
+                Text(
+                    text = "Screenshots are blocked here",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 26.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xCC000000))
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
         }
     }
+}
+
+/** The Activity behind [this] context, or null when there is none (a preview, a test). */
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
 }
 
 /** Interactive inline poll card rendered inside [MessageBubble] for `MessageKind.Poll`. */

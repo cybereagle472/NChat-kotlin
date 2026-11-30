@@ -1032,7 +1032,13 @@ fun ConversationScreen(
             ProfileViewScreen(
                 name = chatTitle,
                 id = if (chat?.isGroup == true) "" else chatId,
-                handle = chatTitle.lowercase().replace(" ", ""),
+                // The title is not a handle: this used to print "@usa" for a chat with USA.
+                // The friend graph knows the account's own username, when it has one.
+                handle = if (chat?.isGroup == true) {
+                    ""
+                } else {
+                    ServiceLocator.friendRepository.friends.value.firstOrNull { it.id == chatId }?.handle.orEmpty()
+                },
                 about = if (chat?.isGroup == true) "Group conversation" else "Hey there! I am using NChat.",
                 isOnline = chat?.isOnline == true,
                 emoji = chat?.avatarEmoji,
@@ -1557,8 +1563,13 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
         MediaFiles.local(url).fold(
             onSuccess = { downloaded -> file = downloaded },
             onFailure = { error ->
-                failure = error.message ?: "the download failed"
-                NcToaster.show("Couldn't play this video — $failure")
+                // Said in the tile the video should be in, never in a toast — and a video the
+                // server no longer has gets the sentence WhatsApp uses for the same thing.
+                failure = if (MediaFiles.isGone(error)) {
+                    "Video no longer available.\nAsk the sender to send it again."
+                } else {
+                    "Couldn't play this video. Close this and tap it again."
+                }
             }
         )
     }
@@ -1576,9 +1587,10 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
             Text(
                 text = failure ?: "",
                 color = Color(0xE6FFFFFF),
-                fontSize = 13.sp,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(NcSpace.lg)
+                modifier = Modifier.padding(NcSpace.md)
             )
         }
 
@@ -1596,7 +1608,8 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
                         start()
                     }
                     setOnErrorListener { _, _, _ ->
-                        NcToaster.show("Couldn't play this video")
+                        // Same rule as the download failure above: no toast.
+                        failure = "Couldn't play this video on this phone."
                         true
                     }
                     val controller = MediaController(ctx)

@@ -1,14 +1,19 @@
 package com.nchat.app.feature.chats
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -16,18 +21,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nchat.app.core.designsystem.NcTheme
 
 /**
- * In a conversation, where messages this phone has no key for would stand: how many there
- * are, why they cannot be shown, and the way to a backup. One of these takes the place of what
- * used to be a bubble with the same sentence for every such message (see [TimelineItem.Locked]).
+ * In a conversation, where messages this phone has no key for would stand.
  *
- * It is a notice and not a message: it has no sender, cannot be selected, replied to or
- * forwarded, and [onRestore] is the one thing it does.
+ * It used to be a 340 dp card with a title, two lines of explanation and a button, centred across
+ * the whole chat — the owner's screenshot of it is why this file changed: *"this pop up is very
+ * frustrating… make it professional"*. A missing key is not an error and should not look like
+ * one, so the notice is now a small incoming-style bubble, the same size as a one-line message,
+ * with WhatsApp's own wording ("Waiting for this message. This may take a while.") and the way to
+ * a backup as one quiet link underneath. Nothing is red, nothing is bold-at-you, nothing is
+ * centred, and it takes no more room than the message it stands for.
+ *
+ * It is still a notice and not a message: no sender, no selection, no reply, no forward.
  */
 @Composable
 internal fun LockedNotice(count: Int, onRestore: () -> Unit, modifier: Modifier = Modifier) {
@@ -35,43 +44,57 @@ internal fun LockedNotice(count: Int, onRestore: () -> Unit, modifier: Modifier 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        contentAlignment = Alignment.Center
+            .padding(vertical = 2.dp),
+        // Left, where a received message sits — the place a waiting message belongs.
+        contentAlignment = Alignment.CenterStart
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 340.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .widthIn(max = 300.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(extra.sectionFill)
-                .border(1.dp, extra.glassBorder, RoundedCornerShape(14.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = extra.textTertiary,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = RestoreText.waitingTitle(count),
+                    color = extra.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
             Text(
-                text = "\uD83D\uDD12 " + RestoreText.lockedTitle(count),
-                color = extra.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center
+                text = RestoreText.WAITING_BODY,
+                color = extra.textTertiary,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
             )
             Text(
-                text = RestoreText.lockedBody(count),
-                color = extra.textTertiary,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 2.dp)
+                text = RestoreText.WAITING_WHY,
+                color = extra.textMuted,
+                fontSize = 10.sp,
+                lineHeight = 14.sp
             )
             Text(
                 text = RestoreText.RESTORE,
                 color = extra.accentText,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .padding(top = 6.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .padding(top = 2.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable(role = Role.Button, onClick = onRestore)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 2.dp, vertical = 2.dp)
             )
         }
     }

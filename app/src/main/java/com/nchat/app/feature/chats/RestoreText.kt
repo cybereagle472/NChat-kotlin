@@ -1,28 +1,30 @@
 package com.nchat.app.feature.chats
 
 /**
- * What the app says about messages this phone has no key for: the notice
- * that stands in a chat in their place, and the question asked once after
- * signing in. Apart from the screens, so that every sentence can be checked
- * without a phone.
+ * What the app says about messages this phone has no key for, and the question asked once after
+ * signing in. Apart from the screens, so that every sentence can be checked without a phone.
  *
- * "Before you signed in on this phone" is true of every way such a message
- * comes about: the phone is new to the account, the account was erased from
- * it, or it was in use on another phone in between. No sentence promises
- * that a backup holds them — only the user knows what they saved, and when.
+ * The wording is the owner's decision of 2026-11-29, after a screenshot of the old notice: a
+ * centred card that said "1 message can't be shown on this phone", in the middle of a chat, read
+ * as an error and made people feel the app was broken. It is not an error — a message that
+ * arrives while the key is missing is a message that is still on its way — so it is now said the
+ * way WhatsApp says it, in a small quiet bubble: "Waiting for this message. This may take a
+ * while." The way to a backup is still offered, quietly, as a single small link.
  */
 internal object RestoreText {
 
-    /** The first line of the notice in a chat, for [count] messages in a row. */
-    fun lockedTitle(count: Int): String =
-        if (count == 1) "1 message can't be shown on this phone" else "$count messages can't be shown on this phone"
+    /** First line of the quiet bubble, for [count] messages in a row. */
+    fun waitingTitle(count: Int): String =
+        if (count == 1) "Waiting for this message" else "Waiting for $count messages"
 
-    fun lockedBody(count: Int): String =
-        if (count == 1) {
-            "It was sent before you signed in on this phone. If you saved a backup, restore it to read it."
-        } else {
-            "They were sent before you signed in on this phone. If you saved a backup, restore it to read them."
-        }
+    /** The reassurance, short enough to fit one line of the same small size. */
+    const val WAITING_BODY = "This may take a while."
+
+    /**
+     * Why, in words that are true of a new phone and of one the account came back to. Kept as a
+     * tooltip-length line rather than a paragraph: it only appears in the notice's small print.
+     */
+    const val WAITING_WHY = "It was sent before you signed in on this phone."
 
     /** The button of the notice and of the question: it opens Settings ▸ Chat backup. */
     const val RESTORE = "Restore backup"

@@ -17,6 +17,11 @@ import java.io.File
  * - Message / Call / Video were offered on the profile of somebody who is not a friend,
  * - a picked photo was sent before its sender had seen it.
  *
+ * and the five from 2026-11-30, which are about what the app says when something is not there:
+ * a view-once photo could be screenshotted, a profile printed the account id as a handle, a
+ * missing key stood in the chat as a red card, a groups timeout put a red bar over a list that
+ * was fine, and a voice note the server no longer had answered with a toast on every tap.
+ *
  * These are read from the sources rather than from a rendered screen: they are layout and
  * wiring rules, and a Compose test cannot be run on the JVM here.
  */
@@ -108,6 +113,81 @@ class ChatUiRulesTest {
         assertFalse(
             "the attachment grid no longer arms view-once for a future pick",
             conversation.contains("onToggleViewOnce")
+        )
+    }
+
+    @Test
+    fun viewOnceMediaCannotBeScreenshottedOrKept() {
+        val viewer = source("feature/chats/Step5ChatUi.kt")
+        assertTrue(
+            "the activity window is flagged, not only the dialog (the dialog-only flag was bypassed)",
+            viewer.contains("window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)")
+        )
+        assertTrue(
+            "Recents is told not to keep a picture of the viewer",
+            viewer.contains("setRecentsScreenshotEnabled(false)")
+        )
+        assertTrue(
+            "a refused capture is answered on screen",
+            viewer.contains("Screenshots are blocked here")
+        )
+        assertTrue(
+            "the server copy is burned on open, and asked again if the first try fails",
+            viewer.contains("if (onOpened().isFailure) {")
+        )
+        assertTrue(
+            "the downloaded clip is deleted when the viewer closes",
+            viewer.contains("runCatching { tempVideoFile?.delete() }")
+        )
+    }
+
+    @Test
+    fun aProfileNeverPrintsTheAccountIdAsAHandle() {
+        val profile = source("feature/profile/ProfileViewScreen.kt")
+        assertTrue("the @line is drawn only for a real handle", profile.contains("readableHandle(handle, id, name)?.let"))
+        assertTrue("a UUID is refused", profile.contains("raw.matches(Regex("))
+        val home = source("ui/HomeScreen.kt")
+        assertFalse("a call row no longer makes a handle out of the id", home.contains("handle = \"@${'$'}{call.personId}\""))
+        val conversation = source("feature/chats/ConversationScreen.kt")
+        assertFalse(
+            "the chat profile no longer makes a handle out of the title",
+            conversation.contains("handle = chatTitle.lowercase().replace(\" \", \"\")")
+        )
+    }
+
+    @Test
+    fun aMissingKeyIsSaidQuietly() {
+        val notice = source("feature/chats/LockedNotice.kt")
+        val text = source("feature/chats/RestoreText.kt")
+        assertTrue("the notice waits, the way WhatsApp does", text.contains("\"Waiting for this message\""))
+        assertTrue("and reassures", text.contains("This may take a while."))
+        assertFalse("it is not an error any more", text.contains("can't be shown on this phone"))
+        assertFalse("and it is not red", notice.contains("danger"))
+        assertTrue("it sits where a received message sits", notice.contains("Alignment.CenterStart"))
+    }
+
+    @Test
+    fun aFailedRefreshDoesNotShoutAtTheChatList() {
+        val chats = source("feature/chats/ChatsScreen.kt")
+        assertFalse("no red banner over the list", chats.contains("SyncErrorBanner"))
+        assertFalse("and no Retry button next to it", chats.contains("BannerAction(text = \"Retry\""))
+        val repository = source("data/repository/RemoteChatRepository.kt")
+        assertTrue(
+            "the failed refresh is retried quietly instead",
+            repository.contains("private fun scheduleQuietRetry(failed: Boolean)")
+        )
+    }
+
+    @Test
+    fun mediaTheServerNoLongerHasSaysSoOnTheBubble() {
+        val bubble = source("feature/chats/MessageBubble.kt")
+        val registry = source("feature/chats/MissingMedia.kt")
+        assertTrue("a 404 is remembered once", registry.contains("fun mark(messageId: String)"))
+        assertTrue("the bubble draws the sentence instead of a player", bubble.contains("if (MissingMedia.isGone(messageId)) {"))
+        assertTrue("and says what to do about it", bubble.contains("Ask the sender to send it again."))
+        assertFalse(
+            "no toast for a clip the server no longer has",
+            bubble.contains("NcToaster.show(\"Couldn't load this voice message")
         )
     }
 }
