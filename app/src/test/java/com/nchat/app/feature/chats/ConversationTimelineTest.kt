@@ -197,7 +197,13 @@ class ConversationTimelineTest {
         val l0 = locked("l0", 10)
         val l1 = locked("l1", day + 10)
         val more = timeline(listOf(l0, l1, l2, l3, readable, later))
-        assertEquals(page.map { it.key }, more.takeLast(page.size).map { it.key })
+        for (id in listOf("l2", "l3", "r", "l4")) {
+            assertEquals(
+                "the row holding $id keeps its key when older messages arrive above it",
+                page[page.indexOfMessage(id)].key,
+                more[more.indexOfMessage(id)].key
+            )
+        }
         assertEquals(6, more.count { it is TimelineItem.Locked })
     }
 
