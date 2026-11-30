@@ -60,6 +60,12 @@ class NcNotifications(
     private val manager = NotificationManagerCompat.from(context)
 
     /**
+     * The tones this phone rings with. NChat's own files, never the system default — a call used to
+     * ring with whatever the phone had picked, which is another app's sound (owner, 2026-11-30).
+     */
+    private val sounds = com.nchat.app.data.local.SoundSettings(context)
+
+    /**
      * Chats whose pending notification is a mention.
      *
      * The mention is a property of the newest message, but the notification is rebuilt more than
@@ -387,27 +393,22 @@ class NcNotifications(
      * and because a user who silences "Requests and calls" should still be able to hear a call.
      */
     private fun ensureCallChannel(): String {
-        val id = "calls"
+        val id = "calls_r${sounds.ringtoneNumber()}"
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id
         val system = ContextCompat.getSystemService(context, NotificationManager::class.java) ?: return id
         if (system.getNotificationChannel(id) == null) {
-            val ringtone = runCatching {
-                android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
-            }.getOrNull()
             system.createNotificationChannel(
                 NotificationChannel(id, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Ringing for voice and video calls"
                     enableVibration(true)
                     vibrationPattern = longArrayOf(0, 700, 500, 700)
-                    if (ringtone != null) {
-                        setSound(
-                            ringtone,
-                            android.media.AudioAttributes.Builder()
-                                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                .build()
-                        )
-                    }
+                    setSound(
+                        sounds.uri(sounds.ringtone.value),
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
                     lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 }
             )
@@ -417,7 +418,7 @@ class NcNotifications(
 
     /** Channel for the non-message alerts (requests, groups, calls). */
     private fun ensureEventChannel(): String {
-        val id = "events"
+        val id = "events_n${sounds.notificationNumber()}"
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id
         val system = ContextCompat.getSystemService(context, NotificationManager::class.java) ?: return id
         if (system.getNotificationChannel(id) == null) {
@@ -425,10 +426,34 @@ class NcNotifications(
                 NotificationChannel(id, "Requests and calls", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Friend requests, group invites and incoming calls"
                     enableVibration(true)
+                    setSound(
+                        sounds.uri(sounds.notification.value),
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
                 }
             )
         }
         return id
+    }
+
+    /**
+     * Deletes the sound-bearing channels so the next notification builds them again with the tone
+     * the user just picked. Android allows no in-place change of a channel's sound, so a tone switch
+     * has to be a rebuild; `messages` (the summary group) carries no sound and is left alone.
+     */
+    fun rebuildSoundChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val system = ContextCompat.getSystemService(context, NotificationManager::class.java) ?: return
+        runCatching {
+            system.notificationChannels
+                .map { it.id }
+                .filter { it.startsWith("calls") || it.startsWith("events") || it.startsWith(CHAT_PREFIX) }
+                .forEach { runCatching { system.deleteNotificationChannel(it) } }
+        }
+        ensureChannels()
     }
 
     /**
@@ -439,7 +464,7 @@ class NcNotifications(
      * importance actually differs keeps the user's own channel tweaks intact in every other case.
      */
     private fun ensureChatChannel(chat: Chat): String {
-        val id = "$CHAT_PREFIX${chat.id}"
+        val id = "$CHAT_PREFIX${chat.id}_n${sounds.notificationNumber()}"
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id
         val system = ContextCompat.getSystemService(context, NotificationManager::class.java) ?: return id
         val wanted = if (chat.muted) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH
@@ -449,7 +474,18 @@ class NcNotifications(
             system.createNotificationChannel(
                 NotificationChannel(id, chat.title, wanted).apply {
                     description = "Messages in ${chat.title}"
-                    if (!chat.muted) enableVibration(true)
+                    if (!chat.muted) {
+                        enableVibration(true)
+                        // The mute decision is the chat's; the tone is the user's. A muted chat
+                        // stays silent because IMPORTANCE_LOW drops the sound itself.
+                        setSound(
+                            sounds.uri(sounds.notification.value),
+                            android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        )
+                    }
                 }
             )
         }

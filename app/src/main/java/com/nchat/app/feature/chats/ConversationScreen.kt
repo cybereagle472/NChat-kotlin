@@ -123,6 +123,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nchat.app.network.MediaFiles
@@ -138,6 +139,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.layout.ContentScale
@@ -153,6 +155,7 @@ import com.nchat.app.core.util.readPickedFile
 import com.nchat.app.core.designsystem.NcTypingDots
 import com.nchat.app.core.util.TimeFormat
 import com.nchat.app.core.util.chatFormatted
+import com.nchat.app.core.media.ChatSounds
 import com.nchat.app.data.ServiceLocator
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -218,6 +221,33 @@ fun ConversationScreen(
     val wallpaper = remember(wallpaperId) {
         com.nchat.app.data.local.Wallpaper.entries.firstOrNull { it.id == wallpaperId }
             ?: com.nchat.app.data.local.Wallpaper.Default
+    }
+
+    /*
+     * The two sounds of an open conversation (owner, 2026-11-30): a message arriving while you are
+     * looking at the chat pops once, and your own message leaving the composer whooshes once.
+     *
+     * The first emission is the history already on screen — opening a chat is silent. After that it
+     * is one sound per *event*, not per recomposition, and only while this screen is actually in
+     * front: a chat that was backgrounded while six messages arrived makes one sound on return,
+     * not six in a row.
+     */
+    val soundContext = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(Unit) { ChatSounds.ensure(soundContext) }
+    var seenMessageIds by remember(chatId) { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(chatId, messages) {
+        val ids = messages.mapTo(HashSet()) { it.id }
+        val previous = seenMessageIds
+        seenMessageIds = ids
+        if (previous == null) return@LaunchedEffect
+        val arrivals = messages.filter { it.id !in previous && !it.isMine }
+        if (arrivals.isEmpty()) return@LaunchedEffect
+        // A chat opens with its history: the first emission that is *everything new* is a load,
+        // not six messages arriving at once, and must be silent.
+        if (previous.isEmpty() && arrivals.size == messages.size) return@LaunchedEffect
+        if (lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED) return@LaunchedEffect
+        ChatSounds.incoming()
     }
 
     /*
@@ -358,6 +388,7 @@ fun ConversationScreen(
     var pendingKind by remember { mutableStateOf<MessageKind?>(null) }
     var preview by remember { mutableStateOf<PendingMedia?>(null) }
     fun deliverPicked(uri: Uri, kind: MessageKind, viewOnce: Boolean, caption: String?) {
+        ChatSounds.sent()
         if (kind == MessageKind.Video) {
             // A camera clip is far larger than an attachment may be. It is re-encoded first —
             // which takes a while, so the bubble appears now and the work goes on behind it.
@@ -575,12 +606,14 @@ fun ConversationScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        // Settings ▸ Chats ▸ Wallpaper. The default is the app's own low-poly field, drawn by
+        // Compose; the picture presets are scrimmed so they are a mood behind the bubbles and
+        // never a photograph the text has to fight.
+        ChatBackdrop(wallpaper = wallpaper)
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                // Settings ▸ Chats ▸ Wallpaper. A gradient drawn by Compose, so there is no image
-                // to load and the text behind it can never be an unreadable photograph.
-                .background(wallpaper.brush())
         ) {
             if (selection.isEmpty()) {
                 ConversationHeader(
@@ -833,6 +866,9 @@ fun ConversationScreen(
                 replyTo = replyTo,
                 onTextChange = viewModel::onComposerChange,
                 onSend = {
+                    // The whoosh belongs to the tap: waiting for the bubble to come back through
+                    // the store would be the "delayed" the owner asked us to avoid.
+                    ChatSounds.sent()
                     viewModel.onSend()
                     keyboard?.hide()
                 },

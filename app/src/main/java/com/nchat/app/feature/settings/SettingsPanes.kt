@@ -31,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +78,14 @@ import com.nchat.app.data.repository.ActiveSession
 import com.nchat.app.data.repository.AppearanceSettings
 import com.nchat.app.data.repository.AuthResult
 import com.nchat.app.data.repository.DarkStyle
+import com.nchat.app.core.media.ChatSounds
+import com.nchat.app.core.media.TonePreview
+import com.nchat.app.feature.chats.ChatBackdrop
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.NotificationsActive
 import com.nchat.app.data.repository.NotificationSettings
 import com.nchat.app.data.repository.PrivacySettings
 import com.nchat.app.data.repository.ThemeMode
@@ -828,10 +837,16 @@ fun ChatsPane(onBack: () -> Unit) {
     val selected by store.selection.collectAsState()
     val current = com.nchat.app.data.local.Wallpaper.entries
         .firstOrNull { it.id == selected } ?: com.nchat.app.data.local.Wallpaper.Default
+    val ringtoneRes by ServiceLocator.sounds.ringtone.collectAsState()
+    val notificationRes by ServiceLocator.sounds.notification.collectAsState()
+    val chatSounds by ServiceLocator.sounds.chatSounds.collectAsState()
+    val previewContext = androidx.compose.ui.platform.LocalContext.current
+    // Leaving the page must not leave a tone playing behind the next screen.
+    DisposableEffect(Unit) { onDispose { TonePreview.stop() } }
 
     SettingsPaneScaffold(
         title = "Chats",
-        subtitle = "Wallpaper for every conversation",
+        subtitle = "Wallpaper and sounds",
         onBack = onBack
     ) {
         item(key = "preview") {
@@ -840,8 +855,9 @@ fun ChatsPane(onBack: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(132.dp)
-                        .background(current.brush())
+                        .clip(RoundedCornerShape(14.dp))
                 ) {
+                    ChatBackdrop(wallpaper = current)
                     // Two sample bubbles, so the choice is judged the way it will be seen: behind
                     // a conversation, not as a colour chip in a list.
                     Column(
@@ -910,6 +926,52 @@ fun ChatsPane(onBack: () -> Unit) {
             }
         }
 
+        item(key = "sounds") {
+            PaneSection(title = "Sounds") {
+                Column {
+                    SoundToneRow(
+                        title = "Call ringtone",
+                        subtitle = "Rings for voice and video calls. Tap a tone to hear it.",
+                        options = listOf(
+                            com.nchat.app.R.raw.ringtone_1 to "Ring 1",
+                            com.nchat.app.R.raw.ringtone_2 to "Ring 2"
+                        ),
+                        selected = ringtoneRes,
+                        onPick = { res ->
+                            ServiceLocator.sounds.setRingtone(res)
+                            TonePreview.play(previewContext, res)
+                            ServiceLocator.notifications.rebuildSoundChannels()
+                        }
+                    )
+                    HorizontalDivider(color = NcTheme.extra.sectionBorder)
+                    SoundToneRow(
+                        title = "Message tone",
+                        subtitle = "For a new message when the chat is not open.",
+                        options = listOf(
+                            com.nchat.app.R.raw.notification_1 to "Tone 1",
+                            com.nchat.app.R.raw.notification_2 to "Tone 2"
+                        ),
+                        selected = notificationRes,
+                        onPick = { res ->
+                            ServiceLocator.sounds.setNotification(res)
+                            TonePreview.play(previewContext, res)
+                            ServiceLocator.notifications.rebuildSoundChannels()
+                        }
+                    )
+                    HorizontalDivider(color = NcTheme.extra.sectionBorder)
+                    SoundToggleRow(
+                        title = "Sounds in chats",
+                        subtitle = "A soft pop when a message arrives in the open chat, and one for your own message.",
+                        checked = chatSounds,
+                        onChange = { on ->
+                            ServiceLocator.sounds.setChatSounds(on)
+                            ChatSounds.setEnabled(on)
+                        }
+                    )
+                }
+            }
+        }
+
         item(key = "note") {
             PaneSection {
                 Column(modifier = Modifier.padding(NcSpace.md)) {
@@ -956,6 +1018,107 @@ fun ChatsPane(onBack: () -> Unit) {
     }
 }
 
+/**
+ * One tone choice: the two files named so they can be told apart, and a tap that both picks and
+ * plays — choosing a ringtone by name alone is choosing blind.
+ */
+@Composable
+private fun SoundToneRow(
+    title: String,
+    subtitle: String,
+    options: List<Pair<Int, String>>,
+    selected: Int,
+    onPick: (Int) -> Unit
+) {
+    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) {
+        Text(text = title, color = PaneTitle, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(
+            text = subtitle,
+            color = PaneBody,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            options.forEach { (res, label) ->
+                val active = res == selected
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (active) Color(0xFF7C3AED).copy(alpha = 0.12f) else NcTheme.extra.surfaceMuted)
+                        .border(
+                            1.dp,
+                            if (active) Color(0xFF7C3AED) else Color.Transparent,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onPick(res) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (active) Icons.Rounded.CheckCircle else Icons.Rounded.PlayCircle,
+                        contentDescription = null,
+                        tint = if (active) Color(0xFF7C3AED) else PaneBody,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = label,
+                        color = if (active) Color(0xFF7C3AED) else PaneTitle,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.padding(start = 7.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** A plain on/off row, for "Sounds in chats". */
+@Composable
+private fun SoundToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, color = PaneTitle, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = subtitle,
+                color = PaneBody,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(top = 2.dp, end = 10.dp)
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Color(0xFF7C3AED),
+                uncheckedThumbColor = Color(0xFFF8FAFC),
+                uncheckedTrackColor = Color(0xFFCBD5E1),
+                uncheckedBorderColor = Color.Transparent
+            )
+        )
+    }
+}
+
 /** One wallpaper: the gradient itself, ringed when chosen. */
 @Composable
 private fun WallpaperTile(
@@ -974,7 +1137,6 @@ private fun WallpaperTile(
                 .fillMaxWidth()
                 .height(58.dp)
                 .clip(shape)
-                .background(wallpaper.brush())
                 .border(
                     width = if (selected) 2.dp else 1.dp,
                     color = if (selected) Color(0xFF7C3AED) else Color(0x1A0F172A),
@@ -983,6 +1145,11 @@ private fun WallpaperTile(
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
+            // The tile *is* the wallpaper — the mesh, the painting, the gradient — not a swatch of
+            // its average colour. Beating inside the same clip keeps the drift from bleeding out.
+            Box(modifier = Modifier.fillMaxSize().clip(shape)) {
+                ChatBackdrop(wallpaper = wallpaper)
+            }
             if (selected) {
                 Box(
                     modifier = Modifier

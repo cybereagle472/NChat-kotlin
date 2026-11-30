@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -156,50 +159,137 @@ fun ProfileScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = NcSpace.md, vertical = NcSpace.lg)
             ) {
-                // Avatar + camera button
+                // Hero: a soft aurora band with the photo lifted onto its lower edge, then the
+                // name, handle and bio exactly as a friend will read them at the top of a chat.
+                // The band makes the section a *thing* rather than a floating circle in whitespace.
+                val bandBrush = if (extra.isDark) {
+                    Brush.linearGradient(
+                        listOf(Color(0xFF2A1B4A), Color(0xFF3B1E52), Color(0xFF1B2440))
+                    )
+                } else {
+                    Brush.linearGradient(
+                        listOf(Color(0xFFEDE9FE), Color(0xFFFCE7F3), Color(0xFFE0F2FE))
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(bottom = NcSpace.xl)
+                        .fillMaxWidth()
+                        .height(196.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(112.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(NcTheme.extra.brandGradient))
-                            .padding(3.dp),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .height(122.dp)
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(bandBrush)
                     ) {
-                        ProfileAvatar(
-                            name = profile.fullName,
-                            image = avatar,
-                            size = 106.dp,
-                            imageUrl = profile.avatarUrl
-                        )
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    listOf(
+                                        (if (extra.isDark) Color(0xFF7C3AED) else Color(0xFFFFFFFF))
+                                            .copy(alpha = 0.35f),
+                                        Color.Transparent
+                                    )
+                                ),
+                                radius = size.minDimension * 0.42f,
+                                center = Offset(size.width * 0.18f, size.height * 0.2f)
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    listOf(
+                                        (if (extra.isDark) Color(0xFFD946EF) else Color(0xFFF0ABFC))
+                                            .copy(alpha = 0.3f),
+                                        Color.Transparent
+                                    )
+                                ),
+                                radius = size.minDimension * 0.38f,
+                                center = Offset(size.width * 0.86f, size.height * 0.75f)
+                            )
+                        }
                     }
+
                     Box(
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFFD946EF)))
-                            )
-                            .border(3.dp, Color.White, CircleShape)
-                            .clickable {
-                                picker.launch(
-                                    PickVisualMediaRequest(
-                                        ActivityResultContracts.PickVisualMedia.ImageOnly
-                                    )
-                                )
-                            },
-                        contentAlignment = Alignment.Center
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 26.dp),
+                        contentAlignment = Alignment.BottomEnd
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CameraAlt,
-                            contentDescription = "Change photo",
-                            tint = Color.White,
-                            modifier = Modifier.size(17.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(116.dp)
+                                .clip(CircleShape)
+                                .background(extra.surfaceElevated)
+                                .shadow(14.dp, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ProfileAvatar(
+                                name = profile.fullName,
+                                image = avatar,
+                                size = 106.dp,
+                                imageUrl = profile.avatarUrl
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFFD946EF)))
+                                )
+                                .border(3.dp, extra.surfaceElevated, CircleShape)
+                                .clickable {
+                                    picker.launch(
+                                        PickVisualMediaRequest(
+                                            ActivityResultContracts.PickVisualMedia.ImageOnly
+                                        )
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CameraAlt,
+                                contentDescription = "Change photo",
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = NcSpace.lg),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = profile.fullName,
+                        color = Slate900,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = profile.handle,
+                        color = Violet,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    if (profile.about.isNotBlank()) {
+                        Text(
+                            text = profile.about,
+                            color = Slate500,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, start = NcSpace.lg, end = NcSpace.lg)
                         )
                     }
                 }
