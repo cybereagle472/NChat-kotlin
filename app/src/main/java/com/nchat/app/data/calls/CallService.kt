@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import com.nchat.app.MainActivity
 import com.nchat.app.R
 import com.nchat.app.core.diagnostics.CallTrace
+import com.nchat.app.core.util.AppLifecycle
 import com.nchat.app.core.util.CrashLog
 import com.nchat.app.data.notifications.CallActionReceiver
 
@@ -35,14 +36,15 @@ import com.nchat.app.data.notifications.CallActionReceiver
  * A guard around something mandatory is not a guard, it is a delayed crash. The order here is now
  * the reverse of what it was:
  *
- * 1. **[onCreate] claims the foreground at once**, with an explicit type of *none*. That call does
- *    not depend on any permission, so the five-second promise is kept on every Android version,
- *    from every app state.
- * 2. **[onStartCommand] then tries to upgrade** to `microphone` (plus `camera` for a video call),
- *    which is what keeps the mic grant alive in the background. A refusal here is a downgrade, not
- *    a crash: the call already owns a foreground service, so it simply runs without the type.
- * 3. The service is only ever requested when the microphone permission is actually held, and a
- *    request is never left without its claim.
+ * 1. **[start] never creates the obligation when it can avoid it.** While the app is visible the
+ *    service is started with plain `startService()` — no five-second promise, so no way to break
+ *    one — and the service promotes itself in [onCreate]. `startForegroundService()` is reserved for
+ *    the one case that needs it: the answer arriving from a notification while NChat is hidden.
+ * 2. **[claimForeground] tries all three claim shapes** (manifest type, explicit none, microphone)
+ *    and remembers which was accepted; a refusal is a log line, never a stop.
+ * 3. **[onStartCommand] upgrades** to `microphone` (plus `camera` for a video call) so the mic grant
+ *    survives in the background, and retries the claim if `onCreate`'s was refused.
+ * 4. The service is only ever requested when the microphone permission is actually held.
  */
 class CallService : Service() {
 
@@ -53,29 +55,49 @@ class CallService : Service() {
         super.onCreate()
         CallTrace.step("call service created")
         /*
-         * The obligation, met before anything else can go wrong.
+         * Before anything else can go wrong: put this service in the foreground.
          *
-         * Type 0 — not the manifest's `microphone|camera` — on purpose: `startForeground` with the
-         * manifest types needs the runtime permissions *at this instant*, and this call may arrive
-         * a few milliseconds before the user's grant has settled (or from a call that was restored
-         * after a process restart). "No type" needs nothing, so it cannot fail for that reason.
+         * `claimForeground()` tries the three shapes this platform has accepted historically and
+         * records which one worked. It never stops the service — a stop before the claim is itself
+         * the `RemoteServiceException` that closed the app on 1.0.82 and 1.0.83.
          */
-        foregroundClaimed = runCatching {
-            startForegroundWithType(baseNotification(), type = 0)
-            true
-        }.getOrElse { failure ->
-            // Second attempt, no type argument at all: some vendor builds (and API < 29) only take
-            // the two-argument form. If even this fails, the system will end the service — which is
-            // survivable — but the app must not keep a promise it cannot keep, so it stops itself.
-            runCatching {
-                startForeground(NOTIFICATION_ID, baseNotification())
-                true
-            }.getOrElse { second ->
-                CrashLog.note("CallService.onCreate", second)
-                false
-            }.also { if (!it) runCatching { stopSelf() } }
-        }
+        foregroundClaimed = claimForeground()
         if (!foregroundClaimed) return
+    }
+
+    /**
+     * Puts this service in the foreground in the first way this phone accepts.
+     *
+     * Three shapes, tried in order, because the refusal we have twice seen in the field is not
+     * documented anywhere: the manifest-typed call (what most devices expect), the explicit
+     * "no type" call, and the plain two-argument call. The first that succeeds is the one used.
+     * **Nothing here stops the service on failure** — `stopSelf()` before a claim is precisely what
+     * makes the platform raise `RemoteServiceException` on a service started with
+     * `startForegroundService()`, so the old "tidy up" made the crash instead of avoiding it.
+     */
+    private fun claimForeground(): Boolean {
+        val attempts = listOf<Pair<String, () -> Unit>>(
+            "manifest type" to { startForeground(NOTIFICATION_ID, baseNotification()) },
+            "no type" to { startForegroundWithType(baseNotification(), 0) },
+            "microphone" to {
+                startForegroundWithType(
+                    baseNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            }
+        )
+        for ((label, attempt) in attempts) {
+            val ok = runCatching { attempt() }.isSuccess
+            CallTrace.step("call service claim ($label): ${if (ok) "ok" else "refused"}")
+            if (ok) return true
+        }
+        CrashLog.noteText(
+            "CallService",
+            "None of the three foreground claims was accepted on this device.\n" +
+                "android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · " +
+                "${Build.MANUFACTURER} ${Build.MODEL}"
+        )
+        return false
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -83,6 +105,8 @@ class CallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "NChat call" }
         val video = intent?.getBooleanExtra(EXTRA_VIDEO, false) == true
+        // A claim refused during onCreate gets a second chance here; nothing depends on the type.
+        if (!foregroundClaimed) foregroundClaimed = claimForeground()
         if (foregroundClaimed) {
             // The upgrade. Failing it costs the type, never the call and never the process.
             val type = runCatching { foregroundType(video) }.getOrDefault(0)
@@ -195,8 +219,21 @@ class CallService : Service() {
             val intent = Intent(context, CallService::class.java)
                 .putExtra(EXTRA_TITLE, title)
                 .putExtra(EXTRA_VIDEO, video)
-            runCatching { ContextCompat.startForegroundService(context, intent) }
-                .onFailure { CrashLog.note("CallService.start", it) }
+            /*
+             * Visible app → `startService`, which carries **no** five-second obligation and so
+             * cannot produce the exception that closed this app twice. Hidden app (answering from a
+             * notification) → `startForegroundService`, where the platform does impose it; the
+             * service claims in onCreate and again in onStartCommand.
+             */
+            if (AppLifecycle.isVisible) {
+                CallTrace.step("call service: startService (visible)")
+                runCatching { context.startService(intent) }
+                    .onFailure { CrashLog.note("CallService.start(visible)", it) }
+            } else {
+                CallTrace.step("call service: startForegroundService (hidden)")
+                runCatching { ContextCompat.startForegroundService(context, intent) }
+                    .onFailure { CrashLog.note("CallService.start(hidden)", it) }
+            }
         }
 
         fun stop(context: Context) {

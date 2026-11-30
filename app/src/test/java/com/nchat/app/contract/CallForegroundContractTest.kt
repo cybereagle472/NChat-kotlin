@@ -24,19 +24,35 @@ class CallForegroundContractTest {
     @Test
     fun theForegroundClaimHappensBeforeAnythingCanFail() {
         val create = service.indexOf("override fun onCreate()")
-        val claim = service.indexOf("startForegroundWithType(baseNotification(), type = 0)")
+        val claim = service.indexOf("foregroundClaimed = claimForeground()")
         val command = service.indexOf("override fun onStartCommand")
         assertTrue("onCreate must claim the foreground", create >= 0 && claim > create)
         assertTrue("the claim must come before onStartCommand", claim in (create + 1) until command)
         assertTrue("the claim is remembered", service.contains("private var foregroundClaimed"))
-        assertTrue("the service stops itself rather than breaking its promise", service.contains("stopSelf()"))
+        assertTrue("a failed claim is retried in onStartCommand", service.contains("if (!foregroundClaimed) foregroundClaimed = claimForeground()"))
+    }
+
+    @Test
+    fun theFiveSecondContractIsAvoidedWhenTheAppIsVisible() {
+        // The exception that closed 1.0.82 and 1.0.83 exists only for startForegroundService().
+        assertTrue(service.contains("if (AppLifecycle.isVisible)"))
+        assertTrue(service.contains("context.startService(intent)"))
+        assertTrue(service.contains("ContextCompat.startForegroundService(context, intent)"))
+        assertTrue(service.contains("private fun claimForeground(): Boolean"))
+        assertTrue("all three claim shapes are tried", listOf("manifest type", "no type", "microphone").all { service.contains("\"$it\"") })
+        assertFalse("stopping before a claim is the crash itself", service.contains("runCatching { stopSelf() }"))
+        assertTrue(read("app/src/main/java/com/nchat/app/NChatApplication.kt").contains("AppLifecycle.install(this)"))
+        assertTrue(
+            "the steps reach every report, not only the exit one",
+            read("app/src/main/java/com/nchat/app/core/util/CrashLog.kt").contains("CallTrace.lastSteps()")
+        )
     }
 
     @Test
     fun aRefusedTypeIsADowngradeNotACrash() {
         assertTrue("types are chosen by permission", service.contains("private fun foregroundType(video: Boolean)"))
         assertTrue(
-            "a refusal falls back to the untyped claim",
+            "a refusal of the upgrade falls back to the untyped claim",
             service.contains("startForegroundWithType(notification(title, video), 0)")
         )
         assertFalse(
