@@ -1,51 +1,45 @@
 package com.nchat.app.feature.chats
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nchat.app.core.designsystem.NcTheme
+import com.nchat.app.core.util.TimeFormat
 
 /**
- * In a conversation, where messages this phone has no key for would stand.
+ * One message this phone cannot show yet, drawn where that message belongs.
  *
- * It used to be a 340 dp card with a title, two lines of explanation and a button, centred across
- * the whole chat — the owner's screenshot of it is why this file changed: *"this pop up is very
- * frustrating… make it professional"*. A missing key is not an error and should not look like
- * one, so the notice is now a small incoming-style bubble, the same size as a one-line message,
- * with WhatsApp's own wording ("Waiting for this message. This may take a while.") and the way to
- * a backup as one quiet link underneath. Nothing is red, nothing is bold-at-you, nothing is
- * centred, and it takes no more room than the message it stands for.
+ * The owner's screenshot of 2026-11-30 showed a 340 dp card centred across the chat, reporting a
+ * count and offering a backup. He asked for WhatsApp's shape instead: a message he cannot read yet
+ * keeps its own place in the thread, in its own short bubble — *"it should show for each message
+ * like WhatsApp, it should not show in one big box for all combine unavailable msgs … and later it
+ * should recover … like WhatsApp is showing after some time"*.
  *
- * It is still a notice and not a message: no sender, no selection, no reply, no forward.
+ * So: the same grey bubble an incoming message has, two short lines, the message's own time in the
+ * corner, nothing red, nothing centred, no button. The recovery is not this file's job — the chat
+ * re-reads the conversation a few times on its own (see `ConversationViewModel`) and the bubble
+ * becomes the real message the moment the key is there.
  */
 @Composable
-internal fun LockedNotice(count: Int, onRestore: () -> Unit, modifier: Modifier = Modifier) {
+internal fun LockedNotice(timestamp: Long, modifier: Modifier = Modifier) {
     val extra = NcTheme.extra
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        // Left, where a received message sits — the place a waiting message belongs.
+            .padding(vertical = 1.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         Column(
@@ -53,49 +47,31 @@ internal fun LockedNotice(count: Int, onRestore: () -> Unit, modifier: Modifier 
                 .widthIn(max = 300.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(extra.sectionFill)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = extra.textTertiary,
-                    modifier = Modifier.size(12.dp)
-                )
-                Text(
-                    text = RestoreText.waitingTitle(count),
-                    color = extra.textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+            Text(
+                text = RestoreText.WAITING_TITLE,
+                color = extra.textSecondary,
+                fontSize = 13.sp,
+                lineHeight = 17.sp
+            )
             Text(
                 text = RestoreText.WAITING_BODY,
                 color = extra.textTertiary,
-                fontSize = 11.sp,
-                lineHeight = 15.sp
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             )
-            Text(
-                text = RestoreText.WAITING_WHY,
-                color = extra.textMuted,
-                fontSize = 10.sp,
-                lineHeight = 14.sp
-            )
-            Text(
-                text = RestoreText.RESTORE,
-                color = extra.accentText,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClick = onRestore)
-                    .padding(horizontal = 2.dp, vertical = 2.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(
+                    text = TimeFormat.clock(timestamp),
+                    color = extra.textMuted,
+                    fontSize = 10.sp
+                )
+            }
         }
     }
 }

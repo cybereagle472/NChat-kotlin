@@ -179,15 +179,52 @@ class ChatUiRulesTest {
     }
 
     @Test
-    fun mediaTheServerNoLongerHasSaysSoOnTheBubble() {
+    fun mediaTheServerNoLongerHasIsAnsweredOnTheTap() {
+        // Owner, 2026-11-30: "voice message bubble should not show that but a toast msg after
+        // clicking on it" — and the same for a photo or a video.
         val bubble = source("feature/chats/MessageBubble.kt")
         val registry = source("feature/chats/MissingMedia.kt")
-        assertTrue("a 404 is remembered once", registry.contains("fun mark(messageId: String)"))
-        assertTrue("the bubble draws the sentence instead of a player", bubble.contains("if (MissingMedia.isGone(messageId)) {"))
-        assertTrue("and says what to do about it", bubble.contains("Ask the sender to send it again."))
-        assertFalse(
-            "no toast for a clip the server no longer has",
-            bubble.contains("NcToaster.show(\"Couldn't load this voice message")
+        assertTrue("a 404 is remembered once", registry.contains("fun mark(url: String?)"))
+        assertTrue(
+            "the sentence names the advice, not just the failure",
+            registry.contains("const val GONE_TOAST = \"This media is no longer available — ask the sender to send it again.\"")
         )
+        assertTrue("a voice tap answers with the toast", bubble.contains("NcToaster.show(MissingMedia.GONE_TOAST)"))
+        assertTrue("and a photo or video tap does the same", bubble.contains("if (MissingMedia.isGone(message.mediaUrl)) NcToaster.show(MissingMedia.GONE_TOAST)"))
+        assertFalse(
+            "nothing is written on the bubble or the media tile any more",
+            bubble.contains("Voice message no longer available") || bubble.contains("Photo no longer available")
+        )
+    }
+
+    @Test
+    fun aWaitingMessageIsItsOwnQuietBubble() {
+        val timeline = source("feature/chats/ConversationTimeline.kt")
+        val notice = source("feature/chats/LockedNotice.kt")
+        val viewModel = source("feature/chats/ConversationViewModel.kt")
+        assertFalse(
+            "waiting messages are no longer merged into one row",
+            timeline.contains("TimelineItem.Locked(messages.subList(index, end).toList())")
+        )
+        assertTrue("each one is its own row", timeline.contains("timeline += TimelineItem.Locked(listOf(message))"))
+        assertTrue("the bubble carries the message's own time", notice.contains("TimeFormat.clock(timestamp)"))
+        assertFalse("and no backup button inside the chat any more", notice.contains("RestoreText.RESTORE"))
+        assertTrue(
+            "the chat re-reads itself a few times so the real message can appear",
+            viewModel.contains("WAITING_RETRY_PAUSES") && viewModel.contains("repository.retryLocked(chatId)")
+        )
+    }
+
+    @Test
+    fun theClockFollowsThePhoneAndTheTimezoneIsThePhonesOwn() {
+        val time = source("core/util/TimeFormat.kt")
+        assertTrue("the phone's 12/24-hour setting decides", time.contains("android.text.format.DateFormat.is24HourFormat(context)"))
+        assertTrue("12-hour is written like WhatsApp writes it", time.contains("\"\$display:\${calendar.get(Calendar.MINUTE).pad()} \$suffix\""))
+        val main = source("MainActivity.kt")
+        assertTrue("read on start and on resume", main.contains("TimeFormat.followDeviceSetting(this)"))
+        val iso = source("core/util/IsoTime.kt")
+        assertTrue("every server timestamp shape is read", iso.contains("fun parse(value: String?): Long"))
+        val repository = source("data/repository/RemoteChatRepository.kt")
+        assertTrue("and only one parser is used", repository.contains("private fun isoMillis(value: String?): Long = IsoTime.parse(value)"))
     }
 }

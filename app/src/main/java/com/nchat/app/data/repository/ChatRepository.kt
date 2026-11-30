@@ -202,4 +202,13 @@ interface ChatRepository {
     ): Result<Poll>
     suspend fun votePoll(pollId: String, optionIndices: List<Int>): Result<Poll>
     suspend fun closePoll(pollId: String): Result<Poll>
+
+    /**
+     * Reads the conversation again, so a message this phone could not open gets another attempt.
+     *
+     * A waiting message ("Waiting for this message") is not final: the key can arrive a moment
+     * later, and WhatsApp shows the real message the moment it can. The screen calls this a few
+     * times with a growing pause, quietly, and stops.
+     */
+    suspend fun retryLocked(chatId: String) = Unit
 }

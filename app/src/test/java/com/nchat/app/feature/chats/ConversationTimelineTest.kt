@@ -56,7 +56,9 @@ class ConversationTimelineTest {
     }
 
     @Test
-    fun aStretchThisPhoneCannotShowIsToldOnce() {
+    fun everyWaitingMessageKeepsItsOwnPlaceInTheThread() {
+        // Owner, 2026-11-30: "it should show for each message like WhatsApp, it should not show in
+        // one big box for all combine unavailable msgs".
         val first = locked("l1", 10)
         val second = locked("l2", 20, author = "me")
         val third = locked("l3", day + 10)
@@ -66,10 +68,10 @@ class ConversationTimelineTest {
         assertEquals(
             listOf(
                 TimelineItem.Separator("day 0"),
-                // Three messages, from both sides and over two days: one notice, where they begin.
-                TimelineItem.Locked(listOf(first, second, third)),
-                // What follows says its own day, since the notice stood under another.
+                TimelineItem.Locked(listOf(first)),
+                TimelineItem.Locked(listOf(second)),
                 TimelineItem.Separator("day 1"),
+                TimelineItem.Locked(listOf(third)),
                 TimelineItem.Bubble(readable, showSender = true),
                 TimelineItem.Locked(listOf(alone)),
                 TimelineItem.Separator("day 2"),
@@ -80,11 +82,16 @@ class ConversationTimelineTest {
     }
 
     @Test
-    fun aWholeHistoryThisPhoneCannotShowIsOneNoticeAndNotAWall() {
+    fun aWholeHistoryThisPhoneCannotShowIsARowPerMessageAndNotAWall() {
+        // What the owner rejected was a *wall of the same sentence*: it said the same three words
+        // three hundred times. His replacement keeps the shape of the thread — one quiet bubble
+        // per message, each with its own time — which is also what WhatsApp lists.
         val history = (0 until 300).map { locked("m$it", it * (day / 10)) }
         val items = timeline(history)
-        assertEquals(listOf(TimelineItem.Separator("day 0"), TimelineItem.Locked(history)), items)
-        assertEquals(300, (items[1] as TimelineItem.Locked).messages.size)
+        val rows = items.filterIsInstance<TimelineItem.Locked>()
+        assertEquals(300, rows.size)
+        assertTrue("one message per row", rows.all { it.messages.size == 1 })
+        assertEquals(history.map { it.id }, rows.map { it.messages.single().id })
     }
 
     @Test
@@ -135,7 +142,9 @@ class ConversationTimelineTest {
                 TimelineItem.Separator("day 0"),
                 TimelineItem.Bubble(read, showSender = true),
                 TimelineItem.UnreadDivider,
-                TimelineItem.Locked(listOf(l1, l2, l3)),
+                TimelineItem.Locked(listOf(l1)),
+                TimelineItem.Locked(listOf(l2)),
+                TimelineItem.Locked(listOf(l3)),
                 TimelineItem.Bubble(new, showSender = true),
             ),
             timeline(listOf(read, l1, l2, l3, new), firstUnreadId = "l2"),
@@ -145,7 +154,9 @@ class ConversationTimelineTest {
             listOf(
                 TimelineItem.Separator("day 0"),
                 TimelineItem.Bubble(read, showSender = true),
-                TimelineItem.Locked(listOf(l1, l2, l3)),
+                TimelineItem.Locked(listOf(l1)),
+                TimelineItem.Locked(listOf(l2)),
+                TimelineItem.Locked(listOf(l3)),
                 TimelineItem.UnreadDivider,
                 TimelineItem.Bubble(new, showSender = true),
             ),
@@ -201,15 +212,14 @@ class ConversationTimelineTest {
         // The owner's screenshot: "this pop up is very frustrating… make it professional".
         // A missing key is a message still on its way, not an error, so the notice says so in
         // WhatsApp's words and never in the language of a failure.
-        assertEquals("Waiting for this message", RestoreText.waitingTitle(1))
-        assertEquals("Waiting for 12 messages", RestoreText.waitingTitle(12))
+        assertEquals("Waiting for this message", RestoreText.WAITING_TITLE)
         assertEquals("This may take a while.", RestoreText.WAITING_BODY)
         assertTrue(
             "why, in words true of a new phone and of one the account came back to",
             RestoreText.WAITING_WHY.contains("before you signed in on this phone")
         )
         val said = listOf(
-            RestoreText.waitingTitle(1),
+            RestoreText.WAITING_TITLE,
             RestoreText.WAITING_BODY,
             RestoreText.WAITING_WHY
         )

@@ -700,8 +700,9 @@ fun ConversationScreen(
                     when (item) {
                         is TimelineItem.Separator -> DateSeparatorPill(label = item.label)
                         is TimelineItem.UnreadDivider -> UnreadDivider()
-                        // Messages this phone has no key for, however many: one notice, and the way to a backup.
-                        is TimelineItem.Locked -> LockedNotice(count = item.messages.size, onRestore = onOpenBackup)
+                        // A message this phone cannot open yet: its own quiet bubble, in its own
+                        // place — the shape the owner asked for on 2026-11-30.
+                        is TimelineItem.Locked -> LockedNotice(timestamp = item.messages.first().timestamp)
                         is TimelineItem.Bubble -> {
                             val message = item.message
                             // Keyed lambdas keep each bubble skippable while the list scrolls.
@@ -1563,12 +1564,15 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
         MediaFiles.local(url).fold(
             onSuccess = { downloaded -> file = downloaded },
             onFailure = { error ->
-                // Said in the tile the video should be in, never in a toast — and a video the
-                // server no longer has gets the sentence WhatsApp uses for the same thing.
-                failure = if (MediaFiles.isGone(error)) {
-                    "Video no longer available.\nAsk the sender to send it again."
+                if (MediaFiles.isGone(error)) {
+                    // The owner's rule of 2026-11-30: the bubble looks as it always does, and the
+                    // news is a short toast at the moment of the tap. It is remembered so a second
+                    // tap answers without going to the network again.
+                    MissingMedia.mark(url)
+                    NcToaster.show(MissingMedia.GONE_TOAST)
+                    failure = "No longer available"
                 } else {
-                    "Couldn't play this video. Close this and tap it again."
+                    failure = "Couldn't play this video. Close this and tap it again."
                 }
             }
         )
@@ -1608,7 +1612,6 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
                         start()
                     }
                     setOnErrorListener { _, _, _ ->
-                        // Same rule as the download failure above: no toast.
                         failure = "Couldn't play this video on this phone."
                         true
                     }
@@ -2174,9 +2177,11 @@ private fun MessageInfoDialog(
     onDismiss: () -> Unit
 ) {
     val extra = NcTheme.extra
-    val stamp = remember(message.timestamp) {
-        java.text.SimpleDateFormat("d MMMM yyyy, HH:mm", java.util.Locale.getDefault())
-            .format(java.util.Date(message.timestamp))
+    // The date is written here, but the clock is the app's one clock: 12- or 24-hour exactly as
+    // the phone is set, and in the phone's own timezone (see TimeFormat).
+    val stamp = remember(message.timestamp, TimeFormat.use24Hour) {
+        java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale.getDefault())
+            .format(java.util.Date(message.timestamp)) + ", " + TimeFormat.clock(message.timestamp)
     }
     val status = when {
         message.failed -> "Not sent"

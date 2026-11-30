@@ -1,5 +1,6 @@
 package com.nchat.app.data.repository
 
+import com.nchat.app.core.util.IsoTime
 import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.data.local.ChatListCache
 import com.nchat.app.data.local.GroupListCache
@@ -611,6 +612,17 @@ class RemoteChatRepository(
             )
         }
         return historyPeers.filterNot { it.id in knownIds }
+    }
+
+    /**
+     * Another attempt at the messages this phone could not open.
+     *
+     * The rows stay in the database sealed; only the in-memory list is rebuilt, so a key that has
+     * arrived since the screen opened turns a "Waiting for this message" bubble into the real one
+     * without re-downloading the history.
+     */
+    override suspend fun retryLocked(chatId: String) {
+        runCatching { loadConversation(chatId) }
     }
 
     private suspend fun loadConversation(chatId: String) {
@@ -3714,12 +3726,14 @@ class RemoteChatRepository(
             ?: email?.substringBefore('@')
             ?: "NChat user"
 
-    private fun isoMillis(value: String?): Long {
-        if (value.isNullOrBlank()) return 0L
-        return synchronized(ISO) {
-            runCatching { ISO.parse(value)?.time ?: 0L }.getOrDefault(0L)
-        }
-    }
+    /**
+     * A server timestamp as UTC epoch milliseconds.
+     *
+     * One pattern used to be accepted here and everything else became 0 — see [IsoTime], which
+     * now reads every shape the API and SQLite produce. 0 still means "no timestamp", and the
+     * screens draw nothing rather than 1970.
+     */
+    private fun isoMillis(value: String?): Long = IsoTime.parse(value)
 
     private fun formatIso(value: Long): String = synchronized(ISO) { ISO.format(java.util.Date(value)) }
 

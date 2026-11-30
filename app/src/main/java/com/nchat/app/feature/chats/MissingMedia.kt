@@ -3,26 +3,35 @@ package com.nchat.app.feature.chats
 import androidx.compose.runtime.mutableStateListOf
 
 /**
- * Messages whose media the server no longer has (it answered 404), by message id.
+ * Media the server no longer has, by the URL the message points at.
  *
- * The owner's screenshot of "Couldn't load this voice message — the file is no longer on the
- * server" is why this exists: that toast was news to nobody and it appeared again on every tap.
- * WhatsApp does not announce it either — the bubble itself says the media is gone and asks the
- * sender to send it again. So a 404 is remembered here, once, and every bubble that reads this
- * registry draws that sentence instead of a player that cannot play.
+ * The owner's decision of 2026-11-30 (after his screenshot of "Couldn't load this voice message —
+ * the file is no longer on the server", which he called frustrating): the bubble stays exactly as
+ * it always looks, and the news arrives as a short toast **when the thing is tapped**:
+ * *"This media is no longer available — ask the sender to send it again."*
  *
- * Process-wide and keyed by message id: a clip that is gone stays gone while the app runs, and
- * the bubble does not have to be the one that discovered it. Nothing is written to disk, and
- * nothing is deleted on the server by this: a 404 means the server already decided.
+ * That means the app has to remember which taps are hopeless, or every tap would go to the network
+ * again only to fail again. A 404 is recorded here once; the bubble asks this before it plays,
+ * opens or shows anything, and says the sentence instead.
+ *
+ * Process-wide and keyed by URL, because the media address is what the server answered about.
+ * Nothing is written to disk and nothing is deleted here — a 404 means the server already decided.
  */
 internal object MissingMedia {
 
-    private val ids = mutableStateListOf<String>()
+    private val urls = mutableStateListOf<String>()
 
     /** Reading this inside a composable subscribes it to later marks. */
-    fun isGone(messageId: String): Boolean = messageId in ids
-
-    fun mark(messageId: String) {
-        if (messageId.isNotBlank() && messageId !in ids) ids += messageId
+    fun isGone(url: String?): Boolean {
+        val key = url?.takeIf { it.isNotBlank() } ?: return false
+        return key in urls
     }
+
+    fun mark(url: String?) {
+        val key = url?.takeIf { it.isNotBlank() } ?: return
+        if (key !in urls) urls += key
+    }
+
+    /** The one sentence the app says about media it can no longer fetch. */
+    const val GONE_TOAST = "This media is no longer available — ask the sender to send it again."
 }

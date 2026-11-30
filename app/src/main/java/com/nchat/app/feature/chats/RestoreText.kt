@@ -13,9 +13,12 @@ package com.nchat.app.feature.chats
  */
 internal object RestoreText {
 
-    /** First line of the quiet bubble, for [count] messages in a row. */
-    fun waitingTitle(count: Int): String =
-        if (count == 1) "Waiting for this message" else "Waiting for $count messages"
+    /**
+     * The two lines of the waiting bubble, WhatsApp's own words. One message per bubble since
+     * 2026-11-30, so there is no count any more — a count was what turned several waiting messages
+     * into one notice the owner did not want.
+     */
+    const val WAITING_TITLE = "Waiting for this message"
 
     /** The reassurance, short enough to fit one line of the same small size. */
     const val WAITING_BODY = "This may take a while."

@@ -70,7 +70,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontStyle
@@ -86,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import com.nchat.app.core.designsystem.BubbleShapeMine
 import com.nchat.app.core.designsystem.BubbleShapeTheirs
 import com.nchat.app.core.designsystem.NcTheme
+import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.util.chatFormatted
 import com.nchat.app.core.util.TimeFormat
@@ -342,7 +342,10 @@ fun MessageBubble(
                 } else {
                     PhotoContent(
                         mediaUrl = message.mediaUrl,
-                        onClick = onMediaClick,
+                        onClick = {
+                            if (MissingMedia.isGone(message.mediaUrl)) NcToaster.show(MissingMedia.GONE_TOAST)
+                            else onMediaClick()
+                        },
                         onLongPress = onLongPress,
                         uploadProgress = message.uploadProgress
                     )
@@ -368,7 +371,10 @@ fun MessageBubble(
                         mine = mine,
                         mediaUrl = message.mediaUrl,
                         thumbnailUrl = message.thumbnailUrl,
-                        onClick = onMediaClick,
+                        onClick = {
+                            if (MissingMedia.isGone(message.mediaUrl)) NcToaster.show(MissingMedia.GONE_TOAST)
+                            else onMediaClick()
+                        },
                         onLongPress = onLongPress,
                         uploadProgress = message.uploadProgress
                     )
@@ -774,33 +780,13 @@ private fun PhotoContent(
                 }
             },
             error = {
-                // A photo the server will not hand over: the tile says what happened, quietly,
-                // in the space where the picture would have been. Never a toast on top of a chat.
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
+                // Nothing is written on the picture: a tap says the sentence (see MissingMedia).
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Image,
                         contentDescription = "Photo could not be loaded",
                         tint = Color(0xCCFFFFFF),
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Photo no longer available",
-                        color = Color(0xE6FFFFFF),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "Ask the sender to send it again.",
-                        color = Color(0xB3FFFFFF),
-                        fontSize = 10.sp,
-                        lineHeight = 13.sp,
-                        textAlign = TextAlign.Center
+                        modifier = Modifier.size(28.dp)
                     )
                 }
             }
@@ -885,47 +871,6 @@ private object VoicePlayback {
     var current by mutableStateOf<String?>(null)
 }
 
-/**
- * "This media is no longer available", on the bubble.
- *
- * The owner, 2026-11-30: *"if any voice message or any photo or any message any type of media is
- * not available say that user to that this media is no longer available ask the other person to
- * send again like WhatsApp is doing"*. Two short lines, no red, no toast, no button — the second
- * line is the whole advice WhatsApp gives, and it fits a bubble the width of a voice note.
- */
-@Composable
-private fun UnavailableMediaNote(title: String, mine: Boolean, modifier: Modifier = Modifier) {
-    val extra = NcTheme.extra
-    Column(
-        modifier = modifier.width(210.dp).padding(vertical = 3.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ErrorOutline,
-                contentDescription = null,
-                tint = if (mine) Color(0xCCFFFFFF) else extra.textTertiary,
-                modifier = Modifier.size(13.dp)
-            )
-            Text(
-                text = title,
-                color = if (mine) Color.White else extra.textSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
-        Text(
-            text = "Ask the sender to send it again.",
-            color = if (mine) Color(0xCCFFFFFF) else extra.textTertiary,
-            fontSize = 11.sp,
-            lineHeight = 15.sp
-        )
-    }
-}
-
 /** Bars drawn in a voice bubble; the stored array is resampled to this. */
 private const val VOICE_BARS = 24
 
@@ -971,8 +916,6 @@ private fun VoiceContent(
     var loadError by remember(mediaUrl) { mutableStateOf<String?>(null) }
     /** Bumped by a tap that retries a clip which failed to load for a reason worth retrying. */
     var retryKey by remember(mediaUrl) { mutableStateOf(0) }
-    /** The file is here but this phone's decoder refuses it; said on the bubble, never a toast. */
-    var unplayable by remember(mediaUrl) { mutableStateOf(false) }
     /** Bumped when a player dies, so the next tap gets a fresh one instead of a reset one. */
     var generation by remember(mediaUrl) { mutableStateOf(0) }
     /**
@@ -1055,9 +998,10 @@ private fun VoiceContent(
             onSuccess = { file -> audioFile = file },
             onFailure = { error ->
                 if (MediaFiles.isGone(error)) {
-                    // The server no longer has it: no tap will help, so the bubble says so once
-                    // and stays said — no toast, no retry button, nothing blinking.
-                    MissingMedia.mark(messageId)
+                    // The server no longer has it. Remembered, so the next tap answers at once
+                    // with the toast instead of going to the network to fail again. The bubble
+                    // itself keeps its normal look (owner, 2026-11-30).
+                    MissingMedia.mark(mediaUrl)
                 } else {
                     loadError = error.message?.takeIf { it.isNotBlank() } ?: "the download failed"
                 }
@@ -1065,22 +1009,6 @@ private fun VoiceContent(
                 playing = false
             }
         )
-    }
-
-    /*
-     * A clip the server no longer has, said the way WhatsApp says it: on the bubble, in place of
-     * the player, in two short lines. There is nothing to retry and nobody to report to.
-     */
-    if (MissingMedia.isGone(messageId)) {
-        UnavailableMediaNote(
-            title = "Voice message no longer available",
-            mine = mine
-        )
-        return
-    }
-    if (unplayable) {
-        UnavailableMediaNote(title = "This voice message can't be played", mine = mine)
-        return
     }
 
     // A player per bubble, bound to the local file. Media is served with byte ranges, so a seek
@@ -1139,9 +1067,8 @@ private fun VoiceContent(
         positionMs = 0
         if (VoicePlayback.current == messageId) VoicePlayback.current = null
         generation += 1
-        // No toast: a clip this phone cannot decode says so in the bubble's own small print,
-        // where it stays until the message scrolls away.
-        unplayable = message.contains("play", ignoreCase = true)
+        // Said on the tap that asked for it, and only then (owner, 2026-11-30).
+        NcToaster.show(message)
     }
 
     /**
@@ -1199,6 +1126,10 @@ private fun VoiceContent(
         val current = player
         val path = filePath
         if (current == null || path == null) {
+            if (MissingMedia.isGone(mediaUrl)) {
+                NcToaster.show(MissingMedia.GONE_TOAST)
+                return
+            }
             if (loadError != null) {
                 // A tap on a clip that failed is a request to try again — quietly.
                 loadError = null
@@ -1210,8 +1141,8 @@ private fun VoiceContent(
                 return
             }
             if (mediaUrl.isNullOrBlank()) {
-                // No file behind this bubble at all: it is as gone as a 404 makes one.
-                MissingMedia.mark(messageId)
+                // No file behind this bubble at all: nothing can ever play here.
+                NcToaster.show(MissingMedia.GONE_TOAST)
                 return
             }
             playWhenReady = true
