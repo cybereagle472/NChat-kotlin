@@ -42,9 +42,11 @@ import java.util.concurrent.TimeUnit
  *    addressed to one participant (`POST /group-calls/:id/signal`), and everything inbound is
  *    matched by sender.
  *
- * Video is intentionally out of scope for this session: one camera cannot feed four encoders on
- * most phones without a lower layer doing the work, so group *video* becomes its own step instead
- * of shipping something that stutters.
+ * Video follows the same principle as the microphone: **one** `VideoSource` and **one** track,
+ * captured once at a deliberately small size (320×240, 15 fps) and attached to every peer
+ * connection. libwebrtc encodes it per connection, so four participants cost four small encoders —
+ * which phones do handle — rather than one 720p stream per person, which they do not. A mesh is
+ * still a mesh: this is sized for the small groups NChat actually has, not for a 30-person call.
  *
  * All WebRTC calls run on one executor, like the 1:1 engine: the bindings are not thread-safe and
  * expect a single driving thread.
@@ -54,6 +56,7 @@ class GroupCallSession(
     val callId: String,
     private val myId: String,
     private val iceServers: List<PeerConnection.IceServer>,
+    private val video: Boolean = false,
     private val listener: Listener
 ) {
 
@@ -66,6 +69,12 @@ class GroupCallSession(
 
         /** ICE failed for that participant; the rest of the call carries on. */
         fun onPeerFailed(peerId: String)
+
+        /** That participant's camera arrived (group video only). */
+        fun onPeerVideo(peerId: String, track: org.webrtc.VideoTrack)
+
+        /** That participant turned their camera off, or left. */
+        fun onPeerVideoGone(peerId: String)
 
         fun onError(message: String)
     }
@@ -89,6 +98,25 @@ class GroupCallSession(
     private var closed = false
     private var muted = false
 
+    // One camera for the whole mesh — see the class comment.
+    private val eglBase: org.webrtc.EglBase? =
+        if (video) runCatching { org.webrtc.EglBase.create() }.getOrNull() else null
+    private var videoSource: org.webrtc.VideoSource? = null
+    private var surfaceHelper: org.webrtc.SurfaceTextureHelper? = null
+    private var capturer: org.webrtc.CameraVideoCapturer? = null
+    private var frontCamera = true
+
+    /** Our camera, for the overlay's self-view. Null when this is a voice call. */
+    @Volatile
+    var localVideoTrack: org.webrtc.VideoTrack? = null
+        private set
+
+    /** The EGL context every group tile must render with. */
+    val renderContext: org.webrtc.EglBase.Context? get() = eglBase?.eglBaseContext
+
+    private val videoSize = 320
+    private val videoFps = 15
+
     /**
      * The single microphone, shared by every peer connection.
      *
@@ -111,6 +139,58 @@ class GroupCallSession(
     }
 
     /**
+     * The single camera, shared by every peer connection.
+     *
+     * Started once, at 320×240@15: small enough that four encoders fit in a phone, large enough to
+     * recognise a face. A failure here degrades the call to voice instead of failing it.
+     */
+    private fun ensureVideo(factory: PeerConnectionFactory): org.webrtc.VideoTrack? {
+        localVideoTrack?.let { return it }
+        if (!video) return null
+        val base = eglBase ?: return null
+        runCatching {
+            val helper = org.webrtc.SurfaceTextureHelper.create("nchat-group-capture", base.eglBaseContext)
+            surfaceHelper = helper
+            val enumerator = org.webrtc.Camera2Enumerator(appContext)
+            val names = enumerator.deviceNames
+            if (names.isEmpty()) return@runCatching
+            val picked = names.firstOrNull { enumerator.isFrontFacing(it) } ?: names.first()
+            frontCamera = enumerator.isFrontFacing(picked)
+            val camera = enumerator.createCapturer(picked, null) ?: return@runCatching
+            val source = factory.createVideoSource(camera.isScreencast)
+            camera.initialize(helper, appContext, source.capturerObserver)
+            camera.startCapture(videoSize, videoSize * 3 / 4, videoFps)
+            capturer = camera
+            videoSource = source
+            localVideoTrack = factory.createVideoTrack("nchat-group-video", source)
+        }.onFailure { Log.w(TAG, "group camera failed", it) }
+        return localVideoTrack
+    }
+
+    /** Front/back swap mid-call; the track stays the same, only the capturer changes. */
+    fun flipCamera() {
+        val helper = surfaceHelper ?: return
+        val source = videoSource ?: return
+        worker.execute {
+            runCatching {
+                val enumerator = org.webrtc.Camera2Enumerator(appContext)
+                val target = enumerator.deviceNames.firstOrNull {
+                    enumerator.isFrontFacing(it) != frontCamera
+                } ?: return@runCatching
+                capturer?.let { old ->
+                    runCatching { old.stopCapture() }
+                    runCatching { old.dispose() }
+                }
+                val camera = enumerator.createCapturer(target, null) ?: return@runCatching
+                camera.initialize(helper, appContext, source.capturerObserver)
+                camera.startCapture(videoSize, videoSize * 3 / 4, videoFps)
+                capturer = camera
+                frontCamera = enumerator.isFrontFacing(target)
+            }.onFailure { Log.w(TAG, "group camera flip failed", it) }
+        }
+    }
+
+    /**
      * Connects to [peerId].
      *
      * [offer] true when we are the initiator for this pair — the caller decides that from the
@@ -129,6 +209,9 @@ class GroupCallSession(
                 return@execute
             }
             runCatching { connection.addTrack(track, listOf(STREAM_ID)) }
+            ensureVideo(WebRtcFactory.factory ?: return@execute)?.let { camera ->
+                runCatching { connection.addTrack(camera, listOf(STREAM_ID)) }
+            }
             if (offer) sendOffer(peer)
         }
     }
@@ -142,6 +225,11 @@ class GroupCallSession(
                 val built = buildConnection(peer) ?: return@execute
                 peer.connection = built
                 ensureAudio()?.let { track -> runCatching { built.addTrack(track, listOf(STREAM_ID)) } }
+                WebRtcFactory.factory?.let { factory ->
+                    ensureVideo(factory)?.let { camera ->
+                        runCatching { built.addTrack(camera, listOf(STREAM_ID)) }
+                    }
+                }
                 built
             }
             when {
@@ -183,6 +271,16 @@ class GroupCallSession(
             runCatching { audioSource?.dispose() }
             audioTrack = null
             audioSource = null
+            // The camera goes with the call, never before it: a released capturer while a tile is
+            // still on screen is exactly the kind of native use-after-free that closes an app.
+            runCatching { capturer?.stopCapture() }
+            runCatching { capturer?.dispose() }
+            runCatching { videoSource?.dispose() }
+            runCatching { surfaceHelper?.dispose() }
+            capturer = null
+            videoSource = null
+            surfaceHelper = null
+            localVideoTrack = null
             worker.shutdown()
         }
     }
@@ -244,7 +342,12 @@ class GroupCallSession(
         override fun onDataChannel(channel: DataChannel?) = Unit
         override fun onRenegotiationNeeded() = Unit
         override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) = Unit
-        override fun onTrack(transceiver: org.webrtc.RtpTransceiver?) = Unit
+        override fun onTrack(transceiver: org.webrtc.RtpTransceiver?) {
+            val track = runCatching { transceiver?.receiver?.track() }.getOrNull() ?: return
+            if (track is org.webrtc.VideoTrack) {
+                post { listener.onPeerVideo(peer.id, track) }
+            }
+        }
     }
 
     private fun sendOffer(peer: Peer) {

@@ -308,6 +308,7 @@ private fun HomeRoot() {
         }
 
         val groupCall by callRepository.groupCall.collectAsStateWithLifecycle()
+        val groupLocalVideo by callRepository.groupLocalVideoTrack.collectAsStateWithLifecycle()
         groupCall?.let { call ->
             GroupCallOverlay(
                 call = call,
@@ -317,7 +318,10 @@ private fun HomeRoot() {
                     // The mesh has one audio sink per peer but one route for the device; the
                     // repository owns the route so the 1:1 and group calls cannot disagree.
                     callRepository.setSpeaker(!call.speakerOn)
-                }
+                },
+                localTrack = groupLocalVideo,
+                egl = callRepository.groupEglContext,
+                onFlipCamera = { callRepository.flipGroupCamera() }
             )
         }
     }

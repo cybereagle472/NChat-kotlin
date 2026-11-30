@@ -1101,19 +1101,17 @@ fun ConversationScreen(
         callKind?.let { kind ->
             if (chat?.isGroup == true || group != null) {
                 // A group call is a mesh: `startGroupCall` creates it on the server, joins it and
-                // offers to everybody already there. Voice only for now — see GroupCallSession.
+                // offers to everybody already there. Video is one small camera shared by every
+                // peer connection — see GroupCallSession.
                 LaunchedEffect(kind) {
                     val video = kind == CallKind.Video
                     callKind = null
-                    callGate(false) {
+                    callGate(video) {
                         ServiceLocator.callRepository.startGroupCall(
                             groupId = chatId,
                             groupName = chatTitle,
-                            video = false
+                            video = video
                         )
-                    }
-                    if (video) {
-                        NcToaster.show("Group video calls are coming — this one is voice only")
                     }
                 }
             } else {

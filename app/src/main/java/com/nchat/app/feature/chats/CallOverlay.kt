@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -108,6 +109,30 @@ fun CallOverlay(
         val previous = hostView.keepScreenOn
         hostView.keepScreenOn = true
         onDispose { hostView.keepScreenOn = previous }
+    }
+
+    /*
+     * A voice call held to the ear turns the screen off; a video call keeps it on.
+     *
+     * This is the difference between a call and an app that stays lit while your cheek presses
+     * "mute". The system proximity wake lock is the only way to blank the display without also
+     * fighting the window manager, and it is released on every exit from this screen.
+     */
+    val hostContext = LocalContext.current.applicationContext
+    val powerManager = remember {
+        hostContext.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+    }
+    DisposableEffect(call.id, call.isVideo, call.speakerOn, call.state) {
+        val shouldHold = call.state == CallState.Live && !call.isVideo && !call.speakerOn
+        var lock: android.os.PowerManager.WakeLock? = null
+        if (shouldHold) {
+            lock = runCatching {
+                powerManager
+                    ?.newWakeLock(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "nchat:call")
+                    ?.apply { setReferenceCounted(false); acquire(2 * 60 * 60 * 1000L) }
+            }.getOrNull()
+        }
+        onDispose { runCatching { lock?.takeIf { it.isHeld }?.release() } }
     }
 
     // Live timer, anchored to the moment media connected.
@@ -241,6 +266,20 @@ fun CallOverlay(
                     )
                 }
 
+                /*
+                 * A thin line says so once, quietly, under the timer: the camera has already been
+                 * given a smaller budget, so this is an explanation rather than a warning box.
+                 */
+                if (live && call.weakNetwork && !call.reconnecting) {
+                    Text(
+                        text = "Weak connection — video is lighter",
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = NcSpace.xs)
+                    )
+                }
+
                 // The truth about a degraded call, rather than a silent line.
                 call.mediaError?.let { reason ->
                     Text(
@@ -369,7 +408,7 @@ private fun statusLine(
  * the same sink, which shows up as a frozen or black picture).
  */
 @Composable
-private fun VideoSurface(
+internal fun VideoSurface(
     track: VideoTrack?,
     egl: EglBase.Context?,
     mirror: Boolean,

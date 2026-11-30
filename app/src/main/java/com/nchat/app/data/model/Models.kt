@@ -293,7 +293,13 @@ data class ActiveCall(
      * running, and the screen says "Reconnecting…" instead of pretending everything is fine.
      * Only after the grace period does it become "Connection lost".
      */
-    val reconnecting: Boolean = false
+    val reconnecting: Boolean = false,
+
+    /**
+     * The phone's own bandwidth reading says the line is thin (fair or poor), so the camera has
+     * been given a smaller budget and the screen says so — quietly, under the name.
+     */
+    val weakNetwork: Boolean = false
 ) {
     val answered: Boolean get() = state == CallState.Connecting || state == CallState.Live
 }

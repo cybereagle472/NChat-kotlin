@@ -2,6 +2,9 @@ package com.nchat.app.data.repository
 
 import android.content.Context
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
 import com.nchat.app.core.util.IsoTime
 import com.nchat.app.core.designsystem.NcToaster
@@ -95,6 +98,10 @@ data class GroupCallUi(
     val id: String,
     val groupId: String,
     val groupName: String,
+    /** This is a video call: tiles are shown and our camera is publishing. */
+    val video: Boolean = false,
+    /** Participant id → their camera, as it arrives. Empty tiles fall back to the avatar. */
+    val videos: Map<String, VideoTrack> = emptyMap(),
     val peers: List<GroupCallPeer> = emptyList(),
     val state: GroupCallState = GroupCallState.Connecting,
     val micMuted: Boolean = false,
@@ -136,6 +143,15 @@ interface CallRepository {
     fun leaveGroupCall()
 
     fun toggleGroupMic()
+
+    /** Our camera in a group video call, for the small self-view tile. Null on a voice call. */
+    val groupLocalVideoTrack: StateFlow<VideoTrack?>
+
+    /** The EGL context the group tiles must render with. */
+    val groupEglContext: EglBase.Context?
+
+    /** Front/back swap during a group video call. */
+    fun flipGroupCamera()
 
     /** The call this app is ringing/connected in, or null. Drives the call screen. */
     val active: StateFlow<ActiveCall?>
@@ -236,6 +252,9 @@ class RemoteCallRepository(
 
     private val _groupCall = MutableStateFlow<GroupCallUi?>(null)
     private val _groupInvite = MutableStateFlow<GroupCallInvite?>(null)
+    private val _groupLocalVideo = MutableStateFlow<VideoTrack?>(null)
+    override val groupLocalVideoTrack: StateFlow<VideoTrack?> = _groupLocalVideo.asStateFlow()
+    override val groupEglContext: EglBase.Context? get() = groupSession?.renderContext
     override val groupInvite: StateFlow<GroupCallInvite?> = _groupInvite.asStateFlow()
     override val groupCall: StateFlow<GroupCallUi?> = _groupCall.asStateFlow()
 
@@ -259,6 +278,22 @@ class RemoteCallRepository(
 
     private var turnCache: JsonElement? = null
     private var turnFetchedAt = 0L
+
+    /*
+     * Recovery, handover and line quality — the parts of a call that have nothing to do with the
+     * person on the other end and everything to do with the phone being carried around.
+     */
+    private var restartJob: Job? = null
+
+    /** True when this side made the original offer; only it may originate an ICE restart (no glare). */
+    @Volatile
+    private var isOfferer = false
+
+    /** Last reading of the phone's own idea of how much bandwidth it has. */
+    @Volatile
+    private var linkKbps = 0
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val audioManager by lazy {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -288,7 +323,134 @@ class RemoteCallRepository(
         scope.launch {
             socket.events.collect { event -> handleCallEvent(event.type, event) }
         }
+        startNetworkWatch()
         refresh()
+    }
+
+    /**
+     * The phone's own bandwidth figures, and every handover as it happens.
+     *
+     * A call that walks from wifi into cellular does not "fail" — the socket stays up, the UI still
+     * says Live, and the voice turns to confetti until ICE notices. Listening to the platform's
+     * network callback means we know at the moment of the handover, so we can restart ICE first and
+     * lower the camera's appetite before the user has to say "hello? hello?".
+     */
+    private fun startNetworkWatch() {
+        if (networkCallback != null) return
+        val manager = runCatching {
+            context.getSystemService(ConnectivityManager::class.java)
+        }.getOrNull() ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(
+                network: Network,
+                capabilities: NetworkCapabilities
+            ) {
+                val upstream = capabilities.linkUpstreamBandwidthKbps
+                val downstream = capabilities.linkDownstreamBandwidthKbps
+                val known = listOf(upstream, downstream).filter { it > 0 }
+                linkKbps = if (known.isEmpty()) 0 else known.min()
+                applyLineQuality()
+            }
+
+            override fun onLost(network: Network) {
+                linkKbps = 0
+                applyLineQuality()
+                restartMedia("network lost")
+            }
+
+            override fun onAvailable(network: Network) {
+                restartMedia("network available")
+            }
+        }
+        networkCallback = runCatching {
+            manager.registerDefaultNetworkCallback(callback)
+            callback
+        }.getOrNull()
+    }
+
+    /** 0 = good, 1 = fair, 2 = poor — one scale for the camera and for the on-screen note. */
+    private fun linkLevel(): Int {
+        val kbps = linkKbps
+        return when {
+            kbps <= 0 -> 0          // unknown: assume usable, do not punish a phone that says nothing
+            kbps < 260 -> 2
+            kbps < 700 -> 1
+            else -> 0
+        }
+    }
+
+    private fun applyLineQuality() {
+        val level = linkLevel()
+        engine?.applyVideoQuality(level)
+        _active.update { call ->
+            if (call == null) call
+            else if (call.weakNetwork == (level > 0)) call
+            else call.copy(weakNetwork = level > 0)
+        }
+    }
+
+    /**
+     * Something about the path changed: ask for a new one, without touching the call.
+     *
+     * The screen is deliberately left alone here — "Reconnecting…" belongs to ICE saying it is
+     * disconnected, which it will do a second later if this restart was actually needed. Setting it
+     * on every wifi blip would leave a live call labelled reconnecting for no reason.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    private fun restartMedia(reason: String) {
+        val call = _active.value ?: return
+        if (call.state == CallState.Ended || call.state == CallState.Ringing) return
+        beginRecovery()
+    }
+
+    /**
+     * ICE restarts, spaced out.
+     *
+     * The first attempt is immediate (a handover usually heals in one), then 2, 4, 8 and 15
+     * seconds — which lands just inside the 30 second grace the call screen already gives a blip.
+     * Only the original offerer originates; the other side asks for one, so the two never
+     * renegotiate over each other.
+     */
+    private fun beginRecovery() {
+        if (restartJob?.isActive == true) return
+        restartJob = scope.launch {
+            val waits = longArrayOf(0L, 2_000L, 4_000L, 8_000L, 15_000L)
+            for ((index, wait) in waits.withIndex()) {
+                if (wait > 0) delay(wait)
+                if (terminated) return@launch
+                val current = _active.value ?: return@launch
+                if (current.reconnecting != true && index > 0) return@launch
+                val id = callId ?: return@launch
+                val media = engine ?: return@launch
+                if (isOfferer) {
+                    val offer = withContext(Dispatchers.Default) { media.createRestartOffer() }
+                    if (offer != null) {
+                        runCatching {
+                            api.signalCall(
+                                id,
+                                buildJsonObject {
+                                    put("sdp", offer)
+                                    put("restart", JsonPrimitive(true))
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    // Not ours to offer: ask the offerer to restart, and it will.
+                    runCatching {
+                        api.signalCall(
+                            id,
+                            buildJsonObject { put("restart_request", JsonPrimitive(true)) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopRecovery() {
+        restartJob?.cancel()
+        restartJob = null
     }
 
     private fun granted(permission: String): Boolean =
@@ -297,7 +459,8 @@ class RemoteCallRepository(
 
     /** True while a call is on screen *or* being prepared (before the server returns an id). */
     private fun busy(): Boolean =
-        _active.value != null || dialJob?.isActive == true || answerJob?.isActive == true
+        _active.value != null || _groupCall.value != null ||
+            dialJob?.isActive == true || answerJob?.isActive == true
 
     /**
      * Starts a call-side coroutine that cannot take the app down.
@@ -392,6 +555,7 @@ class RemoteCallRepository(
                 return@safeCallLaunch
             }
             callId = id
+            isOfferer = true
             terminated = false
             drainPendingCandidates()
             // Hung up while the offer was being built: nothing to show, tell the server we gave up.
@@ -460,6 +624,7 @@ class RemoteCallRepository(
                 return@safeCallLaunch
             }
             callId = call.id
+            isOfferer = false
             terminated = false
             drainPendingCandidates()
             requestAudioFocus()
@@ -583,6 +748,7 @@ class RemoteCallRepository(
                 callId = callId,
                 myId = myId,
                 iceServers = iceServers(),
+                video = video,
                 listener = groupListener
             )
         }
@@ -593,6 +759,7 @@ class RemoteCallRepository(
             id = callId,
             groupId = groupId,
             groupName = groupName,
+            video = video,
             peers = others.map { participant ->
                 GroupCallPeer(
                     id = participant.userId,
@@ -608,6 +775,19 @@ class RemoteCallRepository(
         requestAudioFocus()
         // We just joined, so we are the new side in this mesh: offer to everybody already here.
         others.forEach { participant -> session.addPeer(participant.userId, offer = true) }
+        // The camera starts with the first peer; expose it for the self-view once it exists.
+        if (video) {
+            scope.launch {
+                repeat(20) {
+                    val track = session.localVideoTrack
+                    if (track != null) {
+                        _groupLocalVideo.value = track
+                        return@launch
+                    }
+                    delay(250)
+                }
+            }
+        }
         // Anything that raced the join response is replayed now that a session exists.
         val early = synchronized(earlyGroupSignals) {
             val copy = earlyGroupSignals.toList()
@@ -623,6 +803,7 @@ class RemoteCallRepository(
         val id = groupCallId
         groupSession = null
         groupCallId = null
+        _groupLocalVideo.value = null
         _groupCall.value = null
         applyAudioRoute(null)
         abandonAudioFocus()
@@ -630,6 +811,11 @@ class RemoteCallRepository(
             session?.close()
             if (id != null) runCatching { api.leaveGroupCall(id) }
         }
+    }
+
+    override fun flipGroupCamera() {
+        groupSession?.flipCamera()
+        _groupLocalVideo.value = groupSession?.localVideoTrack
     }
 
     override fun toggleGroupMic() {
@@ -664,6 +850,18 @@ class RemoteCallRepository(
                 },
                 note = "A participant lost connection"
             )
+        }
+
+        override fun onPeerVideo(peerId: String, track: VideoTrack) {
+            _groupCall.update { current ->
+                current?.copy(videos = current.videos + (peerId to track))
+            }
+        }
+
+        override fun onPeerVideoGone(peerId: String) {
+            _groupCall.update { current ->
+                current?.copy(videos = current.videos - peerId)
+            }
         }
 
         override fun onError(message: String) {
@@ -852,6 +1050,8 @@ class RemoteCallRepository(
              */
             disconnectJob?.cancel()
             disconnectJob = null
+            stopRecovery()
+            applyLineQuality()
             _active.update { call ->
                 if (call?.reconnecting == true) call.copy(reconnecting = false) else call
             }
@@ -883,6 +1083,7 @@ class RemoteCallRepository(
              * was about to recover.
              */
             _active.update { it?.copy(reconnecting = true) }
+            beginRecovery()
             disconnectJob = scope.launch {
                 delay(RECONNECT_GRACE_MS)
                 if (_active.value?.state == CallState.Live) {
@@ -897,7 +1098,34 @@ class RemoteCallRepository(
         override fun onFailed() {
             if (terminated) return
             val id = callId
-            val note = if (everConnected) "Connection lost" else "Couldn't connect"
+            /*
+             * A failed transport is not always the end of a call.
+             *
+             * If media had already been flowing, the honest reading is "the path we were using is
+             * gone", not "the call is over": a restart offer on a fresh path very often brings the
+             * same conversation back. So the grace timer decides, exactly as it does for a plain
+             * disconnect — and only a call that never connected is over at once.
+             */
+            if (everConnected) {
+                _active.update { it?.copy(reconnecting = true) }
+                beginRecovery()
+                disconnectJob?.cancel()
+                disconnectJob = scope.launch {
+                    delay(RECONNECT_GRACE_MS)
+                    if (_active.value?.state == CallState.Live) {
+                        _active.update {
+                            it?.copy(
+                                state = CallState.Ended,
+                                note = "Connection lost",
+                                reconnecting = false
+                            )
+                        }
+                        finish(callId, "ended", 0L, media = false)
+                    }
+                }
+                return
+            }
+            val note = "Couldn't connect"
             _active.update { it?.copy(state = CallState.Ended, note = note) }
             // `finish` reads the id it was handed, so teardown clearing `callId` cannot leave
             // the other phone ringing for a call this side gave up on.
@@ -945,6 +1173,7 @@ class RemoteCallRepository(
         if (terminated) return
         terminated = true
         stopTimeouts()
+        stopRecovery()
         if (media) closeMedia()
         scope.launch {
             id?.let { runCatching { api.endCall(it, status, seconds) } }
@@ -1074,8 +1303,18 @@ class RemoteCallRepository(
                     .getOrNull() ?: return
                 if (call.callerId == myId) return
                 if (busy()) {
-                    // Busy: tell the caller so their screen doesn't ring forever.
-                    scope.launch { runCatching { api.endCall(call.id, "declined", 0L) } }
+                    /*
+                     * Busy, the way a telephone is busy.
+                     *
+                     * The caller is told `busy` (their screen says "On another call", not a cold
+                     * "Declined"), and the person already talking gets one quiet line telling them
+                     * who tried — not a second ringing screen on top of the call they are in.
+                     */
+                    scope.launch { runCatching { api.endCall(call.id, "busy", 0L) } }
+                    val profile = call.callerProfile
+                    val who = profile?.fullName ?: profile?.username ?: "Someone"
+                    NcToaster.show("$who called while you were on a call")
+                    refresh()
                     return
                 }
                 resetCallState()
@@ -1108,6 +1347,37 @@ class RemoteCallRepository(
             "call:signal" -> {
                 val id = event.string("callId") ?: event.string("call_id") ?: return
                 if (id != _active.value?.id) return
+
+                /*
+                 * The same channel carries ICE candidates and, when the path has to be rebuilt,
+                 * whole session descriptions. The worker forwards the payload untouched
+                 * (`calls.ts:131` — "ICE candidates, renegotiation, etc."), so a restart offer and
+                 * its answer travel exactly where candidates already do.
+                 */
+                val sdp = event.objectOrNull("sdp")
+                if (sdp != null) {
+                    val kind = sdp["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (kind == "offer") {
+                        scope.launch {
+                            val answer = withContext(Dispatchers.Default) {
+                                engine?.acceptRestartOffer(sdp)
+                            }
+                            if (answer != null) {
+                                runCatching {
+                                    api.signalCall(id, buildJsonObject { put("sdp", answer) })
+                                }
+                            }
+                        }
+                    } else if (kind == "answer") {
+                        engine?.applyAnswer(sdp)
+                    }
+                    return
+                }
+                val restartRequested = event.string("restart_request")
+                if (restartRequested == "true" && isOfferer) {
+                    beginRecovery()
+                    return
+                }
                 val candidate = event.objectOrNull("candidate") ?: return
                 engine?.addRemoteCandidate(candidate)
             }
@@ -1124,6 +1394,7 @@ class RemoteCallRepository(
                         state = CallState.Ended,
                         note = when {
                             status.equals("declined", true) -> "Declined"
+                            status.equals("busy", true) -> "On another call"
                             status.equals("missed", true) -> "Missed"
                             else -> null
                         }
@@ -1144,6 +1415,7 @@ class RemoteCallRepository(
 
     private fun resetCallState() {
         stopTimeouts()
+        stopRecovery()
         val dying = engine
         engine = null
         if (dying != null) scope.launch { delay(SINK_DETACH_MS); dying.close() }
@@ -1203,7 +1475,8 @@ class RemoteCallRepository(
             personId = other?.id ?: if (outgoing) receiverId else callerId,
             isVideo = callType.equals("video", ignoreCase = true),
             isOutgoing = outgoing,
-            missed = status.equals("missed", true) || status.equals("declined", true),
+            missed = status.equals("missed", true) || status.equals("declined", true) ||
+                status.equals("busy", true),
             timestamp = isoMillis(createdAt),
             durationLabel = duration?.takeIf { it > 0 }?.let { seconds ->
                 String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60)

@@ -19,6 +19,8 @@
          so messages arrive while the app is closed. `dataSync` is the type that matches "keeping
          the user's own data up to date". -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- The call screen's proximity lock (screen off at the ear) — see CallOverlay. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- A call is a foreground job with the microphone (and camera) in use. Without these two,
          Android 14 refuses the service and closes the app instead. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />

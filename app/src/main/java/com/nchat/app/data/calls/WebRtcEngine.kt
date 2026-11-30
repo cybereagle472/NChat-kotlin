@@ -271,6 +271,67 @@ class WebRtcEngine private constructor(
         }
     }
 
+    /**
+     * A fresh offer on the connection that already exists — the ICE restart.
+     *
+     * Wi-Fi → cellular, a NAT binding that expired, a router reboot: the media path is gone but the
+     * call is not. A restart offer carries new ICE credentials over the existing peer connection,
+     * so the same call, the same audio track and the same camera continue on a new path instead of
+     * being hung up and dialled again. This is what a phone call does when it re-registers.
+     */
+    suspend fun createRestartOffer(): JsonObject? = withWorker {
+        val pc = peerConnection ?: return@withWorker null
+        if (pc.signalingState() != PeerConnection.SignalingState.STABLE) return@withWorker null
+        val restart = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+        }
+        val offer = pc.createOfferSuspending(restart) ?: return@withWorker null
+        if (!pc.setLocalDescriptionSuspending(offer)) return@withWorker null
+        sdpJson("offer", offer.description)
+    }
+
+    /** The other side restarted ICE: take its offer and answer it, on the same connection. */
+    suspend fun acceptRestartOffer(offer: JsonObject): JsonObject? = withWorker {
+        val pc = peerConnection ?: return@withWorker null
+        val remote = offer.toSessionDescription() ?: return@withWorker null
+        if (!pc.setRemoteDescriptionSuspending(remote)) {
+            Log.w(TAG, "restart offer could not be applied")
+            return@withWorker null
+        }
+        remoteDescriptionSet = true
+        flushPendingCandidates(pc)
+        val answer = pc.createAnswerSuspending() ?: return@withWorker null
+        if (!pc.setLocalDescriptionSuspending(answer)) return@withWorker null
+        sdpJson("answer", answer.description)
+    }
+
+    /**
+     * Spends the camera's budget according to the line: full quality on a good network, a small
+     * picture on a bad one — instead of a 720p stream that arrives as a slideshow.
+     * 0 = good, 1 = fair, 2 = poor.
+     */
+    fun applyVideoQuality(level: Int) {
+        if (!isVideo) return
+        val (maxKbps, scale) = when (level) {
+            2 -> 120 to 4.0
+            1 -> 400 to 2.0
+            else -> 1_400 to 1.0
+        }
+        worker.execute {
+            runCatching {
+                val pc = peerConnection ?: return@execute
+                pc.senders.forEach { sender ->
+                    val params = sender.parameters ?: return@forEach
+                    params.encodings.forEach { encoding ->
+                        encoding.maxBitrateBps = maxKbps * 1000
+                        encoding.scaleResolutionDownBy = scale
+                    }
+                    runCatching { sender.setParameters(params) }
+                }
+            }.onFailure { Log.w(TAG, "video budget could not be applied", it) }
+        }
+    }
+
     /** Adds a relayed candidate, or queues it until this side can accept it. */
     fun addRemoteCandidate(candidate: JsonObject) {
         val parsed = runCatching {
@@ -454,8 +515,10 @@ class WebRtcEngine private constructor(
         )
     }
 
-    private fun PeerConnection.createOfferSuspending(): SessionDescription? = waitForSdp { observer ->
-        createOffer(observer, MediaConstraints())
+    private fun PeerConnection.createOfferSuspending(
+        constraints: MediaConstraints = MediaConstraints()
+    ): SessionDescription? = waitForSdp { observer ->
+        createOffer(observer, constraints)
     }
 
     private fun PeerConnection.createAnswerSuspending(): SessionDescription? = waitForSdp { observer ->
