@@ -376,20 +376,20 @@ class RemoteCallRepository(
             }
             if (callEngine == null) {
                 abort("This device can't make calls")
-                return@launch
+                return@safeCallLaunch
             }
             engine = callEngine
             val offer = callEngine.createOffer(ice)
             if (offer == null) {
                 abort("Couldn't start the call — check microphone/camera access")
-                return@launch
+                return@safeCallLaunch
             }
             val id = runCatching {
                 api.startCall(personId, if (video) "video" else "audio", offer).call?.id
             }.getOrNull()
             if (id == null) {
                 abort("Couldn't start the call — check your connection")
-                return@launch
+                return@safeCallLaunch
             }
             callId = id
             terminated = false
@@ -397,7 +397,7 @@ class RemoteCallRepository(
             // Hung up while the offer was being built: nothing to show, tell the server we gave up.
             if (_active.value == null) {
                 runCatching { api.endCall(id, "missed", 0L) }
-                return@launch
+                return@safeCallLaunch
             }
             _active.value = (_active.value ?: ActiveCall(
                 id = id,
@@ -429,7 +429,7 @@ class RemoteCallRepository(
             if (offer == null) {
                 NcToaster.show("This call's setup didn't arrive — ask them to call again")
                 decline()
-                return@launch
+                return@safeCallLaunch
             }
             val callEngine = withContext(Dispatchers.Default) {
                 WebRtcEngine.create(context, call.isVideo, listener)
@@ -437,7 +437,7 @@ class RemoteCallRepository(
             if (callEngine == null) {
                 NcToaster.show("This device can't make calls")
                 decline()
-                return@launch
+                return@safeCallLaunch
             }
             engine = callEngine
             _active.value = call.copy(state = CallState.Connecting, startedAt = 0L)
@@ -449,7 +449,7 @@ class RemoteCallRepository(
                 _active.value = call.copy(state = CallState.Ended, note = "Couldn't connect")
                 runCatching { api.endCall(call.id, "ended", 0L) }
                 scheduleDismiss()
-                return@launch
+                return@safeCallLaunch
             }
             val ok = runCatching { api.answerCall(call.id, answer) }.isSuccess
             if (!ok) {
@@ -457,7 +457,7 @@ class RemoteCallRepository(
                 closeMedia()
                 _active.value = null
                 refresh()
-                return@launch
+                return@safeCallLaunch
             }
             callId = call.id
             terminated = false
