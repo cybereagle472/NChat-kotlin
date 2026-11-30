@@ -1,23 +1,17 @@
-run 46286736993, attempt 1, Android API 34 — the step with the emulator: skipped
+run 46361264726, attempt 1, Android API 34 — the step with the emulator: skipped
 0 tests, 0 failed, 0 skipped on Android API 34
 
 --- device-build.log
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ConversationScreen.kt:366:59 Type mismatch: inferred type is Uri? but Uri was expected
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ConversationScreen.kt:370:46 Type mismatch: inferred type is Uri? but Uri was expected
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ConversationScreen.kt:378:59 Type mismatch: inferred type is Uri? but Uri was expected
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ConversationScreen.kt:2591:33 Too many arguments for public abstract operator fun invoke(): Unit defined in kotlin.Function0
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/MessageBubble.kt:322:31 Type mismatch: inferred type is Any but () -> Unit was expected
 > Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ConversationScreen.kt:366:59 Type mismatch: inferred type is Uri? but Uri was expected
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ConversationScreen.kt:370:46 Type mismatch: inferred type is Uri? but Uri was expected
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ConversationScreen.kt:378:59 Type mismatch: inferred type is Uri? but Uri was expected
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ConversationScreen.kt:2591:33 Too many arguments for public abstract operator fun invoke(): Unit defined in kotlin.Function0
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/MessageBubble.kt:322:31 Type mismatch: inferred type is Any but () -> Unit was expected
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatBackdrop.kt:172:27 Cannot find a parameter with this name: dx
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatBackdrop.kt:172:60 Cannot find a parameter with this name: dy
 > Task :app:compileSmokeKotlin FAILED
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatBackdrop.kt:172:27 Cannot find a parameter with this name: dx
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatBackdrop.kt:172:60 Cannot find a parameter with this name: dy
 FAILURE: Build completed with 2 failures.
 * What went wrong:
 * What went wrong:
-BUILD FAILED in 1m 26s
+BUILD FAILED in 1m 44s
 …
 	at org.gradle.internal.execution.steps.CaptureStateBeforeExecutionStep.execute(CaptureStateBeforeExecutionStep.java:71)
 	at org.gradle.internal.execution.steps.CaptureStateBeforeExecutionStep.execute(CaptureStateBeforeExecutionStep.java:45)
@@ -137,8 +131,8 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 
 ==============================================================================
 
-BUILD FAILED in 1m 26s
-62 actionable tasks: 22 executed, 40 from cache
+BUILD FAILED in 1m 44s
+62 actionable tasks: 29 executed, 33 from cache
 
 --- still running on the build machine when this was written
-   2505      75 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
+   2525      87 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
