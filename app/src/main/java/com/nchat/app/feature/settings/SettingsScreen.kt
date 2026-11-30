@@ -319,8 +319,8 @@ fun SettingsScreen(
                                 title = "Call compatibility mode",
                                 subtitle = "On — video uses software encoding after a crash. Tap to reset.",
                                 onClick = {
-                                    CallSafeMode.disable(context)
-                                    compatibilityTick = !compatibilityTick
+                                    com.nchat.app.data.calls.CallSafeMode.disable(context)
+                                    compatibilityTick += 1
                                     NcToaster.show("Calling will try the normal path again")
                                 }
                             )
