@@ -3,6 +3,7 @@ package com.nchat.app
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.nchat.app.core.diagnostics.ExitReasons
 import com.nchat.app.core.util.CrashLog
 import com.nchat.app.data.ServiceLocator
 
@@ -24,6 +25,12 @@ class NChatApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        // A process can die below Java (a native crash inside libwebrtc, an ANR, the low-memory
+        // killer) and then nothing of ours runs. Android keeps that record; this hands it to the
+        // crash screen, so "it just closed" becomes a reason and a time.
+        runCatching {
+            ExitReasons.takeUnreported(this)?.let { CrashLog.noteText("previous exit", it) }
+        }
         ServiceLocator.init(this)
         // End-to-end encryption: confirm this phone's public keys with the server. Somebody
         // who was already signed in when this version arrived registers here for the first

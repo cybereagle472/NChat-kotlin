@@ -51,6 +51,23 @@ object CrashLog {
         runCatching { record(appContext, where, error) }
     }
 
+    /**
+     * Record a note that is not a Java exception — today, why Android closed the process last time
+     * (see [com.nchat.app.core.diagnostics.ExitReasons]). Shown by the same report screen, because
+     * a phone that cannot run `adb logcat` has no other way to tell us.
+     */
+    fun noteText(where: String, text: String) {
+        runCatching { android.util.Log.e("NChatCrash", "$where\n$text") }
+        val ctx = appContext ?: return
+        runCatching {
+            val target = file(ctx)
+            target.parentFile?.mkdirs()
+            target.writeText(text)
+            val external = ctx.getExternalFilesDir(null)
+            if (external != null) File(external, FILE_NAME).writeText(text)
+        }
+    }
+
     /** The text of the last recorded failure, or `null` when there is nothing to show. */
     fun read(context: Context): String? = runCatching {
         val file = file(context)

@@ -1,17 +1,15 @@
-run 46361264726, attempt 1, Android API 34 — the step with the emulator: skipped
+run 46390705745, attempt 1, Android API 34 — the step with the emulator: skipped
 0 tests, 0 failed, 0 skipped on Android API 34
 
 --- device-build.log
 > Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatBackdrop.kt:172:27 Cannot find a parameter with this name: dx
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatBackdrop.kt:172:60 Cannot find a parameter with this name: dy
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/calls/GroupCallSession.kt:147:38 Unresolved reference: PeerConnectionFactory
 > Task :app:compileSmokeKotlin FAILED
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatBackdrop.kt:172:27 Cannot find a parameter with this name: dx
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatBackdrop.kt:172:60 Cannot find a parameter with this name: dy
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/calls/GroupCallSession.kt:147:38 Unresolved reference: PeerConnectionFactory
 FAILURE: Build completed with 2 failures.
 * What went wrong:
 * What went wrong:
-BUILD FAILED in 1m 44s
+BUILD FAILED in 1m 20s
 …
 	at org.gradle.internal.execution.steps.CaptureStateBeforeExecutionStep.execute(CaptureStateBeforeExecutionStep.java:71)
 	at org.gradle.internal.execution.steps.CaptureStateBeforeExecutionStep.execute(CaptureStateBeforeExecutionStep.java:45)
@@ -131,8 +129,8 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 
 ==============================================================================
 
-BUILD FAILED in 1m 44s
-62 actionable tasks: 29 executed, 33 from cache
+BUILD FAILED in 1m 20s
+62 actionable tasks: 32 executed, 30 from cache
 
 --- still running on the build machine when this was written
-   2525      87 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
+   2504      68 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1

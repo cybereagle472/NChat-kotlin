@@ -19,6 +19,12 @@
          so messages arrive while the app is closed. `dataSync` is the type that matches "keeping
          the user's own data up to date". -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- The call screen's proximity lock (screen off at the ear) — see CallOverlay. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- A call is a foreground job with the microphone (and camera) in use. Without these two,
+         Android 14 refuses the service and closes the app instead. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Optional, asked for through the system dialog only when the user taps the row in
          Settings ▸ Notifications. Nothing works differently if it is refused, it just gets
@@ -105,6 +111,12 @@
             android:name=".data.push.BackgroundSyncService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- The call's claim on the microphone and camera — see CallService. -->
+        <service
+            android:name=".data.calls.CallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|camera" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

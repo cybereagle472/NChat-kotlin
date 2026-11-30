@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -30,9 +31,6 @@ import com.nchat.app.R
 import com.nchat.app.core.designsystem.NcTheme
 import com.nchat.app.data.local.Wallpaper
 import com.nchat.app.data.local.WallpaperArt
-import kotlin.math.PI
-import kotlin.math.sin
-import kotlin.random.Random
 
 /**
  * The background of an opened 1:1 or group chat — the owner's own design, not a stock pattern.
@@ -59,7 +57,18 @@ fun ChatBackdrop(wallpaper: Wallpaper, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(wallpaper.brush())
+            .background(
+                when (wallpaper.art) {
+                    // The web draws the mesh on a clean sheet, not on a gradient: white in light,
+                    // a deep violet-black in dark. Anything tinted behind it changes its character.
+                    WallpaperArt.LowPoly -> if (dark) {
+                        Brush.verticalGradient(listOf(Color(0xFF0D0918), Color(0xFF120C22)))
+                    } else {
+                        Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFFBF8FF)))
+                    }
+                    else -> wallpaper.brush()
+                }
+            )
     ) {
         when (wallpaper.art) {
             WallpaperArt.LowPoly -> LowPolyMesh(dark = dark)
@@ -139,25 +148,56 @@ private fun PatternArt(dark: Boolean) {
 
 // --------------------------------------------------------------------------------------- low poly
 
-private class Facet(val path: Path, val color: Color, val alpha: Float, val delay: Float)
-
 /**
- * One seeded mesh, built once per theme and then only drawn.
+ * The low-poly field, redrawn as the one on nchat-friends rather than "something low-poly".
  *
- * The paths live in a fixed 1080 × 1920 design space so a frame costs a scale and 64 `drawPath`
- * calls — no allocations, no layout, no bitmap. `remember` keys on [dark] only: rotating the phone
- * reshapes the mesh through the draw-time scale, it does not rebuild it.
+ * The owner, after 1.0.81: *"yes it's there but not exactly like it was in the nchat-friends"*. The
+ * web version is not a mood board — it is a specific construction, and every number here is copied
+ * from `src/components/LowPolyBackground.tsx`:
+ *
+ *  * a **10 × 8** jittered grid, interior points nudged by up to 0.75 of a cell, **edge points not
+ *    nudged**, each cell split by a randomly flipped diagonal → 160 facets, not 64;
+ *  * the same seeded generator (mulberry32, seed 7), so this is the *same mesh* the website draws,
+ *    not a look-alike;
+ *  * the web's palette — violet-400/500/600, purple-400/500, fuchsia-400/500 and white;
+ *  * base opacity 0.07–0.23 rising to at most 0.4, each facet breathing on its own 6–13 s clock
+ *    with a 0–9 s delay, instead of one global sine;
+ *  * the 800 × 640 mesh drawn "slice" (cover), oversized to 112% and drifting 55 s at a time, and
+ *  * the fade at the bottom (76% → 94%) that keeps the composer on clean, untextured background.
+ *
+ * The dark version is this app's addition — the same hues, a little stronger, with the white facets
+ * replaced by lavender so they read as facets rather than as grey haze on an OLED.
  */
+private class Facet(
+    val path: Path,
+    val color: Color,
+    val baseAlpha: Float,
+    val peakAlpha: Float,
+    val delayMs: Long,
+    val durationMs: Long,
+    /** Design-space (800 × 640) y of the facet's centre, for the bottom fade. */
+    val centroidY: Float
+)
+
 @Composable
 private fun LowPolyMesh(dark: Boolean) {
     val facets = remember(dark) { buildMesh(dark) }
+
+    // Milliseconds since the mesh appeared, updated once per frame. The frame clock is what the
+    // web's SMIL animations run on too, and it is what makes each facet's own period exact —
+    // a single shared sine could only ever approximate it.
+    val clock = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        var origin = -1L
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { frame ->
+                if (origin < 0) origin = frame
+                clock.longValue = (frame - origin) / 1_000_000L
+            }
+        }
+    }
+
     val transition = rememberInfiniteTransition(label = "lowpoly")
-    val twinkle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(11_000, easing = LinearEasing), RepeatMode.Restart),
-        label = "twinkle"
-    )
     val drift by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -166,14 +206,23 @@ private fun LowPolyMesh(dark: Boolean) {
     )
 
     Canvas(modifier = Modifier.fillMaxSize()) {
+        val now = clock.longValue
+        val base = maxOf(size.width / MESH_WIDTH, size.height / MESH_HEIGHT) * 1.12f
         val sway = drift * 2f - 1f
-        scale(1f + 0.035f * drift, pivot = center) {
-            rotate(0.7f * sway, pivot = center) {
-                translate(left = size.width * 0.016f * sway, top = -size.height * 0.006f * sway) {
-                    val sx = size.width / MESH_WIDTH
-                    val sy = size.height / MESH_HEIGHT
-                    scale(sx, sy, pivot = Offset.Zero) {
-                        drawFacets(facets, twinkle)
+        val offsetX = (size.width - MESH_WIDTH * base) / 2f + size.width * 0.016f * sway
+        val offsetY = (size.height - MESH_HEIGHT * base) / 2f - size.height * 0.006f * sway
+
+        rotate(0.7f * sway, pivot = center) {
+            scale(1f + 0.035f * drift, pivot = center) {
+                translate(left = offsetX, top = offsetY) {
+                    scale(base, base, pivot = Offset.Zero) {
+                        drawFacets(
+                            facets = facets,
+                            nowMs = now,
+                            screenHeight = size.height,
+                            originY = offsetY,
+                            meshScale = base
+                        )
                     }
                 }
             }
@@ -181,71 +230,103 @@ private fun LowPolyMesh(dark: Boolean) {
     }
 }
 
-private fun DrawScope.drawFacets(facets: List<Facet>, phase: Float) {
+/**
+ * One frame: every facet at its own opacity for this millisecond, then the bottom mask applied as a
+ * per-facet alpha rather than an off-screen layer — same result, no saveLayer on a scrolling chat.
+ */
+private fun DrawScope.drawFacets(
+    facets: List<Facet>,
+    nowMs: Long,
+    screenHeight: Float,
+    originY: Float,
+    meshScale: Float
+) {
     for (facet in facets) {
-        // Each facet breathes on its own clock; the band is narrow on purpose so the field reads as
-        // still to the eye while never looking frozen.
-        val wave = 0.5f + 0.5f * sin(phase + facet.delay)
-        drawPath(facet.path, color = facet.color, alpha = facet.alpha * (0.72f + 0.28f * wave))
+        val phase = ((nowMs + facet.delayMs) % facet.durationMs).toFloat() / facet.durationMs
+        val triangle = 1f - kotlin.math.abs(2f * phase - 1f)
+        val alpha = facet.baseAlpha + (facet.peakAlpha - facet.baseAlpha) * triangle
+        val fade = fadeFor(originY + facet.centroidY * meshScale, screenHeight)
+        if (fade <= 0f) continue
+        drawPath(facet.path, color = facet.color, alpha = alpha * fade)
     }
 }
 
-private const val MESH_WIDTH = 1080f
-private const val MESH_HEIGHT = 1920f
+/** 1 above 76% of the height, easing to 0 at 94% — the web's mask-image, in arithmetic. */
+private fun fadeFor(y: Float, spanPx: Float): Float {
+    val start = spanPx * 0.76f
+    val end = spanPx * 0.94f
+    if (y <= start) return 1f
+    if (y >= end) return 0f
+    val t = (y - start) / (end - start)
+    return 1f - t
+}
 
-/**
- * Deterministic, seeded, and touched up by hand: the same mesh every launch.
- *
- * A `Math.random()` mesh is a lottery — one run a tidy field, the next three triangles in a corner.
- * The seed makes this a design. Points are a jittered grid slightly larger than the screen so the
- * drift never reveals an edge; each cell is split into two triangles, and the palette assignment
- * walks the list in a seeded order so neighbours almost never share a colour.
- */
+private const val MESH_WIDTH = 800f
+private const val MESH_HEIGHT = 640f
+private const val COLS = 10
+private const val ROWS = 8
+
+/** mulberry32, the web's generator, so seed 7 produces the same field it does. */
+private class Mulberry32(seed: Int) {
+    private var state = seed
+    fun nextFloat(): Float {
+        state += 0x6D2B79F5
+        var t = state
+        t = (t xor (t ushr 15)) * (1 or t)
+        t += ((t xor (t ushr 7)) * (61 or t)) xor t
+        return ((t xor (t ushr 14)).toLong() and 0xFFFFFFFFL).toFloat() / 4294967296f
+    }
+}
+
 private fun buildMesh(dark: Boolean): List<Facet> {
-    val random = Random(seed = if (dark) 20261130 else 20261129)
-    val palette = if (dark) DARK_PALETTE else LIGHT_PALETTE
+    val random = Mulberry32(7)
+    val fills = if (dark) DARK_FILLS else LIGHT_FILLS
+    val cellW = MESH_WIDTH / COLS
+    val cellH = MESH_HEIGHT / ROWS
 
-    val cols = 5
-    val rows = 9
-    val marginX = 90f
-    val marginY = 120f
-    val stepX = (MESH_WIDTH + marginX * 2) / (cols - 1)
-    val stepY = (MESH_HEIGHT + marginY * 2) / (rows - 1)
-
-    val grid = Array(rows) { row ->
-        Array(cols) { col ->
-            Offset(
-                x = -marginX + col * stepX + (random.nextFloat() - 0.5f) * stepX * 0.42f,
-                y = -marginY + row * stepY + (random.nextFloat() - 0.5f) * stepY * 0.42f
-            )
+    // Interior points are jittered; the border stays square, so the mesh covers the screen to
+    // its edges without a ragged margin showing through when it drifts.
+    val points = Array(ROWS + 1) { row ->
+        Array(COLS + 1) { col ->
+            val onEdge = row == 0 || row == ROWS || col == 0 || col == COLS
+            val jitterX = if (onEdge) 0f else (random.nextFloat() - 0.5f) * cellW * 0.75f
+            val jitterY = if (onEdge) 0f else (random.nextFloat() - 0.5f) * cellH * 0.75f
+            Offset(col * cellW + jitterX, row * cellH + jitterY)
         }
     }
 
-    val facets = ArrayList<Facet>((cols - 1) * (rows - 1) * 2)
-    var index = 0
-    for (row in 0 until rows - 1) {
-        for (col in 0 until cols - 1) {
-            val a = grid[row][col]
-            val b = grid[row][col + 1]
-            val c = grid[row + 1][col]
-            val d = grid[row + 1][col + 1]
-            listOf(
-                listOf(a, b, c),
-                listOf(b, d, c)
-            ).forEach { points ->
-                val paint = palette[index % palette.size]
-                index++
+    val facets = ArrayList<Facet>(COLS * ROWS * 2)
+    for (row in 0 until ROWS) {
+        for (col in 0 until COLS) {
+            val p1 = points[row][col]
+            val p2 = points[row][col + 1]
+            val p3 = points[row + 1][col]
+            val p4 = points[row + 1][col + 1]
+            val flip = random.nextFloat() > 0.5f
+            val triA = if (flip) listOf(p1, p2, p3) else listOf(p1, p2, p4)
+            val triB = if (flip) listOf(p2, p4, p3) else listOf(p1, p4, p3)
+            for (tri in listOf(triA, triB)) {
+                val fill = fills[(random.nextFloat() * fills.size).toInt().coerceIn(0, fills.size - 1)]
+                val base = 0.07f + random.nextFloat() * 0.16f
+                val peak = minOf(0.4f, base + 0.16f + random.nextFloat() * 0.12f)
+                val delay = (random.nextFloat() * 9f * 1000f).toLong()
+                val duration = ((6f + random.nextFloat() * 7f) * 1000f).toLong()
                 val path = Path().apply {
-                    moveTo(points[0].x, points[0].y)
-                    lineTo(points[1].x, points[1].y)
-                    lineTo(points[2].x, points[2].y)
+                    moveTo(tri[0].x, tri[0].y)
+                    lineTo(tri[1].x, tri[1].y)
+                    lineTo(tri[2].x, tri[2].y)
                     close()
                 }
+                val centroidY = (tri[0].y + tri[1].y + tri[2].y) / 3f
+                val lift = if (dark) 1.3f else 1f
                 facets += Facet(
                     path = path,
-                    color = paint.first,
-                    alpha = paint.second,
-                    delay = random.nextFloat() * (2f * PI.toFloat())
+                    color = fill,
+                    baseAlpha = minOf(0.5f, base * lift),
+                    peakAlpha = minOf(0.55f, peak * lift),
+                    delayMs = delay,
+                    durationMs = duration,
+                    centroidY = centroidY
                 )
             }
         }
@@ -253,32 +334,26 @@ private fun buildMesh(dark: Boolean): List<Facet> {
     return facets
 }
 
-/**
- * Light: white facets over a lilac field, with violet and fuchsia at low opacity. The mesh is a
- * texture, not a picture — if it wins against a bubble, it is too strong.
- */
-private val LIGHT_PALETTE = listOf(
-    Color(0xFFFFFFFF) to 0.52f,
-    Color(0xFFA78BFA) to 0.20f,
-    Color(0xFFC4B5FD) to 0.26f,
-    Color(0xFFE879F9) to 0.10f,
-    Color(0xFFFFFFFF) to 0.34f,
-    Color(0xFF8B5CF6) to 0.14f,
-    Color(0xFFDDD6FE) to 0.30f,
-    Color(0xFFF0ABFC) to 0.12f
+/** The web's `THEME_FILLS`, in the same order — the same seed walks them the same way. */
+private val LIGHT_FILLS = listOf(
+    Color(0xFFA78BFA), // violet-400
+    Color(0xFF8B5CF6), // violet-500
+    Color(0xFF7C3AED), // violet-600
+    Color(0xFFC084FC), // purple-400
+    Color(0xFFA855F7), // purple-500
+    Color(0xFFE879F9), // fuchsia-400
+    Color(0xFFD946EF), // fuchsia-500
+    Color(0xFFFFFFFF)
 )
 
-/**
- * Dark: deep indigo and violet facets, a little white so the field has depth rather than reading as
- * a flat black. Alphas are lower than in light mode — on an OLED a bright facet is a glare.
- */
-private val DARK_PALETTE = listOf(
-    Color(0xFF7C3AED) to 0.20f,
-    Color(0xFF1E1B4B) to 0.55f,
-    Color(0xFFA855F7) to 0.13f,
-    Color(0xFF312E81) to 0.45f,
-    Color(0xFFFFFFFF) to 0.045f,
-    Color(0xFFC084FC) to 0.10f,
-    Color(0xFF4C1D95) to 0.28f,
-    Color(0xFFE879F9) to 0.07f
+/** Dark keeps every hue; white becomes lavender, or it would read as grey fog on an OLED. */
+private val DARK_FILLS = listOf(
+    Color(0xFFA78BFA),
+    Color(0xFF8B5CF6),
+    Color(0xFF7C3AED),
+    Color(0xFFC084FC),
+    Color(0xFFA855F7),
+    Color(0xFFE879F9),
+    Color(0xFFD946EF),
+    Color(0xFFDDD6FE)
 )
