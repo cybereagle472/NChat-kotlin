@@ -190,7 +190,7 @@ class ConversationTimelineTest {
         val later = locked("l4", 2 * day + 20)
         val page = timeline(listOf(l2, l3, readable, later))
         assertEquals("no two rows share a key", page.size, page.map { it.key }.toSet().size)
-        assertEquals("one row per message", 4, page.count { it is TimelineItem.Locked })
+        assertEquals("one row per waiting message (three of the four)", 3, page.count { it is TimelineItem.Locked })
 
         // An older page arrives: older messages are new rows above, and every row that was
         // already on screen keeps the key it had, so the list does not jump.
@@ -204,7 +204,7 @@ class ConversationTimelineTest {
                 more[more.indexOfMessage(id)].key
             )
         }
-        assertEquals(6, more.count { it is TimelineItem.Locked })
+        assertEquals(5, more.count { it is TimelineItem.Locked })
     }
 
     @Test
