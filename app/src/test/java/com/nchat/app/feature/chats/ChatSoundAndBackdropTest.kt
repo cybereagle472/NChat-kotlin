@@ -128,7 +128,13 @@ class ChatSoundAndBackdropTest {
         )
         val backdrop = source("feature/chats/ChatBackdrop.kt")
         assertTrue(backdrop.contains("private fun LowPolyMesh(dark: Boolean)"))
-        assertTrue(backdrop.contains("if (dark) DARK_PALETTE else LIGHT_PALETTE"))
+        // The mesh is the one from nchat-friends, not a look-alike: same seed, same grid, same
+        // opacity band, and the fade that keeps the composer on clean background.
+        assertTrue(backdrop.contains("Mulberry32(7)"))
+        assertTrue(backdrop.contains("private const val COLS = 10"))
+        assertTrue(backdrop.contains("private const val ROWS = 8"))
+        assertTrue(backdrop.contains("0.07f + random.nextFloat() * 0.16f"))
+        assertTrue(backdrop.contains("fadeFor(originY + facet.centroidY * meshScale, screenHeight)"))
         assertTrue("each picture preset gets a light and a dark base", store.contains("WallpaperArt.Birds"))
         assertTrue(store.contains("WallpaperArt.Blossom"))
         assertTrue(store.contains("WallpaperArt.Flowers"))

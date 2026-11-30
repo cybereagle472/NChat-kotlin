@@ -429,6 +429,14 @@ fun NotificationsPane(
     onBackgroundChange: (Boolean) -> Unit,
     onBatterySettings: () -> Unit
 ) {
+    // The tones live on this page as well as being played by it — a sound setting that cannot
+    // choose the sound sends the user hunting through another screen (owner, 2026-11-30).
+    val ringtoneRes by ServiceLocator.sounds.ringtone.collectAsState()
+    val notificationRes by ServiceLocator.sounds.notification.collectAsState()
+    val chatSounds by ServiceLocator.sounds.chatSounds.collectAsState()
+    val previewContext = androidx.compose.ui.platform.LocalContext.current
+    DisposableEffect(Unit) { onDispose { TonePreview.stop() } }
+
     SettingsPaneScaffold(
         title = "Notifications",
         subtitle = "Messages, calls, sounds",
@@ -458,8 +466,22 @@ fun NotificationsPane(
                     title = "Calls",
                     subtitle = "Ring for incoming voice and video calls",
                     checked = settings.calls,
-                    onCheckedChange = onCallsChange,
-                    last = true
+                    onCheckedChange = onCallsChange
+                )
+                HorizontalDivider(color = NcTheme.extra.sectionBorder)
+                SoundToneRow(
+                    title = "Ringtone",
+                    subtitle = "NChat's own ring. Tap a tone to hear it.",
+                    options = listOf(
+                        com.nchat.app.R.raw.ringtone_1 to "Ring 1",
+                        com.nchat.app.R.raw.ringtone_2 to "Ring 2"
+                    ),
+                    selected = ringtoneRes,
+                    onPick = { res ->
+                        ServiceLocator.sounds.setRingtone(res)
+                        TonePreview.play(previewContext, res)
+                        ServiceLocator.notifications.rebuildSoundChannels()
+                    }
                 )
             }
         }
@@ -494,6 +516,32 @@ fun NotificationsPane(
                     checked = settings.sound,
                     onCheckedChange = onSoundChange
                 )
+                HorizontalDivider(color = NcTheme.extra.sectionBorder)
+                SoundToneRow(
+                    title = "Message tone",
+                    subtitle = "For a new message when the chat is not open.",
+                    options = listOf(
+                        com.nchat.app.R.raw.notification_1 to "Tone 1",
+                        com.nchat.app.R.raw.notification_2 to "Tone 2"
+                    ),
+                    selected = notificationRes,
+                    onPick = { res ->
+                        ServiceLocator.sounds.setNotification(res)
+                        TonePreview.play(previewContext, res)
+                        ServiceLocator.notifications.rebuildSoundChannels()
+                    }
+                )
+                HorizontalDivider(color = NcTheme.extra.sectionBorder)
+                SoundToggleRow(
+                    title = "Sounds in chats",
+                    subtitle = "A soft pop when a message arrives in the open chat, and one for your own message.",
+                    checked = chatSounds,
+                    onChange = { on ->
+                        ServiceLocator.sounds.setChatSounds(on)
+                        ChatSounds.setEnabled(on)
+                    }
+                )
+                HorizontalDivider(color = NcTheme.extra.sectionBorder)
                 SwitchRow(
                     title = "Vibrate",
                     subtitle = "Buzz when a message arrives",
@@ -837,16 +885,9 @@ fun ChatsPane(onBack: () -> Unit) {
     val selected by store.selection.collectAsState()
     val current = com.nchat.app.data.local.Wallpaper.entries
         .firstOrNull { it.id == selected } ?: com.nchat.app.data.local.Wallpaper.Default
-    val ringtoneRes by ServiceLocator.sounds.ringtone.collectAsState()
-    val notificationRes by ServiceLocator.sounds.notification.collectAsState()
-    val chatSounds by ServiceLocator.sounds.chatSounds.collectAsState()
-    val previewContext = androidx.compose.ui.platform.LocalContext.current
-    // Leaving the page must not leave a tone playing behind the next screen.
-    DisposableEffect(Unit) { onDispose { TonePreview.stop() } }
-
     SettingsPaneScaffold(
         title = "Chats",
-        subtitle = "Wallpaper and sounds",
+        subtitle = "Wallpaper for every conversation",
         onBack = onBack
     ) {
         item(key = "preview") {
@@ -922,52 +963,6 @@ fun ChatsPane(onBack: () -> Unit) {
                             }
                         }
                     }
-                }
-            }
-        }
-
-        item(key = "sounds") {
-            PaneSection(title = "Sounds") {
-                Column {
-                    SoundToneRow(
-                        title = "Call ringtone",
-                        subtitle = "Rings for voice and video calls. Tap a tone to hear it.",
-                        options = listOf(
-                            com.nchat.app.R.raw.ringtone_1 to "Ring 1",
-                            com.nchat.app.R.raw.ringtone_2 to "Ring 2"
-                        ),
-                        selected = ringtoneRes,
-                        onPick = { res ->
-                            ServiceLocator.sounds.setRingtone(res)
-                            TonePreview.play(previewContext, res)
-                            ServiceLocator.notifications.rebuildSoundChannels()
-                        }
-                    )
-                    HorizontalDivider(color = NcTheme.extra.sectionBorder)
-                    SoundToneRow(
-                        title = "Message tone",
-                        subtitle = "For a new message when the chat is not open.",
-                        options = listOf(
-                            com.nchat.app.R.raw.notification_1 to "Tone 1",
-                            com.nchat.app.R.raw.notification_2 to "Tone 2"
-                        ),
-                        selected = notificationRes,
-                        onPick = { res ->
-                            ServiceLocator.sounds.setNotification(res)
-                            TonePreview.play(previewContext, res)
-                            ServiceLocator.notifications.rebuildSoundChannels()
-                        }
-                    )
-                    HorizontalDivider(color = NcTheme.extra.sectionBorder)
-                    SoundToggleRow(
-                        title = "Sounds in chats",
-                        subtitle = "A soft pop when a message arrives in the open chat, and one for your own message.",
-                        checked = chatSounds,
-                        onChange = { on ->
-                            ServiceLocator.sounds.setChatSounds(on)
-                            ChatSounds.setEnabled(on)
-                        }
-                    )
                 }
             }
         }
