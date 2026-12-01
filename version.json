@@ -1,9 +1,9 @@
 {
-  "versionCode": 94,
-  "versionName": "1.0.86",
-  "releaseTag": "nchat-v1.0.86",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.86/nchat-ui-lab.apk",
+  "versionCode": 95,
+  "versionName": "1.0.87",
+  "releaseTag": "nchat-v1.0.87",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.87/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.86 returns calling to the shape that worked on your phone, and removes the component that kept closing it.\n\n- The call no longer runs inside a foreground service. That service is what Android killed the app over, twice. Versions 1.0.76 to 1.0.81 had no such service and called fine on the same phone.\n- What the call still has: the microphone, a wake lock that keeps the CPU awake so media does not stall, and an ongoing-call line in the notification shade with an End button. None of these can make Android close the app.\n- Every event the media engine reports back to the app is now guarded, so a failure in call handling is a recorded line instead of a closed app.\n- If the app does ever close, the crash report is copied to your clipboard automatically the next time you open NChat: just paste it in the chat.\n- New automated tests pin all of this, and one of them starts the media engine on a real Android runtime on both emulators.\n\nPackage identity and the verified signing key are unchanged."
+  "releaseNotes": "NChat 1.0.87 fixes calling at the cause, not at the symptom.\n\n- The call screen no longer opens before the media engine exists. That order was the 1.0.81 order, and 1.0.81 called fine on your phone; 1.0.82 changed it, and calls have been dying since.\n- Android 10 and older now start with the conservative media path on the very first call: software video encoding, and the camera opens only after the line is live. No vendor encoder, no camera during setup.\n- If the app ever ends during a call again, the next launch shows exactly which step it died on. That is what was missing: on Android 10 Android keeps no exit record, so the report stayed empty.\n- The ongoing-call line and the wake lock stay; nothing else about chatting, tones, backgrounds or settings changed.\n\nPackage identity and the verified signing key are unchanged."
 }

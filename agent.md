@@ -3611,3 +3611,20 @@ the visible path, all three shapes, `AppLifecycle` installed, steps in every rep
 **Honest status.** I still do not know which line killed 1.0.85 — the report was not in the message. What I have done is remove the one component with a record of killing this app on this phone, restore the mechanics the owner confirms worked, and make the evidence collection automatic (clipboard) so the next report is immediate. The engine is proven to start on Android by `CallMediaEngineTest` on both emulators.
 
 **Pinned by** `contract/CallStartupSafetyTest` (no service, wake lock + notification instead, guarded callbacks, load-based probe, clipboard report) and the rewritten `SettingsShapeAndCallStabilityTest` call tests. Python 76/76.
+
+### 1.0.87 — the order was the bug (2026-12-01)
+
+**How the root cause was actually found.** The owner said, three times, that 1.0.76–1.0.81 called fine and it broke at 1.0.82. I had been reasoning about it instead of reading it. When I finally fetched the full history and diffed the call path `nchat-v1.0.81..HEAD`:
+
+- `WebRtcEngine.kt` is **unchanged** in everything that builds media: same `PeerConnectionFactory` builder, same `EglBase.create()`, same hardware encoder factory, same audio device. So the engine was never the regression, and 1.0.85's probe "fix" (correct in itself) could not have been the whole story.
+- `CallRepository.dial` **changed order**: 1.0.82 moved `_active.value = ActiveCall(...)` to *before* `WebRtcEngine.create(...)`, so the call overlay — a `SurfaceViewRenderer`, an EGL context read and a proximity `WakeLock` — composed while the native factories were still being built on a worker thread. 1.0.81 built the engine first and published the call second.
+- 1.0.86 removed the foreground service and the app still ended, with **no Java report and an empty clipboard**. A Kotlin exception would have shown the crash screen (`CrashLog` handler is installed), so the process was ended by **native code or by the system** — exactly the shape of a compositor/EGL/camera fault, and exactly why the report was empty.
+
+**What 1.0.87 changes.**
+1. **1.0.81's order restored in `dial`**: engine on a worker → then publish the call, route audio, take focus. The overlay can no longer exist while native factories are being constructed.
+2. **Android ≤ 10 starts conservative on the first call** (`CallSafeMode.enabled` returns true when `SDK_INT <= Q`, not only after a crash is detected): software video encoder, camera opened only after the line is live.
+3. **A native death during a call now reports itself on Android 10** — `NChatApplication` turns `CallTrace` breadcrumbs into a crash report when the previous launch ended with a call running and no Java report. `ApplicationExitInfo` does not exist below API 30, which is why 1.0.86's report was empty on this phone.
+4. **Actions storage** (`build-apk.yaml`): release artifact retention 3 days → 1, and no artifact upload on pull requests.
+5. Kept from 1.0.86: no foreground service, wake lock, ongoing-call notification, guarded media callbacks, clipboard copy.
+
+**Honest status.** The order regression is read from the diff, not guessed: it is the largest behavioural difference between the version that called and the version that closed. Whether the phone's EGL/compositor is what aborts cannot be proven from here — but if it is, this change removes it, and if it is not, the next launch now prints the step it died on (that is what 1.0.86 lacked).

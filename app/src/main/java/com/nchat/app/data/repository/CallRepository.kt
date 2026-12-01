@@ -548,18 +548,6 @@ class RemoteCallRepository(
              */
             com.nchat.app.core.diagnostics.CallTrace.callStarted()
             com.nchat.app.core.diagnostics.CallTrace.step("dial: preparing $name (video=$video)")
-            _active.value = ActiveCall(
-                id = "",
-                peerId = personId,
-                peerName = name,
-                peerAvatarUrl = avatarUrl,
-                isVideo = video,
-                incoming = false,
-                state = CallState.Ringing,
-                speakerOn = video
-            )
-            applyAudioRoute(video)
-            requestAudioFocus()
 
             fun abort(message: String) {
                 closeMedia()
@@ -587,6 +575,32 @@ class RemoteCallRepository(
                 voiceOnly
             } else {
                 null
+            }
+            if (callEngine != null) {
+                /*
+                 * The screen goes up **after** the engine exists — this is the 1.0.81 order, and it
+                 * is deliberate. 1.0.82 began composing the call overlay before the media engine was
+                 * built, which put a video surface, an EGL context read and a proximity lock on
+                 * screen while the native factories were still being constructed. Nothing in Kotlin
+                 * reported a fault, because there was no Kotlin fault: the process simply ended.
+                 * Building first and publishing second is the sequence that worked on this phone,
+                 * and the tap still feels immediate — the heavy work is on a worker thread, and the
+                 * overlay appears as soon as it is done.
+                 */
+                engine = callEngine
+                com.nchat.app.core.diagnostics.CallTrace.step("dial: engine ready, opening the screen")
+                _active.value = ActiveCall(
+                    id = "",
+                    peerId = personId,
+                    peerName = name,
+                    peerAvatarUrl = avatarUrl,
+                    isVideo = effectiveVideo,
+                    incoming = false,
+                    state = CallState.Ringing,
+                    speakerOn = effectiveVideo
+                )
+                applyAudioRoute(effectiveVideo)
+                requestAudioFocus()
             }
             if (callEngine == null) {
                 com.nchat.app.core.util.CrashLog.noteText(

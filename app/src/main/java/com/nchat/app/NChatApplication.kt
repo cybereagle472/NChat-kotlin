@@ -47,6 +47,32 @@ class NChatApplication : Application(), ImageLoaderFactory {
                 com.nchat.app.core.diagnostics.CallTrace.callEnded()
             }
         }
+        /*
+         * Android 10 and older have no `ApplicationExitInfo`, so the block above never runs there —
+         * and that is the phone this matters on: 1.0.86 died in a call and the crash screen was empty,
+         * the clipboard had nothing to copy. The breadcrumbs CallTrace writes as each step happens
+         * survive a native abort, so this is the only place that can turn "it closed" into "it closed
+         * while opening the camera" on those versions. Nothing is sent anywhere.
+         */
+        runCatching {
+            val trace = com.nchat.app.core.diagnostics.CallTrace
+            if (trace.wasCallRunning() && CrashLog.read(this) == null) {
+                CrashLog.noteText(
+                    "The app ended during a call",
+                    "No Java error was recorded, so the process was ended by native code or by the " +
+                        "system, not by a Kotlin exception.\n\n" +
+                        "android: ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})\n" +
+                        "device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n\n" +
+                        "steps before it ended:\n" +
+                        (trace.lastSteps() ?: "(none recorded)")
+                )
+                com.nchat.app.data.calls.CallSafeMode.enable(
+                    this,
+                    "the app ended during a call on this phone"
+                )
+            }
+            trace.callEnded()
+        }
         ServiceLocator.init(this)
         // End-to-end encryption: confirm this phone's public keys with the server. Somebody
         // who was already signed in when this version arrived registers here for the first
