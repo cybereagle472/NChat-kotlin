@@ -122,6 +122,19 @@ class CallStartupSafetyTest {
     }
 
     @Test
+    fun theMediaLibraryIsPinnedToAnAndroidTenEraBuild() {
+        val gradle = read("app/build.gradle")
+        assertTrue(
+            "the newest generation ends the process on this ROM — see the owner's trace",
+            gradle.contains("io.github.webrtc-sdk:android:125.6422.07")
+        )
+        assertTrue(
+            "and the report says where the library was loaded from",
+            engine.contains("libs: loaded from the apk") && engine.contains("libs: loaded from disk")
+        )
+    }
+
+    @Test
     fun aPhoneThatCannotDoVideoStillCalls() {
         val safe = read("app/src/main/java/com/nchat/app/data/calls/CallSafeMode.kt")
         assertTrue("the phone's inability is remembered", safe.contains("fun videoDisabled("))

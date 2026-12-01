@@ -3649,3 +3649,21 @@ Every one stops at `engine: start`, i.e. **inside `WebRtcFactory.ensure` / `WebR
 - **If a video call is what ends the app, that is remembered** (`CallSafeMode.disableVideo`) and video becomes a voice call with one quiet sentence — outgoing and incoming. A call that connects without a picture is a call; one that closes the app is not.
 
 **Also noted from the reports:** all three traces say `safe=false`, so they predate 1.0.87's `SDK_INT <= Q` rule — 1.0.87's conservative path was never actually exercised on the phone. That is worth remembering before attributing anything to it.
+
+### 1.0.89 — the trace narrowed to one line inside the library (2026-12-01)
+
+**The report that settled it** (TECNO KD7, Android 10, version 1.0.88):
+
+```
+13:45:48  dial: preparing USA (video=false)
+13:45:59  engine: start (video=false, safe=true)
+13:46:00  ensure: android globals      <- and nothing after it
+```
+
+`ensure: android globals` is written immediately **before** `PeerConnectionFactory.initialize(...)`; the next step is written when it returns. So the process is ended *inside the library's own initialisation*, on a **voice** call, one second after start.
+
+**Version archaeology, 75 → 88** (as the owner asked): `io.github.webrtc-sdk:android:150.7871.01`, `minSdk 24`, `abiFilters arm64-v8a/armeabi-v7a` and the packaging block are **identical** in every tag from 1.0.75 to 1.0.88. `ensure()`/`create()` are identical in 1.0.78 and 1.0.88. So the regression is not in our call code and not a dependency change — the same native binary is being loaded, and this phone ends the process inside it.
+
+**1.0.89:** the library is pinned to **125.6422.07**, the generation that was current while Android 10 was, instead of the newest (150.x, current NDK toolchain, 16 KB alignment). Everything else is unchanged: audio-only initialisation for voice calls, per-step tracing, the video fallback, no foreground service, wake lock, notification, clipboard/breadcrumb reports. The trace also now records whether the library came from the APK or from disk.
+
+**Open risk stated plainly:** if 150.x was not the cause, 125.x will not fix it either, and the next report will show it dying on the same line — but with the load source now recorded. The alternative lever (running the media library in its own process so an abort cannot close the app) is a much larger change and has not been attempted.
