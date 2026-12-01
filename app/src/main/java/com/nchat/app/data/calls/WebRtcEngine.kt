@@ -743,9 +743,11 @@ internal object WebRtcFactory {
     fun nativeLibraryPresent(context: Context): Boolean = runCatching {
         val dir = context.applicationInfo.nativeLibraryDir
         if (dir != null && java.io.File(dir, "libjingle_peerconnection_so.so").exists()) {
+            CallTrace.step("libs: loaded from disk")
             return@runCatching true
         }
         Class.forName("org.webrtc.PeerConnectionFactory", true, context.classLoader)
+        CallTrace.step("libs: loaded from the apk")
         true
     }.getOrElse { failure ->
         Log.e(TAG, "libwebrtc cannot be loaded on this device", failure)

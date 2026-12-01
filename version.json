@@ -1,9 +1,9 @@
 {
-  "versionCode": 96,
-  "versionName": "1.0.88",
-  "releaseTag": "nchat-v1.0.88",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.88/nchat-ui-lab.apk",
+  "versionCode": 97,
+  "versionName": "1.0.89",
+  "releaseTag": "nchat-v1.0.89",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.89/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.88 fixes calling where your report showed it dies: inside the media engine's own start-up.\n\n- Your report ended on the line \"engine: start\" with no Java error, which means the app was closed by native code while the media engine was initialising. A voice call never needed a camera, a graphics context, an encoder or a decoder, but the engine created all four on every call, audio included.\n- A voice call now initialises audio only: no EGL, no camera, no codec factories.\n- Each native step writes a line as it happens, so if anything still fails the report names the exact call rather than the function that contains them all.\n- A video call that ends the app on this phone is remembered: video then becomes a voice call with one quiet sentence instead of being tried again. Incoming video calls are answered the same way.\n- Chats, tones, backgrounds, settings and notifications are untouched.\n\nPackage identity and the verified signing key are unchanged."
+  "releaseNotes": "NChat 1.0.89 changes the WebRTC library itself, because your report proved the app dies inside it.\n\n- Your latest report went one line further than the previous ones: it reached \\\"ensure: android globals\\\" and stopped there. That line is printed just before WebRTC initialises, and the next line is printed when it returns. So the bookend is exact: the library loads, then ends the process while it starts itself up.\n- The app code around it is identical to the versions that called fine, and the library version had not changed since 1.0.75. What changed is nothing visible in our code at all: the same binary simply stops on this phone.\n- The library is therefore pinned to the generation that was current while Android 10 was — the one this era of ROMs was built and tested against.\n- A voice call still initialises audio only: no camera, no graphics context, no codecs.\n- If anything still fails, the report now says whether the library was loaded from the app package or from disk, and which step it reached.\n\nPackage identity and the verified signing key are unchanged."
 }

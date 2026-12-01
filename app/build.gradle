@@ -12,8 +12,8 @@ android {
         applicationId "com.nchat.app"
         minSdk 24
         targetSdk 34
-        versionCode 96
-        versionName "1.0.88"
+        versionCode 97
+        versionName "1.0.89"
         resourceConfigurations += ['en']
 
         // The backend this build talks to, resolved once and baked into BuildConfig.
@@ -162,7 +162,16 @@ dependencies {
     implementation 'androidx.media3:media3-common:1.3.1'
     // Call media: `org.webrtc` itself (the maintained Maven Central build of libwebrtc).
     // Signalling was already real in 1.0.40; this is what carries the voice and video.
-    implementation 'io.github.webrtc-sdk:android:150.7871.01'
+    // Pinned deliberately, and not to the newest build.
+    //
+    // 150.7871.01 is the newest generation, built with a current NDK toolchain and 16 KB page
+    // alignment. On the owner's TECNO KD7 (Android 10, SDK 29) it **loads** — the class probe
+    // succeeds — and then the process is ended inside `PeerConnectionFactory.initialize`, which is
+    // the first native call that actually runs library code. The same code, same library and same
+    // packaging called fine in 1.0.76–1.0.81, so the difference the phone reacts to is the native
+    // binary itself, not the app around it. 125.6422.07 is the generation that shipped widely while
+    // Android 10 was current; its initialisation path is the one that era of ROMs was tested against.
+    implementation 'io.github.webrtc-sdk:android:125.6422.07'
     // The security code as a QR code. ZXing draws the code and reads it; the second library
     // is its camera screen. Neither needs Google Play services.
     implementation 'com.google.zxing:core:3.5.3'

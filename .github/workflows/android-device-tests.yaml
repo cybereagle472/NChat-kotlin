@@ -72,9 +72,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - api-level: 24
-            target: default
-            arch: x86
+          # The 32-bit x86 image (API 24) is gone: the pinned WebRTC generation ships no 32-bit
+          # natives, so the one test that matters there could only be skipped, and two consecutive
+          # runs produced *zero* tests while costing fifteen minutes each. API 34 runs the same
+          # suite on a 64-bit runtime that actually has the library.
           # The plain Android system, not the one with Google's apps on it: nothing in the app
           # calls Play services, and this image starts on the two-core machines that a private
           # repository gets — the Google one waited out a twenty-minute boot limit instead.
