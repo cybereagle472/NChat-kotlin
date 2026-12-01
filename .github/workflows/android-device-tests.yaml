@@ -72,9 +72,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - api-level: 24
+          # Android 10 — the owner's phone. It replaces the API 24 32-bit image, which could not
+          # load the pinned WebRTC generation at all (64-bit only) and therefore ran zero tests
+          # while still costing fifteen minutes of the account's Actions time.
+          - api-level: 29
             target: default
-            arch: x86
+            arch: x86_64
           # The plain Android system, not the one with Google's apps on it: nothing in the app
           # calls Play services, and this image starts on the two-core machines that a private
           # repository gets — the Google one waited out a twenty-minute boot limit instead.
