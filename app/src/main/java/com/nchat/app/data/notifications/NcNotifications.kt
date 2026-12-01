@@ -58,6 +58,7 @@ class NcNotifications(
 ) {
 
     private val manager = NotificationManagerCompat.from(context)
+    private val system = context.getSystemService(android.app.NotificationManager::class.java)
 
     /**
      * The tones this phone rings with. NChat's own files, never the system default — a call used to
@@ -273,6 +274,57 @@ class NcNotifications(
     }
 
     /** Stops the ringing notification for [callId] (answered, declined, or ended). */
+    /**
+     * The ongoing-call line in the shade — a **plain notification**, not a foreground service.
+     *
+     * 1.0.82–1.0.85 tried to run calls inside a foreground service and, on a TECNO KD7 running
+     * Android 10, the platform closed the app twice over it (`startForegroundService` without a
+     * claim, and a claim refused). 1.0.76–1.0.81 had no service at all and called perfectly well on
+     * the same phone. So the call keeps the part that was actually useful — a visible line in the
+     * shade with an End action — and drops the part that was killing it: posting a notification
+     * carries no obligations and cannot raise a platform exception.
+     */
+    fun showOngoingCall(title: String, video: Boolean, callId: String) {
+        if (!canPost()) return
+        val channel = ensureCallChannel()
+        val open = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val end = PendingIntent.getBroadcast(
+            context,
+            1,
+            Intent(context, CallActionReceiver::class.java).setAction(CallActionReceiver.ACTION_END),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(com.nchat.app.R.drawable.ic_stat_message)
+            .setColor(0xFF7C3AED.toInt())
+            .setContentTitle(if (video) "$title · video call" else "$title · voice call")
+            .setContentText("Ongoing call")
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setContentIntent(open)
+            .addAction(
+                com.nchat.app.R.drawable.ic_stat_message,
+                "End",
+                end
+            )
+            .build()
+        runCatching { system.notify(ONGOING_CALL_NOTIFICATION_ID, notification) }
+    }
+
+    fun cancelOngoingCall() {
+        runCatching { system.cancel(ONGOING_CALL_NOTIFICATION_ID) }
+    }
+
     fun cancelIncomingCall(callId: String) {
         runCatching { manager.cancel(CALL_TAG.hashCode() * 31 + callId.hashCode()) }
     }
@@ -585,6 +637,8 @@ class NcNotifications(
          * and no vibration — visible enough to be honest about what the app is doing, quiet
          * enough that it is not a notification anybody has to deal with.
          */
+        private const val ONGOING_CALL_NOTIFICATION_ID = 0x4E434143
+
         fun backgroundChannel(context: Context): String {
             val id = "background"
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id

@@ -506,9 +506,23 @@ class WebRtcEngine private constructor(
 
     // ------------------------------------------------------------------ helpers
 
+    /**
+     * Hands a media event to the repository **on the main thread, and never lets it throw**.
+     *
+     * These callbacks run inside `Handler.post` on the UI thread: an exception escaping one of them
+     * does not reach `safeCallLaunch` or any coroutine — it reaches the looper, and the looper ends
+     * the process. Every listener call in this class goes through here, so a failure in call state
+     * handling is a recorded line, not a closed app.
+     */
     private fun post(block: () -> Unit) {
         if (closed) return
-        mainHandler.post { if (!closed) runCatching(block) }
+        mainHandler.post {
+            if (closed) return@post
+            runCatching(block).onFailure { failure ->
+                Log.e(TAG, "media callback failed", failure)
+                com.nchat.app.core.util.CrashLog.note("media callback", failure)
+            }
+        }
     }
 
     /**
