@@ -76,6 +76,44 @@ class CallStartupSafetyTest {
     }
 
     @Test
+    fun theEngineIsBuiltBeforeTheScreenIsShown() {
+        // 1.0.81's order, restored: media first, overlay second. 1.0.82 published the call — and so
+        // a video surface, a proximity lock and an EGL read — while the native factories were still
+        // being built, and the process ended with nothing for Kotlin to report.
+        val create = repo.indexOf("WebRtcEngine.create(context, video, listener)")
+        val publish = repo.indexOf("_active.value = ActiveCall(")
+        assertTrue("both exist in dial", create > 0 && publish > 0)
+        assertTrue("the engine is created first", create < publish)
+        assertTrue(
+            "and the step is recorded, so a native death names it",
+            repo.contains("dial: engine ready, opening the screen")
+        )
+    }
+
+    @Test
+    fun oldAndroidStartsConservative() {
+        val safe = read("app/src/main/java/com/nchat/app/data/calls/CallSafeMode.kt")
+        assertTrue(
+            "Android 10 and older take the boring media path from the first call",
+            safe.contains("SDK_INT <= android.os.Build.VERSION_CODES.Q")
+        )
+        assertTrue("software encoder, no vendor code in the loop", engine.contains("SoftwareVideoEncoderFactory()"))
+        assertTrue("camera only after the line is live", engine.contains("resumeDeferredCapture()"))
+    }
+
+    @Test
+    fun aCallDeathWithoutAJavaErrorStillReportsItself() {
+        val app = read("app/src/main/java/com/nchat/app/NChatApplication.kt")
+        assertTrue("the breadcrumbs become a report", app.contains("The app ended during a call"))
+        assertTrue("only when a call was running", app.contains("wasCallRunning()"))
+        assertTrue("and the phone is marked fragile", app.contains("CallSafeMode.enable("))
+        assertTrue(
+            "the steps travel with it",
+            read("app/src/main/java/com/nchat/app/core/diagnostics/CallTrace.kt").contains("fun lastSteps()")
+        )
+    }
+
+    @Test
     fun theNextReportIsOnePasteAway() {
         assertTrue(
             "the report is copied to the clipboard when it is shown",

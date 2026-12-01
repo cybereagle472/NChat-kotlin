@@ -25,10 +25,28 @@ object CallSafeMode {
     private const val KEY_REASON = "safe_mode_reason"
     private const val KEY_SINCE = "safe_mode_since"
 
+    /**
+     * True when the conservative media path applies.
+     *
+     * Two independent reasons, and either is enough: the phone has died in a call before (the flag),
+     * or it runs **Android 10 or older** — the generation of devices on which the owner's TECNO
+     * closes the app during a call without recording any Java error, which only native code or the
+     * system can do. On those versions NChat now takes the boring path from the first call, instead
+     * of waiting for a crash to learn what the phone cannot do.
+     */
     fun enabled(context: Context): Boolean = runCatching {
+        if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.Q) return@runCatching true
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_ENABLED, false)
     }.getOrDefault(false)
+
+    /** Why the conservative path applies — for the settings row, never for behaviour. */
+    fun effectiveReason(context: Context): String? = when {
+        reason(context) != null -> reason(context)
+        android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.Q ->
+            "Android ${android.os.Build.VERSION.RELEASE} — software video, camera after connect"
+        else -> null
+    }
 
     /** Why it is on, for the settings row — null when it is off. */
     fun reason(context: Context): String? = runCatching {

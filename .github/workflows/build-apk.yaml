@@ -129,12 +129,13 @@ jobs:
       - name: Prepare stable APK filename
         run: cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/nchat-ui-lab.apk
       - name: Upload APK artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: NChat-release
           path: app/build/outputs/apk/release/nchat-ui-lab.apk
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
       - name: Publish release to Cloudflare R2
         if: github.ref == 'refs/heads/main'
         env:
