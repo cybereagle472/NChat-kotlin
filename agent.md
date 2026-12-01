@@ -3628,3 +3628,24 @@ the visible path, all three shapes, `AppLifecycle` installed, steps in every rep
 5. Kept from 1.0.86: no foreground service, wake lock, ongoing-call notification, guarded media callbacks, clipboard copy.
 
 **Honest status.** The order regression is read from the diff, not guessed: it is the largest behavioural difference between the version that called and the version that closed. Whether the phone's EGL/compositor is what aborts cannot be proven from here — but if it is, this change removes it, and if it is not, the next launch now prints the step it died on (that is what 1.0.86 lacked).
+
+### 1.0.88 — the report named the function; the fix is to stop calling it (2026-12-01)
+
+**The evidence, at last.** The owner pasted the breadcrumbs from three deaths on the TECNO KD7 (Android 10):
+
+```
+13:11:06  dial: preparing Test 5 (video=true)
+13:11:06  engine: start (video=true, safe=…        <- and nothing after it
+```
+
+Every one stops at `engine: start`, i.e. **inside `WebRtcFactory.ensure` / `WebRtcEngine` construction**, with no Java error anywhere. That rules out the 1.0.87 ordering hypothesis (the overlay is not involved at this point) and the foreground service (gone since 1.0.86). The process is ended by native code during media initialisation — and it happens for `video=false` as well as `video=true`.
+
+**What that code was doing for a voice call.** `ensure()` unconditionally ran `EglBase.create()` and built `DefaultVideoEncoderFactory` + `DefaultVideoDecoderFactory` before creating the factory. An audio call needs none of the three: it needs the audio device and a peer connection. On this phone, building them is what ends the process.
+
+**1.0.88**
+- `ensure(context, softwareVideo, video)`: an **audio-only call initialises audio only** — no EGL, no camera, no codec factories. A video call gets them, as before.
+- The factory is cached with its capability: audio-only serves later audio calls; a video call upgrades it once.
+- Native steps are traced individually (`ensure: android globals`, `egl context`, `video codecs`, `building the factory`, `factory built`), so a failure names the exact call.
+- **If a video call is what ends the app, that is remembered** (`CallSafeMode.disableVideo`) and video becomes a voice call with one quiet sentence — outgoing and incoming. A call that connects without a picture is a call; one that closes the app is not.
+
+**Also noted from the reports:** all three traces say `safe=false`, so they predate 1.0.87's `SDK_INT <= Q` rule — 1.0.87's conservative path was never actually exercised on the phone. That is worth remembering before attributing anything to it.

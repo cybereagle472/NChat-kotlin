@@ -24,6 +24,7 @@ object CallSafeMode {
     private const val KEY_ENABLED = "safe_mode"
     private const val KEY_REASON = "safe_mode_reason"
     private const val KEY_SINCE = "safe_mode_since"
+    private const val KEY_NO_VIDEO = "no_video"
 
     /**
      * True when the conservative media path applies.
@@ -53,6 +54,27 @@ object CallSafeMode {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ENABLED, false)) null else prefs.getString(KEY_REASON, null)
     }.getOrNull()
+
+    /**
+     * True when this phone ended a **video** call inside the media engine.
+     *
+     * A voice call and a video call share the library but not the code: video adds EGL and the
+     * codec factories. When the trace shows the process died at engine initialisation on a video
+     * call, asking for video again is asking for the same death. Video then becomes a voice call
+     * with one quiet sentence, and audio — the part that is a phone call — keeps working.
+     */
+    fun videoDisabled(context: Context): Boolean = runCatching {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_NO_VIDEO, false)
+    }.getOrDefault(false)
+
+    fun disableVideo(context: Context, reason: String) {
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_NO_VIDEO, true).apply()
+            CallTrace.step("video calls disabled: $reason")
+        }
+    }
 
     fun enable(context: Context, reason: String) {
         runCatching {

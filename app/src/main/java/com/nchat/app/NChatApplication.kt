@@ -70,6 +70,19 @@ class NChatApplication : Application(), ImageLoaderFactory {
                     this,
                     "the app ended during a call on this phone"
                 )
+                /*
+                 * Which call was it? The trace's first line carries it (`dial: preparing X (video=true)`),
+                 * and a death inside the engine's own initialisation on a video call means this phone
+                 * cannot build the video half — EGL and the codec factories — without being ended by
+                 * native code. Video then falls back to voice instead of being tried again and again.
+                 */
+                val steps = trace.lastSteps().orEmpty()
+                if (steps.contains("video=true") && steps.contains("engine: start")) {
+                    com.nchat.app.data.calls.CallSafeMode.disableVideo(
+                        this,
+                        "a video call ended the app inside media setup"
+                    )
+                }
             }
             trace.callEnded()
         }
