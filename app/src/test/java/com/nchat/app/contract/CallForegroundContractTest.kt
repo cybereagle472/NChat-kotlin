@@ -88,9 +88,13 @@ class CallForegroundContractTest {
         // 1.0.82–1.0.84 answered "can this phone call?" with a file in nativeLibraryDir, which is
         // empty when libraries are packaged inside the APK. The probe must let the linker try.
         assertTrue(engine.contains("Class.forName(\"org.webrtc.PeerConnectionFactory\", true, context.classLoader)"))
-        assertFalse(
-            "a missing extracted file must not be the decision",
-            engine.contains("fun nativeLibraryPresent(context: Context): Boolean = runCatching {\n        val dir")
+        assertTrue(
+            "the extracted file, when it exists, is only a shortcut",
+            engine.contains("return@runCatching true")
+        )
+        assertTrue(
+            "a genuine load failure is reported, not guessed",
+            engine.contains("libwebrtc cannot be loaded on this device")
         )
         // And there is a test on a real Android runtime now, not only a source assertion.
         assertTrue(
