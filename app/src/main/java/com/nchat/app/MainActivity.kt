@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +56,22 @@ class MainActivity : ComponentActivity() {
             // If the previous launch died, show why before anything else. Reading and
             // deleting one small text file cannot fail in a way that matters.
             var report by remember { mutableStateOf(CrashLog.read(context)) }
+            /*
+             * Put the report on the clipboard the moment it is shown.
+             *
+             * The owner has had to transcribe three crash reports by hand from a phone without a
+             * cable. Copying it costs nothing and turns "please send me the report" into one paste.
+             */
+            LaunchedEffect(Unit) {
+                report?.let { text ->
+                    runCatching {
+                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(
+                            android.content.ClipData.newPlainText("NChat crash report", text)
+                        )
+                    }
+                }
+            }
             val pending = report
             if (pending != null) {
                 CrashReportScreen(

@@ -3588,3 +3588,26 @@ the visible path, all three shapes, `AppLifecycle` installed, steps in every rep
 **Not touched:** ringing, tones, chat background, settings, notifications, the 1.0.84 foreground fix, group calls, safe mode.
 
 **Pinned by** `CallForegroundContractTest.theMediaEngineIsProbedByLoadingItNotByLookingForAFile` (the probe loads, the old shape is gone, the fallback exists, the device test exists) plus the new on-device test. Python 76/76.
+### 1.0.86 — remove the component, not another symptom (2026-12-01)
+
+**What the reports say, read in order.**
+| version | symptom | mechanism |
+|---|---|---|
+| 1.0.82 | app closed instantly on the call button | `startForegroundService` without a claim (claim was swallowed) |
+| 1.0.83 | same | same |
+| 1.0.84 | no close | — |
+| 1.0.85 | "This device can't make calls" | probe looked for a file that is never extracted |
+| 1.0.86 (now) | closes again, no toast | engine now starts, so the failure is after it |
+
+**The decisive fact the owner gave me:** *1.0.76–1.0.81 called fine.* Those versions had **no foreground service at all**. Every version that added one died on this phone. The service was added in 1.0.82 for background survival on Android 11+, and it has cost three releases and two different platform exceptions — while the call path underneath was already working.
+
+**What changed, and why it cannot regress the same way.**
+- **`CallService` is deleted**, with its manifest entry and the two `FOREGROUND_SERVICE_*` permissions. The call path contains no `startForegroundService`, so the class of exception that killed 1.0.82/1.0.83 cannot be raised by a call.
+- What the service actually provided is kept, in forms that own no platform contract: a **partial wake lock** for the duration of a live call (`holdCallWakeLock`/`releaseCallWakeLock`), and an **ongoing-call notification** with an End action posted directly through `NotificationManager` (`NcNotifications.showOngoingCall`).
+- **Every media callback is guarded** (`WebRtcEngine.post`): the engine hands ICE/connection events to the repository on the main thread inside `runCatching`, so a throw in call-state handling is a recorded line instead of a looper crash.
+- **The next report is one paste away:** `CrashReportScreen` now copies its text to the clipboard when shown.
+- `AppLifecycle` went with the service (it existed only to choose between `startService` and `startForegroundService`).
+
+**Honest status.** I still do not know which line killed 1.0.85 — the report was not in the message. What I have done is remove the one component with a record of killing this app on this phone, restore the mechanics the owner confirms worked, and make the evidence collection automatic (clipboard) so the next report is immediate. The engine is proven to start on Android by `CallMediaEngineTest` on both emulators.
+
+**Pinned by** `contract/CallStartupSafetyTest` (no service, wake lock + notification instead, guarded callbacks, load-based probe, clipboard report) and the rewritten `SettingsShapeAndCallStabilityTest` call tests. Python 76/76.

@@ -206,7 +206,8 @@ class RemoteCallRepository(
     private val tokens: TokenStore,
     private val socket: NChatSocket,
     private val scope: CoroutineScope,
-    private val context: Context
+    private val context: Context,
+    private val notifications: com.nchat.app.data.notifications.NcNotifications? = null
 ) : CallRepository {
 
     private val _history = MutableStateFlow<List<CallRecord>>(emptyList())
@@ -297,6 +298,36 @@ class RemoteCallRepository(
 
     private val audioManager by lazy {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    /**
+     * What used to be a foreground service, without the platform contract that closed the app.
+     *
+     * A live call needs two things from the system: the CPU must not be suspended, and the call must
+     * be visible in the shade. A partial wake lock asks for the first; a plain notification provides
+     * the second. Neither can raise `RemoteServiceException`, which is what 1.0.82–1.0.85 died of on
+     * a TECNO KD7 while 1.0.76–1.0.81 — no service at all — called fine.
+     */
+    private var callWakeLock: android.os.PowerManager.WakeLock? = null
+
+    private fun holdCallWakeLock() {
+        if (callWakeLock != null) return
+        runCatching {
+            val power = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val lock = power?.newWakeLock(
+                android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                "nchat:call"
+            )
+            lock?.setReferenceCounted(false)
+            lock?.acquire(2 * 60 * 60 * 1000L)
+            callWakeLock = lock
+        }.onFailure { CrashLog.note("call wake lock", it) }
+    }
+
+    private fun releaseCallWakeLock() {
+        val lock = callWakeLock ?: return
+        callWakeLock = null
+        runCatching { if (lock.isHeld) lock.release() }
     }
 
     /** Takes the audio route for the duration of a call and hands it back afterwards. */
@@ -1101,6 +1132,12 @@ class RemoteCallRepository(
             }
             val video = _active.value?.isVideo == true
             applyAudioRoute(_active.value?.speakerOn ?: video)
+            holdCallWakeLock()
+            current?.let { live ->
+                runCatching {
+                    notifications?.showOngoingCall(live.peerName, live.isVideo, live.id)
+                }
+            }
         }
 
         override fun onDisconnected() {
@@ -1219,6 +1256,8 @@ class RemoteCallRepository(
     private fun closeMedia() {
         // The call is over: nothing that happens next should be blamed on a call.
         com.nchat.app.core.diagnostics.CallTrace.callEnded()
+        releaseCallWakeLock()
+        runCatching { notifications?.cancelOngoingCall() }
         val dying = engine
         engine = null
         // Compose removes the video sinks when these become null; give it a frame or two before

@@ -1,9 +1,9 @@
 {
-  "versionCode": 93,
-  "versionName": "1.0.85",
-  "releaseTag": "nchat-v1.0.85",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.85/nchat-ui-lab.apk",
+  "versionCode": 94,
+  "versionName": "1.0.86",
+  "releaseTag": "nchat-v1.0.86",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.86/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.85 makes calls work again: the app no longer says \"This device can't make calls\".\n\n- The cause: since 1.0.82 the app checked for its WebRTC library by looking for a file on disk. Modern Android keeps those libraries inside the app package instead of unpacking them, so the file was never there and the app refused to call on every real phone. 1.0.81 had no such check — which is why calls worked there.\n- The check now asks the only question that matters: can the library actually be loaded. If it cannot, you still get the honest message.\n- A video call that cannot start its camera now becomes a voice call with one quiet line instead of failing entirely.\n- New automated test that starts the media engine on a real Android runtime (both emulators), so this class of mistake cannot pass silently again.\n- Unchanged: the 1.0.84 fix that stopped the app closing on the call button, ringing, tones, chat background, settings and every other feature.\n\nPackage identity and the verified signing key are unchanged."
+  "releaseNotes": "NChat 1.0.86 returns calling to the shape that worked on your phone, and removes the component that kept closing it.\n\n- The call no longer runs inside a foreground service. That service is what Android killed the app over, twice. Versions 1.0.76 to 1.0.81 had no such service and called fine on the same phone.\n- What the call still has: the microphone, a wake lock that keeps the CPU awake so media does not stall, and an ongoing-call line in the notification shade with an End button. None of these can make Android close the app.\n- Every event the media engine reports back to the app is now guarded, so a failure in call handling is a recorded line instead of a closed app.\n- If the app does ever close, the crash report is copied to your clipboard automatically the next time you open NChat: just paste it in the chat.\n- New automated tests pin all of this, and one of them starts the media engine on a real Android runtime on both emulators.\n\nPackage identity and the verified signing key are unchanged."
 }

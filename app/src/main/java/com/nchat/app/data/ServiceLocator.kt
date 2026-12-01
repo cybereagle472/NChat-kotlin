@@ -144,62 +144,6 @@ object ServiceLocator {
         // First launch after installing an update: ask Android to stop freezing us, once.
         runCatching { maybeAskBatteryOnce() }
         startKeyWatch()
-        startCallForegroundWatch()
-    }
-
-    private var callForegroundWatchStarted = false
-    /** The situation the call service was last started for; see the collector below. */
-    private var callServiceKey: String? = null
-
-    /**
-     * Keeps the call alive while the phone is in a pocket.
-     *
-     * A connected call is a foreground job with the microphone (and camera) in use; without the
-     * service Android 11+ can take the microphone away as soon as the app leaves the screen, and
-     * Android 12+ may freeze or close the process. The service is started when a call stops being
-     * just an incoming ring, refreshed when it changes, and stopped the moment there is no call —
-     * so it can never outlive the call it belongs to.
-     */
-    private fun startCallForegroundWatch() {
-        if (callForegroundWatchStarted) return
-        callForegroundWatchStarted = true
-        appScope.launch {
-            callRepository.active.collect { call ->
-                val context = runCatching { requireContext() }.getOrNull() ?: return@collect
-                val ended = call == null || call.state == CallState.Ended
-                val ringing = call != null && call.state == CallState.Ringing && call.incoming
-                /*
-                 * One request per distinct situation, not one per state emission: mute, speaker and
-                 * the quality indicator all republish `active`, and each repetition used to be a
-                 * fresh `startForegroundService` — a stream of unnecessary start/stop traffic around
-                 * the very contract the platform is strict about.
-                 */
-                val key = if (ended || ringing) null else "${call?.id}:${call?.isVideo}:${call?.state}"
-                if (key != callServiceKey) {
-                    val previous = callServiceKey
-                    callServiceKey = key
-                    if (key == null) {
-                        // Ringing (its own full-screen notification covers it) or over. The stop is
-                        // delayed a beat: a start immediately followed by a stop is the other shape
-                        // that can leave a foreground obligation unfulfilled.
-                        if (previous != null) {
-                            appScope.launch {
-                                kotlinx.coroutines.delay(400)
-                                if (callServiceKey == null) {
-                                    com.nchat.app.data.calls.CallService.stop(context)
-                                }
-                            }
-                        }
-                    } else {
-                        com.nchat.app.data.calls.CallService.start(
-                            context,
-                            call?.peerName.orEmpty().ifBlank { "NChat" },
-                            call?.isVideo == true
-                        )
-                    }
-                }
-            }
-        }
     }
 
     private var keyWatchStarted = false
@@ -856,8 +800,9 @@ object ServiceLocator {
     }
     val callRepository: CallRepository by lazy {
         // The context is only for the media engine (audio routing, camera enumeration) — the
-        // signalling half is exactly what it was in 1.0.40.
-        RemoteCallRepository(api, tokens, socket, appScope, requireContext())
+        // signalling half is exactly what it was in 1.0.40. `notifications` is for the ongoing-call
+        // line in the shade, which is a plain notification: no service, no platform contract.
+        RemoteCallRepository(api, tokens, socket, appScope, requireContext(), notifications)
     }
     val preferencesRepository: PreferencesRepository by lazy {
         RemotePreferencesRepository(requireContext(), api, appScope)

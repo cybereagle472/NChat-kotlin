@@ -58,25 +58,16 @@ class SettingsShapeAndCallStabilityTest {
     private val manifest get() = read("app/src/main/AndroidManifest.xml")
 
     @Test
-    fun aCallOwnsTheMicrophoneInTheForeground() {
-        assertTrue(manifest.contains("FOREGROUND_SERVICE_MICROPHONE"))
-        assertTrue(manifest.contains("FOREGROUND_SERVICE_CAMERA"))
+    fun aCallOwnsTheMicrophoneWithoutAService() {
+        // 1.0.82–1.0.85 died in the foreground service on a TECNO KD7; 1.0.76–1.0.81 had none and
+        // called fine. The call now holds a wake lock and posts a plain notification instead.
+        assertFalse(manifest.contains("data.calls.CallService"))
+        assertFalse(manifest.contains("FOREGROUND_SERVICE_MICROPHONE"))
+        assertTrue(manifest.contains("android.permission.WAKE_LOCK"))
         assertTrue(
-            "call service must declare both service types",
-            manifest.contains("android:name=\".data.calls.CallService\"") &&
-                manifest.contains("android:foregroundServiceType=\"microphone|camera\"")
+            read("app/src/main/java/com/nchat/app/data/notifications/NcNotifications.kt")
+                .contains("fun showOngoingCall(")
         )
-        val service = read("app/src/main/java/com/nchat/app/data/calls/CallService.kt")
-        assertTrue(service.contains("FOREGROUND_SERVICE_TYPE_MICROPHONE"))
-        assertTrue(service.contains("startForeground(NOTIFICATION_ID, notification, type)"))
-    }
-
-    @Test
-    fun theServiceFollowsTheCall() {
-        val locator = read("app/src/main/java/com/nchat/app/data/ServiceLocator.kt")
-        assertTrue(locator.contains("startCallForegroundWatch()"))
-        assertTrue(locator.contains("CallService.start("))
-        assertTrue("service must be stopped when no call remains", locator.contains("CallService.stop("))
     }
 
     @Test
@@ -87,7 +78,7 @@ class SettingsShapeAndCallStabilityTest {
         assertTrue("failures are recorded, not thrown", repo.contains("CrashLog.note(\"call: "))
 
         val engine = read("app/src/main/java/com/nchat/app/data/calls/WebRtcEngine.kt")
-        assertTrue("native library presence is checked first", engine.contains("libjingle_peerconnection_so.so"))
+        assertTrue("the probe loads the library", engine.contains("Class.forName(\"org.webrtc.PeerConnectionFactory\""))
         assertTrue(
             "engine construction is guarded",
             engine.contains("runCatching { WebRtcEngine(context.applicationContext, video, listener, safe) }")
