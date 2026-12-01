@@ -3571,3 +3571,20 @@ promotion itself is refused — which then costs the microphone type, not the pr
 
 **Pinned by** `CallForegroundContractTest` (the claim before anything can fail, no stop-before-claim,
 the visible path, all three shapes, `AppLifecycle` installed, steps in every report). Python 76/76.
+### 1.0.85 — "This device can't make calls": a check that asked the wrong question (2026-12-01)
+
+**The report.** 1.0.84 stopped closing, then refused to call: the toast *"This device can't make calls"*. The owner added the clue that made it obvious: **1.0.76–1.0.81 made calls fine.**
+
+**The cause, in one line.** 1.0.82 added `nativeLibraryPresent()`: a check for `libjingle_peerconnection_so.so` inside `ApplicationInfo.nativeLibraryDir`. Since AGP 3.6 the default packaging keeps native libraries **packed inside the APK** (`extractNativeLibs="false"`, no split extraction), so `nativeLibraryDir` is empty on every real phone. The probe therefore answered *"no WebRTC"* on phones that had been calling for five releases, and `dial`/`answer`/group-call each showed that toast and stopped. Nothing else was wrong: the engine, the TURN path and the service were all fine.
+
+**Why CI did not catch it.** The emulator jobs run instrumented tests, but no test ever asked the media engine to start — the suite covered the Keystore and the wire protocol. A green build said nothing about calling.
+
+**The fix, deliberately small.**
+- `nativeLibraryPresent()` now asks the only question that matters: **let the linker try**. `Class.forName("org.webrtc.PeerConnectionFactory", true, classLoader)` runs libwebrtc's static `System.loadLibrary`; success means usable, and a genuine failure is a catchable `UnsatisfiedLinkError`. A pre-extracted library (older packaging) still short-circuits, so nothing that used to work can stop working.
+- **A video call that cannot build video becomes a voice call** with one quiet line — no dead end on a phone that can obviously talk.
+- If even voice cannot start, the message stays honest **and** records the device, SDK and ABIs in the report, so the next one explains itself.
+- **New instrumented test** `CallMediaEngineTest` (androidTest) starts the engine on a real Android runtime and asserts `ensure()` — it runs on both emulators, and it fails on exactly the build that shipped 1.0.84.
+
+**Not touched:** ringing, tones, chat background, settings, notifications, the 1.0.84 foreground fix, group calls, safe mode.
+
+**Pinned by** `CallForegroundContractTest.theMediaEngineIsProbedByLoadingItNotByLookingForAFile` (the probe loads, the old shape is gone, the fallback exists, the device test exists) plus the new on-device test. Python 76/76.
