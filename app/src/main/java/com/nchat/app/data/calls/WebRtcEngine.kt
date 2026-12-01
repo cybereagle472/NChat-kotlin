@@ -709,18 +709,31 @@ internal object WebRtcFactory {
     val renderContext: EglBase.Context? get() = eglBase?.eglBaseContext
 
     /**
-     * Whether this installation actually has libwebrtc for the phone's ABI.
+     * Whether WebRTC can actually be used on this phone.
      *
-     * The APK ships `libjingle_peerconnection_so.so`. If a split install or an unusual ABI leaves
-     * it out, calling into WebRTC is not a catchable Kotlin failure the way an ordinary exception
-     * is — the linker raises [UnsatisfiedLinkError] at the first `native` call, and depending on
-     * where that lands the process can die without our handler running. Checking the file first
-     * turns that into an ordinary "this device can't make calls" answer.
+     * 1.0.82 answered this by looking for `libjingle_peerconnection_so.so` in
+     * `ApplicationInfo.nativeLibraryDir` — and every real phone answered "no". Since AGP 3.6 the
+     * default packaging keeps native libraries **inside the APK** (`extractNativeLibs="false"`), so
+     * that directory is empty and the file was never there to find: the app told its own user
+     * *"This device can't make calls"* on phones that had been calling perfectly well in 1.0.81.
+     * An emulator CI never noticed, because no test ever asked the media engine to start.
+     *
+     * The check is now what it should always have been: let the linker try. Initialising
+     * `PeerConnectionFactory` runs its static `System.loadLibrary` — success means WebRTC is
+     * usable, and a failure is a normal, catchable [UnsatisfiedLinkError]. A pre-extracted library
+     * (older packaging, or a vendor that still extracts) short-circuits the load.
      */
     fun nativeLibraryPresent(context: Context): Boolean = runCatching {
-        val dir = context.applicationInfo.nativeLibraryDir ?: return@runCatching false
-        java.io.File(dir, "libjingle_peerconnection_so.so").exists()
-    }.getOrDefault(true)
+        val dir = context.applicationInfo.nativeLibraryDir
+        if (dir != null && java.io.File(dir, "libjingle_peerconnection_so.so").exists()) {
+            return@runCatching true
+        }
+        Class.forName("org.webrtc.PeerConnectionFactory", true, context.classLoader)
+        true
+    }.getOrElse { failure ->
+        Log.e(TAG, "libwebrtc cannot be loaded on this device", failure)
+        false
+    }
 
     fun ensure(context: Context, softwareVideo: Boolean = false): Boolean {
         factory?.let { return true }

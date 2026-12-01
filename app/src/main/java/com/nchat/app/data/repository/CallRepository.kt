@@ -504,6 +504,7 @@ class RemoteCallRepository(
             return
         }
         dialJob = scope.safeCallLaunch("dial") {
+            var video = video
             /*
              * The screen goes up before the engine does.
              *
@@ -536,13 +537,38 @@ class RemoteCallRepository(
             }
 
             val ice = iceServers()
+            var effectiveVideo = video
             val callEngine = withContext(Dispatchers.Default) {
                 WebRtcEngine.create(context, video, listener)
+            } ?: if (video) {
+                /*
+                 * The camera path is the fragile one. If a video call cannot be built but the voice
+                 * one can, the honest behaviour is a voice call with one quiet sentence — not a dead
+                 * end on a phone that can clearly make calls.
+                 */
+                val voiceOnly = withContext(Dispatchers.Default) {
+                    WebRtcEngine.create(context, false, listener)
+                }
+                if (voiceOnly != null) {
+                    effectiveVideo = false
+                    NcToaster.show("Video isn't available on this phone — calling with voice")
+                }
+                voiceOnly
+            } else {
+                null
             }
             if (callEngine == null) {
+                com.nchat.app.core.util.CrashLog.noteText(
+                    "dial: no media engine",
+                    "android: ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT}) · " +
+                        "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · " +
+                        "abis ${android.os.Build.SUPPORTED_ABIS.joinToString()}"
+                )
                 abort("This device can't make calls")
                 return@safeCallLaunch
             }
+            // Everything below describes the call we actually opened, not the one we hoped to.
+            video = effectiveVideo
             engine = callEngine
             com.nchat.app.core.diagnostics.CallTrace.step("dial: engine ready, creating offer")
             val offer = callEngine.createOffer(ice)

@@ -83,6 +83,30 @@ class CallForegroundContractTest {
     }
 
     @Test
+    fun theMediaEngineIsProbedByLoadingItNotByLookingForAFile() {
+        val engine = read("app/src/main/java/com/nchat/app/data/calls/WebRtcEngine.kt")
+        // 1.0.82–1.0.84 answered "can this phone call?" with a file in nativeLibraryDir, which is
+        // empty when libraries are packaged inside the APK. The probe must let the linker try.
+        assertTrue(engine.contains("Class.forName(\"org.webrtc.PeerConnectionFactory\", true, context.classLoader)"))
+        assertTrue(
+            "the extracted file, when it exists, is only a shortcut",
+            engine.contains("return@runCatching true")
+        )
+        assertTrue(
+            "a genuine load failure is reported, not guessed",
+            engine.contains("libwebrtc cannot be loaded on this device")
+        )
+        // And there is a test on a real Android runtime now, not only a source assertion.
+        assertTrue(
+            read("app/src/androidTest/java/com/nchat/app/calls/CallMediaEngineTest.kt")
+                .contains("WebRtcFactory.ensure(context.applicationContext)")
+        )
+        // A video call that cannot build video becomes a voice call instead of a dead end.
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/CallRepository.kt")
+        assertTrue(repo.contains("Video isn't available on this phone — calling with voice"))
+    }
+
+    @Test
     fun theReportNamesTheStep() {
         val trace = read("app/src/main/java/com/nchat/app/core/diagnostics/CallTrace.kt")
         assertTrue("steps survive a native death", trace.contains("commit()") || trace.contains(".commit"))
