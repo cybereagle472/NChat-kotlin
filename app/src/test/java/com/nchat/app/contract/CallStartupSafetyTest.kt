@@ -102,6 +102,38 @@ class CallStartupSafetyTest {
     }
 
     @Test
+    fun aVoiceCallNeverTouchesEglOrTheCodecs() {
+        // The owner's traces end at `engine: start` with no Java error: the process is ended inside
+        // native initialisation. A voice call does not need EGL, a camera, an encoder or a decoder —
+        // and creating them anyway is what it was dying on.
+        assertTrue("EGL only when video is asked for", engine.contains("val egl = if (video) {"))
+        assertTrue("video factories only when video is asked for", engine.contains("if (video && egl != null) {"))
+        assertTrue("the factory is asked what the call needs", engine.contains("video = video"))
+        assertTrue(
+            "each native step is recorded, so the next report names the exact call",
+            listOf(
+                "ensure: android globals",
+                "ensure: egl context",
+                "ensure: video codecs",
+                "ensure: building the factory",
+                "ensure: factory built"
+            ).all { engine.contains(it) }
+        )
+    }
+
+    @Test
+    fun aPhoneThatCannotDoVideoStillCalls() {
+        val safe = read("app/src/main/java/com/nchat/app/data/calls/CallSafeMode.kt")
+        assertTrue("the phone's inability is remembered", safe.contains("fun videoDisabled("))
+        assertTrue(repo.contains("CallSafeMode.videoDisabled(context)"))
+        assertTrue("incoming video is answered as voice too", repo.contains("answerVideo"))
+        assertTrue(
+            "the breadcrumb decides it",
+            read("app/src/main/java/com/nchat/app/NChatApplication.kt").contains("CallSafeMode.disableVideo(")
+        )
+    }
+
+    @Test
     fun aCallDeathWithoutAJavaErrorStillReportsItself() {
         val app = read("app/src/main/java/com/nchat/app/NChatApplication.kt")
         assertTrue("the breadcrumbs become a report", app.contains("The app ended during a call"))

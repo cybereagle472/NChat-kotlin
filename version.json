@@ -1,9 +1,9 @@
 {
-  "versionCode": 95,
-  "versionName": "1.0.87",
-  "releaseTag": "nchat-v1.0.87",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.87/nchat-ui-lab.apk",
+  "versionCode": 96,
+  "versionName": "1.0.88",
+  "releaseTag": "nchat-v1.0.88",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.88/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.87 fixes calling at the cause, not at the symptom.\n\n- The call screen no longer opens before the media engine exists. That order was the 1.0.81 order, and 1.0.81 called fine on your phone; 1.0.82 changed it, and calls have been dying since.\n- Android 10 and older now start with the conservative media path on the very first call: software video encoding, and the camera opens only after the line is live. No vendor encoder, no camera during setup.\n- If the app ever ends during a call again, the next launch shows exactly which step it died on. That is what was missing: on Android 10 Android keeps no exit record, so the report stayed empty.\n- The ongoing-call line and the wake lock stay; nothing else about chatting, tones, backgrounds or settings changed.\n\nPackage identity and the verified signing key are unchanged."
+  "releaseNotes": "NChat 1.0.88 fixes calling where your report showed it dies: inside the media engine's own start-up.\n\n- Your report ended on the line \"engine: start\" with no Java error, which means the app was closed by native code while the media engine was initialising. A voice call never needed a camera, a graphics context, an encoder or a decoder, but the engine created all four on every call, audio included.\n- A voice call now initialises audio only: no EGL, no camera, no codec factories.\n- Each native step writes a line as it happens, so if anything still fails the report names the exact call rather than the function that contains them all.\n- A video call that ends the app on this phone is remembered: video then becomes a voice call with one quiet sentence instead of being tried again. Incoming video calls are answered the same way.\n- Chats, tones, backgrounds, settings and notifications are untouched.\n\nPackage identity and the verified signing key are unchanged."
 }

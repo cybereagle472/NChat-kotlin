@@ -534,8 +534,16 @@ class RemoteCallRepository(
             NcToaster.show("You're already on a call")
             return
         }
+        var wantsVideo = video
+        if (wantsVideo && com.nchat.app.data.calls.CallSafeMode.videoDisabled(context)) {
+            // This phone ended the app inside media setup on a video call. A call that connects
+            // without a picture is a phone call; a call that closes the app is not.
+            wantsVideo = false
+            NcToaster.show("Video isn't available on this phone — calling with voice")
+        }
+        val requestedVideo = wantsVideo
         dialJob = scope.safeCallLaunch("dial") {
-            var video = video
+            var video = requestedVideo
             /*
              * The screen goes up before the engine does.
              *
@@ -670,8 +678,13 @@ class RemoteCallRepository(
                 decline()
                 return@safeCallLaunch
             }
+            val answerVideo = call.isVideo &&
+                !com.nchat.app.data.calls.CallSafeMode.videoDisabled(context)
+            if (call.isVideo && !answerVideo) {
+                NcToaster.show("Video isn't available on this phone — answering with voice")
+            }
             val callEngine = withContext(Dispatchers.Default) {
-                WebRtcEngine.create(context, call.isVideo, listener)
+                WebRtcEngine.create(context, answerVideo, listener)
             }
             if (callEngine == null) {
                 NcToaster.show("This device can't make calls")
@@ -681,7 +694,11 @@ class RemoteCallRepository(
             engine = callEngine
             com.nchat.app.core.diagnostics.CallTrace.callStarted()
             com.nchat.app.core.diagnostics.CallTrace.step("answer: joining the call")
-            _active.value = call.copy(state = CallState.Connecting, startedAt = 0L)
+            _active.value = call.copy(
+                isVideo = answerVideo,
+                state = CallState.Connecting,
+                startedAt = 0L
+            )
             val answer = callEngine.acceptOffer(offer, iceServers())
             if (answer == null) {
                 // We never managed to join: that is a dropped call, not a declined one
@@ -814,7 +831,11 @@ class RemoteCallRepository(
         participants: List<GroupCallParticipantDto>,
         video: Boolean
     ) {
-        if (!WebRtcFactory.ensure(context, softwareVideo = com.nchat.app.data.calls.CallSafeMode.enabled(context))) {
+        if (!WebRtcFactory.ensure(
+            context,
+            softwareVideo = com.nchat.app.data.calls.CallSafeMode.enabled(context),
+            video = video
+        )) {
             NcToaster.show("This device can't make calls")
             return
         }

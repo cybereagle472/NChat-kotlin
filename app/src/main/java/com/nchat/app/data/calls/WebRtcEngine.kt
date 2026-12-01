@@ -684,7 +684,7 @@ class WebRtcEngine private constructor(
             val safe = CallSafeMode.enabled(context)
             val started = System.currentTimeMillis()
             CallTrace.step("engine: start (video=$video, safe=$safe)")
-            if (!WebRtcFactory.ensure(context, softwareVideo = safe)) return null
+            if (!WebRtcFactory.ensure(context, softwareVideo = safe, video = video)) return null
             // Building the engine touches native factories, EGL and the audio device. Anything that
             // goes wrong here is reported rather than thrown, so a call tap can never end the app.
             return runCatching { WebRtcEngine(context.applicationContext, video, listener, safe) }
@@ -722,6 +722,9 @@ internal object WebRtcFactory {
     /** Shared by every call-screen renderer; see [WebRtcEngine.eglContext]. */
     val renderContext: EglBase.Context? get() = eglBase?.eglBaseContext
 
+    /** Whether the cached factory was built with video factories — see [ensure]. */
+    private var hasVideo = false
+
     /**
      * Whether WebRTC can actually be used on this phone.
      *
@@ -749,39 +752,67 @@ internal object WebRtcFactory {
         false
     }
 
-    fun ensure(context: Context, softwareVideo: Boolean = false): Boolean {
-        factory?.let { return true }
+    /**
+     * Prepares the shared factory, touching **only what the call actually needs**.
+     *
+     * The owner's call reports end on the line `engine: start (…)` and nothing after it, with no
+     * Java error anywhere — the process is ended by native code. A voice call does not need EGL, a
+     * camera, an encoder or a decoder, and until now it still created all four: `EglBase.create()`
+     * and the vendor codec factories run on every call, audio or not. On this phone that is where it
+     * dies. So an audio call now initialises the audio device and nothing else, and each native step
+     * is written to [CallTrace] so the next report names the exact call that failed instead of the
+     * function that contains them all.
+     *
+     * The factory is cached per capability: an audio-only factory can serve any later audio call, but
+     * a video call upgrades it once, because a factory built without video factories cannot encode.
+     */
+    fun ensure(context: Context, softwareVideo: Boolean = false, video: Boolean = false): Boolean {
+        factory?.let { existing -> if (hasVideo || !video) return true; existing.dispose() ; factory = null }
         if (!nativeLibraryPresent(context)) {
             Log.e(TAG, "libwebrtc is missing for this device's ABI; calls run signal-only")
             return false
         }
         return synchronized(this) {
-            factory?.let { return true }
+            factory?.let { if (hasVideo || !video) return true }
             runCatching {
+                CallTrace.step("ensure: android globals")
                 PeerConnectionFactory.initialize(
                     PeerConnectionFactory.InitializationOptions.builder(context)
                         .setEnableInternalTracer(false)
                         .createInitializationOptions()
                 )
-                val egl = EglBase.create()
-                eglBase = egl
+                val egl = if (video) {
+                    CallTrace.step("ensure: egl context")
+                    EglBase.create().also { eglBase = it }
+                } else {
+                    null
+                }
                 CallTrace.step(
-                    if (softwareVideo) "webrtc factory (software video)"
-                    else "webrtc factory (hardware video)"
+                    when {
+                        !video -> "ensure: factory (audio only)"
+                        softwareVideo -> "ensure: factory (software video)"
+                        else -> "ensure: factory (hardware video)"
+                    }
                 )
-                factory = PeerConnectionFactory.builder()
+                val builder = PeerConnectionFactory.builder()
                     .setOptions(PeerConnectionFactory.Options())
-                    .setVideoEncoderFactory(
+                if (video && egl != null) {
+                    CallTrace.step("ensure: video codecs")
+                    builder.setVideoEncoderFactory(
                         if (softwareVideo) {
-                            // A phone whose hardware encoder aborted inside libwebrtc once gets the
-                            // software one: softer at 320–720p, and no vendor code in the crash path.
+                            // A phone whose encoder aborted inside libwebrtc once gets the software
+                            // one: softer at 320–720p, and no vendor code in the crash path.
                             org.webrtc.SoftwareVideoEncoderFactory()
                         } else {
                             DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
                         }
                     )
-                    .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
-                    .createPeerConnectionFactory()
+                    builder.setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+                }
+                CallTrace.step("ensure: building the factory")
+                factory = builder.createPeerConnectionFactory()
+                hasVideo = video
+                CallTrace.step("ensure: factory built")
             }.onFailure {
                 // Native init failing is the one failure that can take the process with it, so it is
                 // recorded where the crash screen can show it — see CrashLog / ExitReasons.
