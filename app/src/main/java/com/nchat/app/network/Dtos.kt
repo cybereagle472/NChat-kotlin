@@ -316,6 +316,63 @@ data class CallEnvelope(val call: CallDto? = null)
 @Serializable
 data class HistoryEnvelope(val history: List<CallDto> = emptyList())
 
+/**
+ * The answer to "how should this group call travel?" — see `POST /group-calls/:id/sfu`.
+ *
+ * `provider` is `mesh` while no SFU is configured, and `cloudflare` once one is. Everything is
+ * optional so an older or partially configured server cannot break a call that is already running.
+ */
+/** One media section of the SFU's answer, and which publication it belongs to. */
+@kotlinx.serialization.Serializable
+data class SfuTrackDto(
+    val mid: String? = null,
+    val trackName: String? = null,
+    val location: String? = null,
+    val sessionId: String? = null,
+    val status: String? = null,
+    val errorCode: String? = null,
+    val errorDescription: String? = null
+)
+
+/**
+ * The SFU's reply to `tracks/new` or `renegotiate`.
+ *
+ * `requiresImmediateRenegotiation` is the part that bites: when it is true the answer has to be
+ * turned around immediately, because the SFU is waiting for the other side's description before it
+ * will carry media on the new section.
+ */
+@kotlinx.serialization.Serializable
+data class SfuTracksEnvelope(
+    val sessionDescription: SfuSessionDescriptionDto? = null,
+    val tracks: List<SfuTrackDto> = emptyList(),
+    val requiresImmediateRenegotiation: Boolean = false
+)
+
+@kotlinx.serialization.Serializable
+data class SfuSessionDescriptionDto(val type: String = "", val sdp: String = "")
+
+/** Where to find somebody's stream: the publisher's session id and the names it announced. */
+@kotlinx.serialization.Serializable
+data class SfuPublicationDto(
+    val userId: String = "",
+    val sessionId: String = "",
+    val tracks: List<String> = emptyList()
+)
+
+@kotlinx.serialization.Serializable
+data class SfuPublicationsEnvelope(
+    val provider: String = "mesh",
+    val publications: List<SfuPublicationDto> = emptyList()
+)
+
+@kotlinx.serialization.Serializable
+data class GroupSfuEnvelope(
+    val provider: String = "mesh",
+    val appId: String? = null,
+    val sessionId: String? = null,
+    val reason: String? = null
+)
+
 @Serializable
 data class IceServersEnvelope(
     @SerialName("iceServers") val iceServers: kotlinx.serialization.json.JsonElement? = null,

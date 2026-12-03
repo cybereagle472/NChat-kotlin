@@ -21,6 +21,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- The call screen's proximity lock (screen off at the ear) — see CallOverlay. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- The call's claim on the microphone while the line is live. Requested only after media
+         connects, and only through plain startService(), so no five-second obligation exists. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Optional, asked for through the system dialog only when the user taps the row in
          Settings ▸ Notifications. Nothing works differently if it is refused, it just gets
@@ -108,6 +112,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+
+        <!-- The live call's foreground service — see CallService for why it starts so late. -->
+        <service
+            android:name=".data.calls.CallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|camera" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

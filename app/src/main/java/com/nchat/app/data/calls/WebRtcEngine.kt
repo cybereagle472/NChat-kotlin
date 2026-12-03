@@ -251,7 +251,7 @@ class WebRtcEngine private constructor(
         withWorker {
             buildPeerConnection(iceServers)
             val pc = peerConnection ?: return@withWorker null
-            val offer = pc.createOfferSuspending()
+            val offer = pc.createOfferSuspending()?.tuned()
             if (offer == null || !pc.setLocalDescriptionSuspending(offer)) {
                 listener.onError("Could not start the call")
                 return@withWorker null
@@ -273,7 +273,7 @@ class WebRtcEngine private constructor(
         }
         remoteDescriptionSet = true
         flushPendingCandidates(pc)
-        val answer = pc.createAnswerSuspending()
+        val answer = pc.createAnswerSuspending()?.tuned()
         if (answer == null || !pc.setLocalDescriptionSuspending(answer)) {
             listener.onError("Could not join the call")
             return@withWorker null
@@ -311,7 +311,7 @@ class WebRtcEngine private constructor(
         val restart = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
         }
-        val offer = pc.createOfferSuspending(restart) ?: return@withWorker null
+        val offer = pc.createOfferSuspending(restart)?.tuned() ?: return@withWorker null
         if (!pc.setLocalDescriptionSuspending(offer)) return@withWorker null
         sdpJson("offer", offer.description)
     }
@@ -326,7 +326,7 @@ class WebRtcEngine private constructor(
         }
         remoteDescriptionSet = true
         flushPendingCandidates(pc)
-        val answer = pc.createAnswerSuspending() ?: return@withWorker null
+        val answer = pc.createAnswerSuspending()?.tuned() ?: return@withWorker null
         if (!pc.setLocalDescriptionSuspending(answer)) return@withWorker null
         sdpJson("answer", answer.description)
     }
@@ -336,25 +336,71 @@ class WebRtcEngine private constructor(
      * picture on a bad one — instead of a 720p stream that arrives as a slideshow.
      * 0 = good, 1 = fair, 2 = poor.
      */
-    fun applyVideoQuality(level: Int) {
+    /**
+     * Moves the video to a rung of the ladder — resolution, frame rate and the bitrate ceiling in
+     * one step.
+     *
+     * This is an encoder-side change: `scaleResolutionDownBy` shrinks the captured picture, so the
+     * camera keeps running and nobody sees a restart. `maxFramerate` is what turns a slideshow back
+     * into motion on a line that cannot carry 30 fps, which is the single most visible difference
+     * between NChat and a mature client on mobile data.
+     */
+    fun applyVideoProfile(profile: com.nchat.app.data.calls.VideoProfile) {
         if (!isVideo) return
-        val (maxKbps, scale) = when (level) {
-            2 -> 120 to 4.0
-            1 -> 400 to 2.0
-            else -> 1_400 to 1.0
-        }
         worker.execute {
             runCatching {
                 val pc = peerConnection ?: return@execute
                 pc.senders.forEach { sender ->
+                    if (sender.track()?.kind() != "video") return@forEach
                     val params = sender.parameters ?: return@forEach
                     params.encodings.forEach { encoding ->
-                        encoding.maxBitrateBps = maxKbps * 1000
-                        encoding.scaleResolutionDownBy = scale
+                        encoding.maxBitrateBps = profile.maxKbps * 1000
+                        encoding.scaleResolutionDownBy = profile.scale
+                        encoding.maxFramerate = profile.fps
                     }
                     runCatching { sender.setParameters(params) }
                 }
-            }.onFailure { Log.w(TAG, "video budget could not be applied", it) }
+                CallTrace.step("video: ${profile.name} at ${profile.fps} fps, ${profile.maxKbps} kbps")
+            }.onFailure { Log.w(TAG, "video profile could not be applied", it) }
+        }
+    }
+
+    /** Kept for the reconnection path, which thinks in three coarse levels. */
+    fun applyVideoQuality(level: Int) {
+        applyVideoProfile(
+            when (level) {
+                2 -> com.nchat.app.data.calls.VideoProfile.MINI
+                1 -> com.nchat.app.data.calls.VideoProfile.LOW
+                else -> com.nchat.app.data.calls.VideoProfile.HD
+            }
+        )
+    }
+
+    /**
+     * One statistics snapshot, in the neutral form [CallQualityReader] understands.
+     *
+     * Read on demand rather than streamed: the call screen asks twice a second, the numbers stay
+     * cheap, and nothing runs in the background of a call that is already over.
+     */
+    fun readStats(onResult: (List<StatRow>) -> Unit) {
+        val pc = peerConnection
+        if (pc == null) {
+            onResult(emptyList())
+            return
+        }
+        runCatching {
+            pc.getStats { report ->
+                val rows = runCatching {
+                    @Suppress("UNCHECKED_CAST")
+                    report.statsMap.map { (id, stat) ->
+                        StatRow(id, stat.type, stat.members as Map<String, Any?>)
+                    }
+                }.getOrDefault(emptyList())
+                onResult(rows)
+            }
+        }.onFailure { failure ->
+            Log.w(TAG, "statistics unavailable", failure)
+            onResult(emptyList())
         }
     }
 
@@ -557,6 +603,13 @@ class WebRtcEngine private constructor(
             sdp
         )
     }
+
+    /**
+     * Our own description, with Opus FEC and DTX asked for — see [com.nchat.app.data.calls.OpusTuning].
+     * Applied before the description is set locally, so both sides negotiate the same thing.
+     */
+    private fun SessionDescription.tuned(): SessionDescription =
+        SessionDescription(type, com.nchat.app.data.calls.OpusTuning.apply(description))
 
     private fun PeerConnection.createOfferSuspending(
         constraints: MediaConstraints = MediaConstraints()

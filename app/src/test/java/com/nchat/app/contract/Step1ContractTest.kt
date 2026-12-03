@@ -31,7 +31,11 @@ class Step1ContractTest {
             "group-call:participant-joined" to GroupCallEventKind.ParticipantJoined,
             "group-call:participant-left" to GroupCallEventKind.ParticipantLeft,
             "group-call:participant-declined" to GroupCallEventKind.Ignored,
-            "group-call:ended" to GroupCallEventKind.Ended
+            "group-call:ended" to GroupCallEventKind.Ended,
+            // The SFU directory announcement. Classified as Ignored *on purpose*: nothing plays it
+            // yet. The day the phone's publish/subscribe loop lands, it becomes its own kind — and
+            // this table is where that change has to be declared.
+            "group-call:published" to GroupCallEventKind.Ignored
         )
         assertEquals(expected.keys, emitted)
         expected.forEach { (eventName, kind) ->

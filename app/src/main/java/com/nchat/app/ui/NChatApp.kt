@@ -279,6 +279,7 @@ private fun HomeRoot() {
         val activeCall by callRepository.active.collectAsStateWithLifecycle()
         val localVideo by callRepository.localVideoTrack.collectAsStateWithLifecycle()
         val remoteVideo by callRepository.remoteVideoTrack.collectAsStateWithLifecycle()
+        val callQuality by callRepository.quality.collectAsStateWithLifecycle()
         activeCall?.let { call ->
             CallOverlay(
                 call = call,
@@ -292,7 +293,8 @@ private fun HomeRoot() {
                 onHangUp = { callRepository.hangUp() },
                 onToggleMute = { callRepository.setMicMuted(!call.micMuted) },
                 onToggleSpeaker = { callRepository.setSpeaker(!call.speakerOn) },
-                onFlipCamera = { callRepository.flipCamera() }
+                onFlipCamera = { callRepository.flipCamera() },
+                quality = callQuality
             )
         }
 

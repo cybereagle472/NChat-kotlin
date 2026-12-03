@@ -1,5 +1,6 @@
 package com.nchat.app.contract
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,17 +24,49 @@ class CallStartupSafetyTest {
     private fun exists(path: String) = File(root, path).exists()
 
     private val repo get() = read("app/src/main/java/com/nchat/app/data/repository/CallRepository.kt")
+
+    /**
+     * Source with comments removed.
+     *
+     * Assertions about "this call must not appear" have to look at code: the history of the crash
+     * these tests defend against is written in the Kdoc of the very file that must not repeat it.
+     */
+    private fun code(text: String): String = text
+        .replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), "")
+        .replace(Regex("//[^\\n]*"), "")
     private val engine get() = read("app/src/main/java/com/nchat/app/data/calls/WebRtcEngine.kt")
     private val manifest get() = read("app/src/main/AndroidManifest.xml")
 
     @Test
-    fun callsDoNotRunInAForegroundService() {
-        assertFalse("the call service is gone", exists("app/src/main/java/com/nchat/app/data/calls/CallService.kt"))
-        assertFalse("its manifest entry is gone", manifest.contains("data.calls.CallService"))
-        assertFalse(
-            "the call path never creates a foreground obligation",
-            repo.contains("startForegroundService") || repo.contains("CallService.")
-        )
+    fun thecallServiceCannotBreakItsOwnContract() {
+        // 1.0.82 and 1.0.83 died on
+        //   RemoteServiceException: startForegroundService() did not then call startForeground().
+        // The service is back, but the obligation that killed the app is not: it is requested only
+        // once the line is live, and never through startForegroundService.
+        val service = code(read("app/src/main/java/com/nchat/app/data/calls/CallService.kt"))
+        assertFalse("the obligation must not exist", service.contains("startForegroundService"))
+        assertFalse("and it is not requested from anywhere else", code(repo).contains("startForegroundService"))
+        assertTrue("a killed service is not resurrected", service.contains("START_NOT_STICKY"))
+        assertTrue("the claim happens before anything can fail", service.contains("foregroundClaimed = claimForeground()"))
+        assertTrue("a refusal is a trace line, never a stop", service.contains("call service claim ("))
+        assertTrue("and the release removes the notification", service.contains("stopForeground(STOP_FOREGROUND_REMOVE)"))
+        assertTrue("the manifest still declares it", manifest.contains("data.calls.CallService"))
+    }
+
+    @Test
+    fun theServiceStartsOnlyOnceTheLineIsLive() {
+        val live = repo.indexOf("holdCallWakeLock()")
+        val start = repo.indexOf("CallService.start(context")
+        val dial = repo.indexOf("override fun dial(")
+        assertTrue("both exist", live > 0 && start > 0 && dial > 0)
+        assertTrue("the service is requested after the line is live", start > live)
+        assertTrue("which is after dial begins", start > dial)
+        // Exactly one start site, inside the connected callback: a call that never connects never
+        // asks for a service at all, so the tap-time failure of 1.0.82 cannot be reproduced.
+        assertEquals("exactly one start site", 1, Regex("CallService\\.start\\(").findAll(repo).count())
+        val connected = repo.indexOf("override fun onConnected()")
+        val disconnected = repo.indexOf("override fun onDisconnected()")
+        assertTrue("inside onConnected", start > connected && start < disconnected)
     }
 
     @Test
@@ -155,6 +188,121 @@ class CallStartupSafetyTest {
         assertTrue(
             "the steps travel with it",
             read("app/src/main/java/com/nchat/app/core/diagnostics/CallTrace.kt").contains("fun lastSteps()")
+        )
+    }
+
+    @Test
+    fun aCallIsMeasuredWhileItRunsAndAfterwards() {
+        // Stage 1 of the calls plan: no quality work is possible on top of "it felt bad".
+        assertTrue("the engine can read its own statistics", engine.contains("fun readStats(onResult: (List<StatRow>) -> Unit)"))
+        assertTrue(engine.contains("pc.getStats {"))
+        assertTrue("the repository samples the line twice a second", repo.contains("QUALITY_INTERVAL_MS"))
+        assertTrue(repo.contains("startQualityWatch()"))
+        assertTrue("and reports the averages when the call ends", repo.contains("stopQualityWatch()"))
+        assertTrue(repo.contains("api.reportCallQuality("))
+        assertTrue(
+            "the call screen shows it, quietly",
+            read("app/src/main/java/com/nchat/app/feature/chats/CallOverlay.kt").contains("CallQualityChip(")
+        )
+    }
+
+    @Test
+    fun videoAndVoiceAreTunedWithoutTouchingNativeInit() {
+        // Stage 2. Both halves are deliberately text-only: the phone was closed four times by native
+        // initialisation, so nothing here may run before the engine is already up.
+        assertTrue("the ladder is applied through the encoder", engine.contains("fun applyVideoProfile("))
+        assertTrue(engine.contains("encoding.maxFramerate = profile.fps"))
+        assertTrue(engine.contains("encoding.scaleResolutionDownBy = profile.scale"))
+        assertTrue("and the repository walks it from the measurements", repo.contains("CallQualityGovernor.decide("))
+        assertTrue(
+            "Opus FEC and DTX are requested in the description we apply",
+            engine.contains("SessionDescription.tuned()")
+        )
+        assertTrue(
+            "FEC and DTX are what the tuning sets",
+            read("app/src/main/java/com/nchat/app/data/calls/OpusTuning.kt")
+                .contains("useinbandfec=1")
+        )
+    }
+
+    @Test
+    fun theServerHasSomewhereToPutThoseNumbers() {
+        val route = read("worker/src/routes/calls.ts")
+        assertTrue("a dedicated endpoint, declared before the /:id routes", route.contains("calls.post('/quality'"))
+        assertTrue(
+            "it only accepts calls the sender took part in",
+            route.contains("if (!call || !isParticipant(call, userId))")
+        )
+        assertTrue(
+            "and its table exists",
+            exists("worker/migrations/0012_call_quality.sql")
+        )
+        assertTrue(
+            "the row is numbers and labels, never content",
+            read("worker/migrations/0012_call_quality.sql").contains("loss_percent")
+        )
+    }
+
+    @Test
+    fun aGroupCallHasACeilingAndAPathBeyondIt() {
+        // Stage 4. A mesh costs one upload per participant, so video is rationed by a rule every
+        // phone computes identically, and the server refuses a ninth person rather than melting.
+        val policy = read("app/src/main/java/com/nchat/app/data/calls/GroupCallPolicy.kt")
+        assertTrue("the mesh ceiling", policy.contains("const val MESH_PARTICIPANTS = 8"))
+        assertTrue("the number the owner asked for", policy.contains("const val SFU_PARTICIPANTS = 15"))
+        assertTrue("and one rule between them", policy.contains("fun canJoin(currentParticipants: Int, viaSfu: Boolean = false)"))
+        assertTrue(policy.contains("const val MAX_VIDEO_SENDERS = 3"))
+        assertTrue("the cap is enforced where people join", repo.contains("GroupCallPolicy.canJoin("))
+        assertTrue("and video is rationed, not negotiated", repo.contains("GroupCallPolicy.mayPublishVideo("))
+
+        val route = read("worker/src/routes/groupCalls.ts")
+        assertTrue(
+            "the server enforces the same ceiling",
+            route.contains("if ((joined?.n ?? 0) >= ceiling)") &&
+                route.contains("const SFU_CEILING = 15") &&
+                route.contains("const MESH_CEILING = 8")
+        )
+        assertTrue("and re-joining your own call is not blocked", route.contains("SELECT 1 AS present"))
+    }
+
+    @Test
+    fun theSfuIsServerSideAndOptional() {
+        val route = read("worker/src/routes/groupCalls.ts")
+        assertTrue("an endpoint exists", route.contains("groupCalls.post('/:id/sfu'"))
+        assertTrue(
+            "it answers mesh when nothing is configured, so calls keep working",
+            route.contains("provider: 'mesh'")
+        )
+        assertTrue(
+            "the app secret never leaves the worker",
+            route.contains("CF_REALTIME_APP_SECRET") &&
+                !read("app/src/main/java/com/nchat/app/network/NChatApi.kt").contains("REALTIME_APP_SECRET")
+        )
+        assertTrue("the client asks and traces the answer", repo.contains("api.groupSfu("))
+        assertTrue("and keeps a typed answer", read("app/src/main/java/com/nchat/app/network/Dtos.kt").contains("data class GroupSfuEnvelope"))
+    }
+
+    @Test
+    fun theSfuIsProxiedAndTheDirectoryIsServerSide() {
+        val route = read("worker/src/routes/groupCalls.ts")
+        // The phone cannot hold the app secret, so every SFU call goes through the worker...
+        listOf("/sfu/tracks", "/sfu/renegotiate", "/sfu/close", "/sfu/publish", "/sfu/publications")
+            .forEach { path -> assertTrue("relay missing: $path", route.contains(path)) }
+        // ...which re-checks the caller every time rather than trusting an authenticated session.
+        assertTrue("membership is re-checked on the proxy", route.contains("async function sfuContext"))
+        assertTrue("a call that has ended cannot publish", route.contains("This call has ended"))
+        assertTrue("bodies are bounded", route.contains("SFU_MAX_BODY"))
+        // Subscribers need to know where a stream lives; that is a table, never media.
+        assertTrue(
+            "publication directory",
+            read("worker/migrations/0013_group_call_sfu.sql").contains("CREATE TABLE IF NOT EXISTS group_call_sfu")
+        )
+        // And the two ends agree about how many people fit.
+        assertTrue("two ceilings in the worker", route.contains("const SFU_CEILING = 15"))
+        assertTrue(
+            "and the app decides by the transport it actually got",
+            read("app/src/main/java/com/nchat/app/data/calls/GroupCallPolicy.kt")
+                .contains("viaSfu")
         )
     }
 

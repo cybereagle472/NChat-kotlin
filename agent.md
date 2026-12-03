@@ -3667,3 +3667,150 @@ Every one stops at `engine: start`, i.e. **inside `WebRtcFactory.ensure` / `WebR
 **1.0.89:** the library is pinned to **125.6422.07**, the generation that was current while Android 10 was, instead of the newest (150.x, current NDK toolchain, 16 KB alignment). Everything else is unchanged: audio-only initialisation for voice calls, per-step tracing, the video fallback, no foreground service, wake lock, notification, clipboard/breadcrumb reports. The trace also now records whether the library came from the APK or from disk.
 
 **Open risk stated plainly:** if 150.x was not the cause, 125.x will not fix it either, and the next report will show it dying on the same line — but with the load source now recorded. The alternative lever (running the media library in its own process so an abort cannot close the app) is a much larger change and has not been attempted.
+
+## Calls plan, stage 1 — measurement (2026-12-01)
+
+Owner's decisions: stages **one at a time, merged only at the end**; background calls **reintroduced with no
+setting**; group calls **need an SFU**; video **WhatsApp-style adaptive**; quality data **uploaded**.
+
+**Stage 1 (this commit, unmerged).** A call is now measured while it runs and reported when it ends:
+
+- `data/calls/CallQuality.kt` — `StatRow` (an Android-free row of a WebRTC snapshot), `CallQuality` (bitrates,
+  loss, round trip, resolution, fps, codec, relay, bars, one-line summary) and `CallQualityReader`, a pure
+  parser + delta calculator. Pure so it can be tested in the JVM job — see `calls/CallQualityReaderTest`.
+- `WebRtcEngine.readStats` — one `getStats` snapshot on demand, converted to `StatRow`s. Nothing streams in
+  the background; the call screen asks.
+- `RemoteCallRepository.quality` — a `StateFlow` sampled every 2 s while the line is live, plus
+  `stopQualityWatch()` which averages the samples and posts them to `/calls/quality` when the call ends.
+  Reports only calls with at least two samples; the request runs on the app scope and its failure is a log line.
+- `CallOverlay` — a three-bar chip with the one-line summary, tappable for loss/rtt/codec/fps. Colour never
+  shouts: a poor line is short bars, not red text.
+- Worker — `POST /calls/quality` (declared before the `/:id` routes, auth-required, participant-checked,
+  every number clamped) and `migrations/0012_call_quality.sql`.
+
+**Why it comes first:** every earlier "quality" decision in this project was made without a single number from
+the line, which is exactly how four releases were spent guessing. Nothing in this stage changes call behaviour;
+it only observes it.
+
+## Calls plan, stage 2 — adaptive video and Opus tuning (2026-12-01, unmerged)
+
+Owner's decisions unchanged: stages merged only at the end; video WhatsApp-style adaptive.
+
+- `data/calls/VideoProfile.kt` — a four-rung ladder (180p/15 fps/200 kbps → 360p/24/450 → 540p/24/900 →
+  720p/30/1400) expressed as an **encoder scale**, so changing rung costs no camera restart, and
+  `CallQualityGovernor`, which walks it: **drop immediately, climb after three good samples** (6 s at the
+  two-second sample rate). Unit-tested in `Calls/CallQualityGovernorTest`.
+- `WebRtcEngine.applyVideoProfile` — sets `maxBitrateBps`, `scaleResolutionDownBy` and `maxFramerate` on the
+  video sender in one step, and traces the rung. `applyVideoQuality(level)` remains as a thin adapter for the
+  older reconnection path.
+- `RemoteCallRepository` — the quality loop now feeds the governor, so the ladder is driven by measured loss,
+  round trip and inbound bitrate rather than by a coarse network guess; `weakNetwork` follows the rung.
+- `data/calls/OpusTuning.kt` — adds `useinbandfec=1;usedtx=1` to the Opus `fmtp` line of our own description
+  before it is applied locally (FEC repairs a lost packet from the next one; DTX sends almost nothing during
+  silence). Pure text, idempotent, and tested in `Calls/OpusTuningTest` — deliberately **no** change to native
+  initialisation, which is the thing that closed this phone four times.
+
+**Not done here, on purpose:** audio device module tuning (AEC/NS/AGC) and hardware echo cancellation. Both
+touch the native init path; they belong in stage 3 with a device to test on, not in a text-only change.
+
+## Calls plan, stage 3 — the call survives leaving the app (2026-12-01, unmerged)
+
+Owner: reintroduce the foreground service **with no setting**, just make it work.
+
+**`CallService` is back, under one rule: it is only requested once the line is live, and never through
+`startForegroundService()`.** That rule is the whole design, because the two crashes on the owner's TECNO KD7
+were `RemoteServiceException: startForegroundService() did not then call startForeground()` — an obligation
+created at the moment of the tap and then broken.
+
+- The single start site sits in `onConnected`, beside the wake lock: a call that never connects never has a
+  service, so the failing state cannot be reached.
+- `startService()` (no five-second promise). A refused background start is a caught exception and a trace line;
+  the call continues, merely unprotected, and the plain notification still appears.
+- `claimForeground()` tries manifest type → no type → microphone; a refusal is a trace line, never a `stopSelf()`.
+  `onStartCommand` upgrades to `microphone|camera` (only permissions actually held) and returns `START_NOT_STICKY`
+  so a killed process is not resurrected with a null intent for a call that is over.
+- `closeMedia` stops the service before clearing the call, and `onDestroy` removes the notification.
+- Manifest: the service plus `FOREGROUND_SERVICE_MICROPHONE`/`_CAMERA`, restored after 1.0.86 removed them.
+
+**Contract tests now assert the invariant that actually matters** (replacing "there is no service"): no
+`startForegroundService` anywhere, exactly one start site inside `onConnected`, claim before anything can fail,
+refusal is traced not fatal, `START_NOT_STICKY`, and the notification released on destroy.
+
+## Calls plan, stage 4 — the ceiling, and the road past it (2026-12-01, unmerged)
+
+Owner chose **Cloudflare Realtime** for the SFU (8+ participants).
+
+**The part that works today, with no new infrastructure.**
+`data/calls/GroupCallPolicy`: eight participants maximum, video for at most **three**, chosen by
+`sorted(participantIds).take(3)` so **every phone computes the same answer from the same roster** — no
+negotiation, no disagreement, and if a sender leaves the next id takes the slot on the next roster update.
+Audio is never rationed. The repository applies it at join (`canJoin`, `mayPublishVideo`) and says one quiet
+sentence to somebody whose camera is being kept off; the worker refuses a ninth joiner with `409 {code:'full'}`,
+and explicitly allows re-joining a call you are already in. Unit-tested in `Calls/GroupCallPolicyTest`.
+
+**The part that needs the secrets.** `POST /group-calls/:id/sfu` creates a Cloudflare Realtime session
+server-side (the app secret never reaches the phone) and answers `{provider:'cloudflare', appId, sessionId}`;
+with no `CF_REALTIME_APP_ID`/`CF_REALTIME_APP_SECRET` it answers `{provider:'mesh', reason:'not configured'}`,
+so group calls keep working exactly as they do now. The client asks for the answer above four participants and
+traces which path the call took.
+
+**Honest boundary:** the SFU *media* handshake (publish/subscribe over the session) is not written yet. It
+cannot be written blind — the previous month is what happens when a native handshake is guessed at — so the
+next step is: add the two worker secrets, run a three-person group call, and build the handshake against a
+session that actually exists.
+
+## SFU: the protocol, verified (2026-12-01)
+
+Read from `cloudflare/cloudflare-docs` (`src/content/docs/realtime/sfu/`) via the GitHub API rather than from
+memory — base `https://rtc.live.cloudflare.com/v1`, `Authorization: Bearer <app secret>`.
+
+**Publish:** local `RTCPeerConnection`, `addTransceiver(track, {direction:'sendonly'})`, `createOffer`,
+`setLocalDescription`, wait for candidates, note each transceiver's `mid` →
+`POST /apps/{appId}/sessions/new` (no body) → `{sessionId, …}` →
+`POST /sessions/{sessionId}/tracks/new` `{sessionDescription:{type:'offer',sdp}, tracks:[{location:'local', mid, trackName}]}`
+→ apply the returned answer with `setRemoteDescription`. No `/renegotiate` for that answer.
+
+**Subscribe:** second connection, `POST /sessions/new` → `POST /sessions/{sub}/tracks/new`
+`{tracks:[{location:'remote', sessionId:<publisher>, trackName}]}` (no offer) → the response carries the SFU's
+**offer** → `setRemoteDescription`, `createAnswer`, `setLocalDescription`, wait candidates →
+`PUT /sessions/{sub}/renegotiate` `{sessionDescription:{type:'answer',sdp}}`.
+
+Other operations: `PUT /tracks/update`, `PUT /tracks/close`, `GET /sessions/{id}`; `requiresImmediateRenegotiation`
+must be turned around at once. Design choice: **two sessions per phone** (publisher sendonly + subscriber recvonly)
+instead of one multi-directional session — one extra PeerConnection, and camera on/off never forces a renegotiation
+of the whole call.
+
+**Deployment reality:** no workflow deploys the worker and nothing applies migrations automatically, so the new
+routes are inert until a manual `npx wrangler deploy` and `npx wrangler d1 migrations apply nchat-db --remote`
+(from `worker/`) after this branch merges.
+
+## Stage 4b — proxy and directory (unmerged)
+
+`POST /group-calls/:id/sfu/tracks|renegotiate|close` relay SDP to Cloudflare with the secret added server-side;
+`POST …/sfu/publish` records `(call_id, user_id, session_id, tracks)` in `group_call_sfu` (migration 0013) and
+broadcasts `group-call:published`; `GET …/sfu/publications` is the directory a subscriber reads. Every route
+re-checks membership and that the call is live; bodies are capped at 256 KB.
+Ceiling: `GroupCallPolicy.SFU_PARTICIPANTS = 15`, `MESH_PARTICIPANTS = 8`, gated by `SFU_MEDIA_READY = false`
+(mirrored as `GROUP_CALL_CEILING` in the worker) — flip both when the phone's publish/subscribe loop is tested.
+
+## Stage 4c — the phone speaks to the SFU (unmerged)
+
+`data/calls/SfuGroupSession.kt`: two connections to one server — publish (`sendonly` transceiver, one offer,
+`tracks/new`, apply the answer, announce) and receive (a second session, `tracks/new` with `{location:'remote',
+sessionId, trackName}`, answer the SFU's offer, `PUT renegotiate`). Mids from the subscribe response map arriving
+tracks to their owner by matching `sessionId` against the publications list, so `onTrack` can say *whose* audio
+arrived. Negotiation is non-trickle (`GATHER_ONCE`, candidates inside the SDP) because there is no second channel
+to trickle down; a 5 s gathering wait and 4 s SDP waits bound every step.
+
+**Transport choice, in `joinGroupSession`:** at or below `MESH_PARTICIPANTS` nothing changes (mesh, video, all of
+stage 2/3). Above it the repository asks `POST /sfu` once; a real session means the SFU path, `mesh` means the
+call is genuinely full and the user is told so. SFU calls are **audio only** and say so once ("Voice only in a
+call this size"): fifteen decoded cameras do not fit in a handset, and pretending otherwise is the kind of
+promise this project already paid for.
+
+Subscriptions are refreshed on a 3 s tick while the call is live (`SFU_REFRESH_MS`) — one small request, no new
+event plumbing, and a missed `group-call:published` cannot leave somebody silent. Tear-down closes both sessions in
+`leaveGroupCall` and on `group-call:ended`. `toggleGroupMic` mutes the SFU track as well as the mesh one.
+
+Ceilings now follow the transport: worker `SFU_CEILING = 15` when both SFU secrets exist, `MESH_CEILING = 8`
+otherwise; app `canJoin(n, viaSfu)` mirrors it.
