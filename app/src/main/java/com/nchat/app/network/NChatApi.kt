@@ -695,6 +695,16 @@ class NChatApi(private val client: ApiClient) {
      * Deliberately quiet — the caller ignores the response, so a reporting failure can never
      * affect a call.
      */
+    /**
+     * Which transport this group call should use.
+     *
+     * `mesh` means direct connections between the phones, which is what the app does today and what
+     * it keeps doing when no SFU is configured. `cloudflare` carries a session id the phone joins;
+     * the app secret stays on the server.
+     */
+    suspend fun groupSfu(callId: String): GroupSfuEnvelope =
+        decode(client.post("/group-calls/$callId/sfu"))
+
     suspend fun reportCallQuality(
         callId: String?,
         callType: String,

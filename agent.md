@@ -3735,3 +3735,26 @@ created at the moment of the tap and then broken.
 **Contract tests now assert the invariant that actually matters** (replacing "there is no service"): no
 `startForegroundService` anywhere, exactly one start site inside `onConnected`, claim before anything can fail,
 refusal is traced not fatal, `START_NOT_STICKY`, and the notification released on destroy.
+
+## Calls plan, stage 4 — the ceiling, and the road past it (2026-12-01, unmerged)
+
+Owner chose **Cloudflare Realtime** for the SFU (8+ participants).
+
+**The part that works today, with no new infrastructure.**
+`data/calls/GroupCallPolicy`: eight participants maximum, video for at most **three**, chosen by
+`sorted(participantIds).take(3)` so **every phone computes the same answer from the same roster** — no
+negotiation, no disagreement, and if a sender leaves the next id takes the slot on the next roster update.
+Audio is never rationed. The repository applies it at join (`canJoin`, `mayPublishVideo`) and says one quiet
+sentence to somebody whose camera is being kept off; the worker refuses a ninth joiner with `409 {code:'full'}`,
+and explicitly allows re-joining a call you are already in. Unit-tested in `Calls/GroupCallPolicyTest`.
+
+**The part that needs the secrets.** `POST /group-calls/:id/sfu` creates a Cloudflare Realtime session
+server-side (the app secret never reaches the phone) and answers `{provider:'cloudflare', appId, sessionId}`;
+with no `CF_REALTIME_APP_ID`/`CF_REALTIME_APP_SECRET` it answers `{provider:'mesh', reason:'not configured'}`,
+so group calls keep working exactly as they do now. The client asks for the answer above four participants and
+traces which path the call took.
+
+**Honest boundary:** the SFU *media* handshake (publish/subscribe over the session) is not written yet. It
+cannot be written blind — the previous month is what happens when a native handshake is guessed at — so the
+next step is: add the two worker secrets, run a three-person group call, and build the handshake against a
+session that actually exists.

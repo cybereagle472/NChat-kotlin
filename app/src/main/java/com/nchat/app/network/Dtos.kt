@@ -316,6 +316,20 @@ data class CallEnvelope(val call: CallDto? = null)
 @Serializable
 data class HistoryEnvelope(val history: List<CallDto> = emptyList())
 
+/**
+ * The answer to "how should this group call travel?" — see `POST /group-calls/:id/sfu`.
+ *
+ * `provider` is `mesh` while no SFU is configured, and `cloudflare` once one is. Everything is
+ * optional so an older or partially configured server cannot break a call that is already running.
+ */
+@kotlinx.serialization.Serializable
+data class GroupSfuEnvelope(
+    val provider: String = "mesh",
+    val appId: String? = null,
+    val sessionId: String? = null,
+    val reason: String? = null
+)
+
 @Serializable
 data class IceServersEnvelope(
     @SerialName("iceServers") val iceServers: kotlinx.serialization.json.JsonElement? = null,

@@ -1018,19 +1018,55 @@ class RemoteCallRepository(
             return
         }
         val others = participants.filter { it.userId.isNotBlank() && it.userId != myId }
+        if (!com.nchat.app.data.calls.GroupCallPolicy.canJoin(participants.size + 1)) {
+            NcToaster.show("This call is full")
+            return
+        }
+        /*
+         * Video is rationed by a rule every phone computes for itself from the same roster, so no
+         * negotiation is needed and nobody disagrees about who is on camera. Audio is never
+         * rationed: eight microphones in a mesh is a conversation, eight cameras is not.
+         */
+        val roster = (participants.map { it.userId } + myId).filter { it.isNotBlank() }
+        val publishVideo = video && com.nchat.app.data.calls.GroupCallPolicy.mayPublishVideo(roster, myId)
+        com.nchat.app.data.calls.GroupCallPolicy
+            .videoNote(roster, myId, video)
+            ?.let { note -> NcToaster.show(note) }
+        com.nchat.app.core.diagnostics.CallTrace.step(
+            "group: joining ${roster.size} participants, video=${if (publishVideo) "on" else "off"}"
+        )
         val session = withContext(Dispatchers.Default) {
             GroupCallSession(
                 appContext = context.applicationContext,
                 callId = callId,
                 myId = myId,
                 iceServers = iceServers(),
-                video = video,
+                video = publishVideo,
                 deferCapture = com.nchat.app.data.calls.CallSafeMode.enabled(context),
                 listener = groupListener
             )
         }
         groupSession = session
         groupCallId = callId
+        /*
+         * Beyond four people a mesh is no longer the right transport, so ask the server what it
+         * has. Today that answers `mesh` (no SFU configured) and the call continues exactly as it
+         * does now; once the SFU secrets exist it answers with a session the phones can join. The
+         * answer is traced so a real call tells us which path it took.
+         */
+        if (roster.size > 4) {
+            scope.launch {
+                runCatching { api.groupSfu(callId) }
+                    .onSuccess { sfu ->
+                        com.nchat.app.core.diagnostics.CallTrace.step(
+                            "group: transport ${sfu.provider}${sfu.reason?.let { " ($it)" } ?: ""}"
+                        )
+                    }
+                    .onFailure {
+                        com.nchat.app.core.diagnostics.CallTrace.step("group: transport probe failed")
+                    }
+            }
+        }
         groupMicMuted = false
         _groupCall.value = GroupCallUi(
             id = callId,

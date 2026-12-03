@@ -244,6 +244,38 @@ class CallStartupSafetyTest {
     }
 
     @Test
+    fun aGroupCallHasACeilingAndAPathBeyondIt() {
+        // Stage 4. A mesh costs one upload per participant, so video is rationed by a rule every
+        // phone computes identically, and the server refuses a ninth person rather than melting.
+        val policy = read("app/src/main/java/com/nchat/app/data/calls/GroupCallPolicy.kt")
+        assertTrue(policy.contains("const val MAX_PARTICIPANTS = 8"))
+        assertTrue(policy.contains("const val MAX_VIDEO_SENDERS = 3"))
+        assertTrue("the cap is enforced where people join", repo.contains("GroupCallPolicy.canJoin("))
+        assertTrue("and video is rationed, not negotiated", repo.contains("GroupCallPolicy.mayPublishVideo("))
+
+        val route = read("worker/src/routes/groupCalls.ts")
+        assertTrue("the server enforces the same ceiling", route.contains("if ((joined?.n ?? 0) >= 8)"))
+        assertTrue("and re-joining your own call is not blocked", route.contains("SELECT 1 AS present"))
+    }
+
+    @Test
+    fun theSfuIsServerSideAndOptional() {
+        val route = read("worker/src/routes/groupCalls.ts")
+        assertTrue("an endpoint exists", route.contains("groupCalls.post('/:id/sfu'"))
+        assertTrue(
+            "it answers mesh when nothing is configured, so calls keep working",
+            route.contains("provider: 'mesh'")
+        )
+        assertTrue(
+            "the app secret never leaves the worker",
+            route.contains("CF_REALTIME_APP_SECRET") &&
+                !read("app/src/main/java/com/nchat/app/network/NChatApi.kt").contains("REALTIME_APP_SECRET")
+        )
+        assertTrue("the client asks and traces the answer", repo.contains("api.groupSfu("))
+        assertTrue("and keeps a typed answer", read("app/src/main/java/com/nchat/app/network/Dtos.kt").contains("data class GroupSfuEnvelope"))
+    }
+
+    @Test
     fun theNextReportIsOnePasteAway() {
         assertTrue(
             "the report is copied to the clipboard when it is shown",

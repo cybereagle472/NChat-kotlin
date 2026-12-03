@@ -232,6 +232,49 @@ groupCalls.post('/', limitContact, async (c) => {
 // "join an in-progress call" for a member who wasn't on the original
 // ringing list at all (joined the group, or just opening the chat and
 // seeing the call already happening) — same ON CONFLICT upsert either way.
+// The SFU, when one is configured.
+//
+// A mesh costs one upload per participant, which is why the app rations video (see
+// `GroupCallPolicy`). An SFU removes that ceiling: every phone sends one stream and the server
+// forwards it to the others. Cloudflare Realtime is that server here, and the app secret never
+// leaves this worker — the phone receives a session id, nothing more.
+//
+// With no `CF_REALTIME_APP_ID`/`CF_REALTIME_APP_SECRET` this answers `{ provider: 'mesh' }`, which
+// is what the client falls back to: group calls keep working exactly as they do today.
+groupCalls.post('/:id/sfu', async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id')!;
+  const call = await getCallOr404(c.env, id);
+  if (!call) return c.json({ error: 'Call not found' }, 404);
+  if (!(await getMembership(c.env, call.group_id, userId))) {
+    return c.json({ error: 'Not a member of this group' }, 403);
+  }
+
+  const appId = c.env.CF_REALTIME_APP_ID;
+  const secret = c.env.CF_REALTIME_APP_SECRET;
+  if (!appId || !secret) return c.json({ provider: 'mesh', reason: 'not configured' });
+
+  const response = await fetch(
+    `https://rtc.live.cloudflare.com/v1/apps/${encodeURIComponent(appId)}/sessions/new`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secret}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    }
+  ).catch(() => null);
+
+  if (!response || !response.ok) {
+    return c.json({ provider: 'mesh', reason: `refused ${response ? response.status : 'network'}` });
+  }
+  const body = (await response.json().catch(() => ({}))) as { sessionId?: string };
+  if (!body?.sessionId) return c.json({ provider: 'mesh', reason: 'no session' });
+
+  return c.json({ provider: 'cloudflare', appId, sessionId: body.sessionId });
+});
+
 groupCalls.post('/:id/join', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
@@ -241,6 +284,25 @@ groupCalls.post('/:id/join', async (c) => {
 
   const membership = await getMembership(c.env, call.group_id, userId);
   if (!membership) return c.json({ error: 'Not a member of this group' }, 403);
+
+  // A mesh has a ceiling, and it is the phone's upload, not the database's patience. Eight is what
+  // stays a conversation (see `GroupCallPolicy`); the check is here so a call cannot be over-filled
+  // by somebody whose app has not been updated. Re-joining a call you are already in is allowed.
+  const already = await c.env.DB.prepare(
+    `SELECT 1 AS present FROM group_call_participants
+     WHERE call_id = ? AND user_id = ? AND status = 'joined' AND left_at IS NULL`
+  )
+    .bind(id, userId)
+    .first<{ present: number }>();
+  if (!already) {
+    const joined = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM group_call_participants
+       WHERE call_id = ? AND status = 'joined' AND left_at IS NULL`
+    )
+      .bind(id)
+      .first<{ n: number }>();
+    if ((joined?.n ?? 0) >= 8) return c.json({ error: 'This call is full', code: 'full' }, 409);
+  }
 
   const result = await joinCall(c.env, call, userId);
   if (!result) {
