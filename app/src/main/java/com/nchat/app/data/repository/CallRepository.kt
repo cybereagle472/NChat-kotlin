@@ -1158,7 +1158,7 @@ class RemoteCallRepository(
      * rest. Video is not attempted — fifteen decoders do not fit in a handset — so the screen says
      * "voice only" once instead of leaving people waiting for a picture that will never come.
      */
-    private fun joinViaSfu(
+    private suspend fun joinViaSfu(
         callId: String,
         groupId: String,
         groupName: String,
