@@ -40,6 +40,94 @@ This block outranks everything below it. Older text below may say that the Cloud
     - **The version is raised when the owner says so, and only then** — `app/build.gradle` and `version.json` together; it is the moment every installed app is offered the new one, and a merge without it never shows in the built-in update ("You are on the latest version."). **For 86 / 1.0.78 the owner said so on 2026-11-27** (asked "…the built-in update only shows a new version if I also raise the version number to 1.0.78. Do you want that now?", answered "Yes, raise to 1.0.78"), **without having tested what pull requests #100 and #101 brought:** *"these features untested by me I'll test them later"* (the entries of 2026-11-27 at the end of this file). The next raise needs the owner's word again.
     - **The QR code and the backup stay as they are; no backup that makes itself** (2026-11-25).
 
+14. **The repository must stay public until the app no longer takes its updates from it. Tell the owner so in so many words.** Every installed app asks two addresses of this repository without signing in — they are in the updater since 2026-11-04 (`4f09d99`), and 1.0.78 has them too: `https://raw.githubusercontent.com/cybereagle472/NChat-kotlin/main/version.json` ("is there a new version?") and the release file that `version.json` names (`https://github.com/cybereagle472/NChat-kotlin/releases/download/…`). On a private repository GitHub answers "not found" to both: "Update available" never comes again, Settings ▸ "Check for updates" says "Couldn't check for updates. Try another network or open the release page in your browser.", and no repair can be sent through the app. **The owner wants the repository private** (2026-11-28: *"anyone can access and steal my source code which i don't want never ever"*) **and can flip that switch alone, on the phone** — as the owner renamed the Worker on 2026-11-11 (rule 7), with the same kind of result. The names are part of those addresses too: do not rename the repository or the account without checking what the addresses then answer. What has to come first, what else being private changes (the minutes of GitHub Actions; the signing key, which has been public as long as the repository), and what was proposed, are in the entry "The owner asks: can a version be taken back, and can the repository be private?" at the end of this file. Change this rule in the commit that makes the app independent of the repository.
+
+15. **Strict $0.00 cost mandate — do not spend a penny right now (set by the owner on 2026-11-29).** The owner's instruction: *"cost because i don't wanna spend a penny right now."* Treat **$0/month out-of-pocket** as a hard engineering constraint across every design, architecture, backend, CI, and product decision until the owner explicitly approves a paid service:
+    - **Design strictly inside our existing free-tier assets** (§0.1 below): Cloudflare Workers Free, D1 (`nchat-db`), R2 (`nchat-media`, `nchat-backups`), SQLite-backed Durable Objects (`RealtimeRoom`), Cloudflare Realtime TURN/SFU free allowance (1,000 GB/month shared egress), GitHub Actions free allowance, and direct APK distribution (no $25 Google Play fee, no Firebase/FCM, no Supabase, no paid email/SMS/push SaaS).
+    - **Check cost & free-tier headroom before proposing any feature:** explicitly estimate D1 rows read/written, Worker 10 ms CPU ceiling, R2 storage/Class A/B ops, Durable Object duration (GB-s) & requests, TURN egress, and GitHub Actions minutes/artifact storage.
+    - **Guard existing free-tier hot spots:** do not add polling loops, unnecessary D1 writes, orphaned R2 blobs, or heavy per-request CPU work on the Worker; prioritize migrating `RealtimeRoom` to the **Cloudflare WebSocket Hibernation API** (currently burning active DO duration GB-s on every open socket) and slimming down CI workflows before the repo ever becomes private (where Actions drops from unlimited to 2,000 min/month + 500 MB artifacts).
+    - **Never introduce a paid dependency or surprise overage:** if an idea would exceed a free limit or require a credit card/paid tier, say so plainly upfront and present the `$0` alternative first.
+
+16. **Mandatory pre-work & safe engineering protocol for every new AI agent (set by the owner on 2026-11-29).** Never jump straight into editing code blindly. Before modifying any file, every new AI agent MUST complete these six steps in order:
+    1. **Analyze the goal and verify the live codebase first:** Read §0, §0.1, §0.2, the latest chronological entries at the end of `agent.md`, and `NChat_Master_Prompt.txt`. Then inspect the actual source files (`app/`, `worker/`, `worker/migrations/`, `.github/workflows/`, `version.json`, `app/build.gradle`) to verify real behavior — never trust stale comments or outdated earlier sections (§§1–36) without checking the code.
+    2. **Audit available assets and $0 cost impact (Rule 15):** Check how the requested work fits our real Cloudflare stack (`nchat-friends` Worker, `nchat-db` D1, `nchat-media` / `nchat-backups` R2, `RealtimeRoom` DO, Realtime TURN), GitHub Actions limits, Android API 24–34 constraints, and public/private repo rules. Flag any limit or cost risk immediately.
+    3. **Fact-check competitors (never guess from stale memory):** When designing, prioritizing, or comparing features, security, UX, or architecture, verify what the six target competitors (**WhatsApp, Signal, Telegram, Messenger, Discord, WeChat**) actually do *currently* via live fact-checking (not assumptions), and compare honestly against NChat's goals, security mandate (Rule 11), standing decisions (Rule 13), and `$0` budget (Rule 15).
+    4. **Explain clearly to the owner and ask questions to clear all doubts BEFORE editing:** Summarize findings, options, tradeoffs, cost impact (`$0`), and what the user will see on the phone in plain, non-jargon words (Rule 12). Explicitly ask clarifying questions to resolve every ambiguity, product choice, or risk before writing code. Wait for the owner's answers whenever a product decision, UX choice, breaking change, deployment, or version raise is involved.
+    5. **Engineer reliably, professionally, and cleanly — never blindly:** Once aligned with the owner, plan the exact file boundaries, architecture alignment, wire/DB compatibility (additive migrations only), and security threat model (Rule 11). Follow red → green test discipline, verify typecheck + unit + Worker + Android emulator checks, and keep code well-structured and aligned with existing conventions.
+    6. **Never break anything that already exists and works:** Protect all live user data, installed apps (including the in-app updater and backward compatibility with older app versions), `wrangler.toml` production bindings (Rule 7), live D1 tables, published release APKs (do not casually overwrite a live release asset on `main` for doc-only changes — use `[skip ci]` on doc-only merges), and existing passing tests. Always report clearly what changed, whether it reaches users, what was verified on CI, and what still needs verification on real phones.
+
+### 0.1 Current project snapshot, available assets & zero-cost budget (verified 2026-11-29)
+
+*This snapshot is verified directly from the source code at `cbaf500` (`nchat-v1.0.78`), GitHub/CI metadata, and official Cloudflare/GitHub 2026 pricing documentation. It supersedes the older 2026-11-09/11 snapshot tables in §§1–26.*
+
+**Live release & build state (2026-11-29)**
+
+| Surface | Current state | Verified evidence |
+|---|---|---|
+| **Android app (`app/`)** | `versionName "1.0.79"`, `versionCode 87`, release `nchat-v1.0.79` (`23.0 MB` R8-minified APK, `minSdk 24` / `targetSdk 34`, arm64/armv7), installed and working on the owner's phone; Settings no longer shows the backend address, `Sync check`, or a duplicate `Account` row (PR #111) | `app/build.gradle`, `version.json`, PRs #109–#111 (`62f4a63`), CI green on `62f4a63` (`build`, `Emulator API 24`, `Emulator API 34`: **324** tests each, 0 failed) |
+| **Cloudflare Worker (`worker/`)** | Live on `nchat-friends.usa66486.workers.dev`; Hono `^4.13.20`; D1 migrations `0001`–`0009`; nightly encrypted D1→R2 cron `17 3 * * *` | `worker/wrangler.toml`, `worker/package.json`, `worker/migrations/0001..0009`, **247** Vitest cases across 22 test files |
+| **Android automated tests** | **475** JVM `@Test`s (`app/src/test`, 46 files) + **3** instrumented `@Test`s (`KeystoreStorageDeviceTest`) + shared network suite on API 24 & 34 emulators | Direct source count & CI runs on `cbaf500` |
+| **Physical phone QA status** | Owner tested through PR #98 (`"everything worked"`, 2026-11-25). **PR #100** (Log Out Keep/Erase + collapsed locked notice), **PR #101** (weekly SPK rotation), and **PR #102** (`1.0.78` in-app update) remain **untested on physical phones** | `agent.md` 2026-11-27 entries; E2EE status stays `IMPLEMENTED_UNVERIFIED` until owner tests on phones |
+| **Legacy Rust backend (`server/`)** | Unused, deployed nowhere, drifted at migration `0005` (lacks `0006`–`0009`, E2EE routes, backups) | Rule 3: do not invest effort unless owner explicitly asks |
+
+**Available infrastructure assets & strict `$0.00/month` free-tier limits (fact-checked 2026-11-29)**
+
+| Asset | Exact binding / location | Free-tier limit (`$0/month`) | Engineering watch-outs & zero-cost risks |
+|---|---|---|---|
+| **Cloudflare Workers** | `nchat-friends` (`worker/src/index.ts`) | **100,000 req/day**; **10 ms CPU time / request**; 128 MB RAM; 50 subrequests/req; $0 egress | **10 ms CPU ceiling** is why `password.ts` is capped at 100k PBKDF2 rounds. Keep heavy crypto, media transcoding, and search indexing on-device (Android), never on the Worker. |
+| **Cloudflare D1 (SQLite)** | `DB` → `nchat-db` (`6dc0888d-…`) | **5M rows read/day**; **100,000 rows written/day**; **5 GB storage** | **100k writes/day** is usually the first database bottleneck. Avoid chatty DB writes for ephemeral state (typing/recording stay DO-only; keep presence heartbeats disciplined; add missing indexes before tables grow). |
+| **Cloudflare R2 (Object Storage)** | `MEDIA` (`nchat-media`) + `BACKUPS` (`nchat-backups`) | **10 GB storage/month** (shared across buckets); **1M Class A ops/mo** (writes/lists); **10M Class B ops/mo** (reads); **$0 egress** | **Storage creep risk:** expired 24h statuses and deleted messages currently leave R2 blobs behind (`media.ts` also lacks R2 rollback on unsealed D1 failure). Clean up orphaned/expired R2 objects to stay well under 10 GB. Good `$0` host for future self-hosted APK updates (zero egress!). |
+| **Cloudflare Durable Objects** | `REALTIME` → `RealtimeRoom` (`new_sqlite_classes`) | **100,000 req/day**; **13,000 GB-s duration/day**; SQLite storage: 5M reads/day, 100k writes/day, 5 GB total | **High-priority free-tier risk:** `RealtimeRoom.ts` currently holds an in-memory `Set<WebSocket>` **without** Cloudflare's **WebSocket Hibernation API** (`ctx.acceptWebSocket`). Each active 128 MB DO consumes ~460.8 GB-s/hour (~28 concurrent connected user-hours/day hits the 13k GB-s free limit). Migrating to Hibernation drops idle duration to ~0 GB-s. |
+| **Cloudflare Realtime (TURN / SFU)** | Optional secrets `CF_TURN_KEY_ID`, `CF_TURN_KEY_API_TOKEN` (`/calls/turn-credentials`) | **1,000 GB (1 TB)/month free egress** shared across TURN + SFU (`stun.cloudflare.com` free & unlimited; ingress free; $0.05/GB above 1 TB) | Prefer direct P2P via STUN whenever NAT allows so TURN egress stays well below 1 TB/mo. If moving group calls to Cloudflare Realtime SFU later, TURN↔SFU traffic is not double-charged, and 1 TB free covers substantial small-scale calling. |
+| **GitHub Actions CI** | `.github/workflows/` (`build-apk`, `android-device-tests`, `worker`, `backend`) | **Public repo:** unlimited free Linux minutes. **Private repo:** **2,000 min/month** + **500 MB** artifact storage ($0.006/min overage) | The repo **is private since 2026-11-29** (~21.5 min/commit, ~15 MB APK artifacts × 30 days). `paths:` filters already gate both workflows; see the notes under this table for what a 2-core runner changed. |
+| **Android distribution** | Direct APK via `AutoUpdater.kt` (`version.json` + GitHub Releases) | **$0** (no $25 Google Play Console fee, no Firebase/FCM) | Coupled to public GitHub URLs (Rule 14). Moving manifest + APK to our Worker + R2 keeps cost at **$0** (R2 has $0 egress) and unlocks making the repo private. |
+| **Excluded / Retired** | Supabase, Firebase/FCM, paid SMS/email APIs, `server/` (Rust) | Not used / `$0` spent | Do not introduce Supabase or paid SaaS without explicit owner approval. |
+
+**CI on a private repository (learned the hard way, 2026-11-29).** The repo is now private, and a private repository gets a **2-core / 8 GB** Linux runner where a public one gets 4 cores. What that changed, and what not to redo:
+
+- **`android-device-tests` API 34 must use `target: default`, not `google_apis`.** With the Google-APIs image the emulator never started on the 2-core runner: three separate runs each waited out the boot limit and reported `Timeout waiting for emulator to boot`, `0 tests`. The plain Android image boots in about a minute and runs the same **324** tests. Nothing in the app calls Play services, so the coverage is the same.
+- **Do not raise `emulator-boot-timeout` to buy time.** `test_on_emulator.py::test_the_workflow_leaves_time_to_report` enforces the arithmetic — `on_emulator.sh`'s longest possible run + the boot limit + 5 minutes has to fit inside the step's 50-minute limit (and build + emulator + 10 minutes inside the job's 80). Raising the boot limit to 1200 s failed that test and turned `main`'s `build` red at `Test release verification`, even though the fix had already worked.
+- **A failed emulator job leaves no log but what it commits.** The step `Say what this machine has` emits a run notice with cores, RAM, free disk and whether `/dev/kvm` is readable — that notice is what showed the runner is 2-core while KVM itself was fine.
+- **`build-apk` does not run for every merge.** Its `paths:` filter covers `app/**`, the Gradle files, `version.json`, its own workflow and `.github/scripts/**`; a merge that only touches another workflow publishes no release. Re-publishing the same version is idempotent (R2 and the GitHub release asset are overwritten), so `gh workflow run build-apk.yaml --ref main` is the way to prove `main` green.
+- **`git push` can be refused with "the tip of your current branch is behind" purely because the clone is shallow.** `git fetch --deepen=60 origin <branch> main` restores the ancestry and the push goes through; no history rewrite needed.
+
+### 0.2 Verified source-code audit: what's done, live bugs/drift, remaining roadmap & late-2026 competitor benchmark (verified 2026-11-29)
+
+*Note on §§1–36 below: earlier sections reflect the 2026-11-09/11 Phase 0/1 baseline (e.g., claiming v1.0.74, "No E2EE", or Worker Phase 1 not started). Keep them intact for audit history, and always treat §0, §0.1, §0.2, and the chronological log (lines 1878+) as authoritative.*
+
+**1. Verified implemented in code (`v1.0.78` / `cbaf500`)**
+- **E2EE stack (~5,663 LOC in `app/.../network/E2ee*.kt`, `LocalSeal.kt`, `SealedMedia.kt`, `SecurityCode.kt`, plus `worker/src/routes/keys.ts` & migrations `0008`–`0009`):** 1:1 P-256 X3DH + Double Ratchet + AES-256-GCM + HKDF-SHA256; atomic OTK popping (`DELETE ... RETURNING`); weekly SPK rotation (`POST /keys/signed-prekey`); group Sender Keys with ECDSA P-256 signatures & member-removal rekeying; chunked streaming AES-GCM encrypted media (`sealed_for_user`/`sealed_for_group`); 60-digit safety numbers + ZXing QR verification; Android Keystore-backed `LocalSeal` for caches/outbox/drafts; `android:allowBackup="false"`; passphrase-encrypted local `.nchat` backup export/import (`E2eeBackup.kt`, PBKDF2 600k + chunked AES-GCM); two-mode Log Out (Keep vs. Erase) + collapsed locked-messages notice.
+- **Messaging, calls, status & ops:** Text, compressed photos (`MediaPreparer`), Media3 hardware-transcoded videos (`VideoCompressor`), voice notes with waveforms/speed/HTTP-206 seeking, documents (49 MB), location sharing; replies, private group replies, forwarding, 15-min E2EE edits, delete-for-me/everyone, idempotent CAS reactions, in-chat search, chat media sheet, typing/recording indicators; local pin/star/archive/drafts/wallpapers & server group mute; `MessagingStyle` inline-reply notifications + `BackgroundSyncService` foreground WebSocket; 1:1 & mesh group WebRTC calls with Cloudflare TURN minting; 24h text/photo/video statuses (plaintext) with view tracking & muting; trusted media provenance (`0006`); nightly RSA-4096 + AES-GCM D1→R2 backups (`backup.ts`); in-app `SyncCheck` & signer-verified `AutoUpdater`.
+
+**2. Live bugs & code-vs-docs drift found by direct code inspection (2026-11-29)**
+1. **Group call leave bug (`CallRepository.kt:649`):** Worker emits `"group-call:participant-left"` (`groupCalls.ts:329`), but Android checks `type.contains("leave") && type.contains("group")`, which never matches `"left"`. `NChatApi.declineGroupCall` (`NChatApi.kt:642`) also has zero callers.
+2. **Block / Unblock contradiction (`RemoteFriendRepository.kt:291–328, 426` vs. `friends.ts:274–302` vs. `SettingsScreen.kt:170`):** KDoc and earlier `agent.md` claim Android never calls `POST /friends/block`, but the actual code **does** call `api.blockUser(target)`, which deletes both `friendships` and accepted `friend_requests` on the server — yet `SettingsScreen.kt:170` still toasts *"unblocked — your chat is back"* even though messaging returns `403` until re-friended.
+3. **Privacy UI gap (`PreferencesRepository.kt` / `SettingsScreen.kt`):** Worker `privacy.ts` supports 6 controls (`last_seen`, `profile_photo`, `about`, `status`, `read_receipts`, `online_status`), but Android exposes only 4 (missing `about_visibility` and `status_visibility`).
+4. **Dead Settings rows (`SettingsScreen.kt:253–269`):** `Appearance` (*"Theme, dark mode"*), `Language` (*"English"*), and `Help` (*"FAQ, contact us, privacy policy"*) have no `onClick` handlers; `NChatTheme.kt` has light mode only.
+5. **Migration scripts & unused DB tables:** `worker/package.json` `db:migrate:*` scripts only run `0001`–`0002` (missing `0003`–`0009`); `0001_init.sql` still has unused `notifications` / `push_subscriptions` tables and write-only `notification_settings`.
+6. **Other code-verified gaps:** No true server-side `delivered_at` tick (`ConversationScreen.kt:2003` labels `DeliveryState.Sent` as `"Delivered"`); unsealed upload in `media.ts:86–95` lacks R2 rollback on D1 failure; `.github/nchat-demo-keystore.b64` signing key is public (requires migration plan); `GET /users` exposes up to 100 profiles to any signed-in user; `worker/LICENSE` is MIT while owner wants closed source.
+
+**3. Prioritized remaining work (respecting Rule 13 standing decisions & Rule 15 `$0` budget)**
+- **P0 (Immediate fixes & blockers):** (a) Fix group-call `"participant-left"` bug + wire `declineGroupCall`; (b) resolve Block/Unblock behavior vs. UI copy; (c) add R2 rollback on unsealed upload failure + update `db:migrate:*` scripts; (d) complete physical-phone QA on `v1.0.78` (PRs #100/#101/#102 + `.nchat` restore); (e) move updater manifest/APK to Worker+R2 (`$0` egress) & slim down CI before flipping repo to private, plus plan signing-key migration and `worker/LICENSE` decision; (f) wire missing privacy controls (`about`/`status`) and either implement or hide dead Settings rows.
+- **P1 (Core reliability, cost protection, auth & safety):** (a) Migrate `RealtimeRoom` DO to **WebSocket Hibernation API** (critical to stay inside 13,000 GB-s/day free tier) + missed-event cursor; (b) R2 cleanup for expired statuses & deleted-for-everyone media (protect 10 GB R2 free tier); (c) Account lifecycle: password change/reset (carefully designed at `$0` cost), email verification, 2FA/passkeys, session list/revoke, self-service account deletion, generic signup error; (d) True server-side `delivered_at` receipts; (e) Android `CallStyle` / full-screen incoming call UX; (f) Abuse reporting, admin moderation/suspension, group-add privacy, tighten `GET /users` enumeration; (g) Dark mode (`NChatTheme.kt`) & decide whether 24h Status should be E2EE.
+- **P2 (Product parity & scale):** Disappearing messages, view-once media, polls, link previews, GIFs/stickers, group invite links, SFU group calls (Cloudflare Realtime SFU within 1 TB free egress) + frame-level E2EE (SFrame/MLS), formal external security/crypto review.
+- **Intentionally out of scope per Owner Rule 13:** Multi-device / linked companions (single phone per account stays), FCM/APNs push, automatic cloud chat backups, home-screen battery prompt changes.
+
+**4. Late-2026 competitor benchmark snapshot (fact-checked 2026-11-29; agents MUST re-verify when starting new phases)**
+
+| Dimension | NChat (`v1.0.78`) | Signal | WhatsApp | Telegram | Messenger | Discord | WeChat |
+|---|---|---|---|---|---|---|---|
+| **1:1 & Group E2EE** | Default **1:1 + Group** (P-256 X3DH / Double Ratchet / Sender Keys) | Default 1:1 + Group (≤1,000) + Sealed Sender | Default 1:1 + Group (≤1,024) | **No default E2EE**; opt-in 1:1 Secret Chats only; no group E2EE | Default 1:1 E2EE rolling out; **no group E2EE** | **No text E2EE** | **No E2EE** (MMTLS client-server) |
+| **Post-Quantum** | No (classical P-256) | **Yes** (`PQXDH` + `SPQR` Triple Ratchet; DeepMind formal proofs Nov 2026) | No public chat deployment | No | No public chat PQ | No | No |
+| **Calls & E2EE** | 1:1 & mesh WebRTC (DTLS-SRTP; no SFU/SFrame) | E2EE 1:1 + SFU group (≤50) | E2EE 1:1 + group (≤32) | E2EE 1:1 + group calls (≤200 since Apr 2025) | E2EE 1:1 calls | **100% E2EE via DAVE** (MLS + encoded transforms, Mar 2026) | Client-server |
+| **Encrypted Backups** | Manual local `.nchat` passphrase file (media on server) | Opt-in **Signal Secure Backups** (Sept 2025, 64-char key) | Opt-in E2EE Drive/iCloud + **biometric Passkeys** (Oct 2025) | Server-readable cloud history | Default **Labyrinth 1.1** encrypted cloud sync (HSM PIN) | Server cloud history | Local/cloud (not E2EE) |
+| **Key Verification & Identity** | 60-digit code + QR; email+password (no phone needed, no 2FA/reset yet) | Safety numbers + **auto Key Transparency** (2026); phone + usernames | Security code + **auto Key Transparency**; phone + usernames (2026) | Emoji check; phone + usernames + 2FA | Verify key + Key Transparency; Meta account + PIN | DAVE call codes; email/phone + 2FA/passkeys | None; phone + 2FA/passkey |
+| **Everyday UX Gaps vs. Leaders** | Missing dark mode, disappearing msgs, view-once, real delivered ticks, password reset/2FA/delete-account, SFU calls | Full ephemeral/privacy suite; smaller ecosystem | Full mainstream suite + Channels/Communities | 2GB files, 200k groups, bots, folders, themes | Themes, vanish mode, Meta AI | Servers, threads, Go Live, bots | Super-app (payments, mini-programs) |
+
+---
+
+> **Historical header note (2026-11-29):** The metadata block and §§1–36 immediately below preserve the original Phase 0/Phase 1 audit baseline (2026-11-09 through 2026-11-11). Whenever they disagree with **§0, §0.1, §0.2**, or the chronological log starting at line 1878+, **§0 / §0.1 / §0.2 and the latest dated entries are authoritative**.
+
 > **Document status:** Phase 0 baseline, plus the Rust-backend half of Phase 1 (critical security, §33), added 2026-11-10 on a session branch that is not merged. This is the single source of truth for project state. A second Phase 1 turn the same day, on the same branch, repaired the in-app updater (Android 1.0.75) and hardened sign-in on the Rust backend (§19.4, Appendix E). A third Phase 1 turn the same day, on the same branch, finished the Rust part of §33 item 7, hid other users' e-mail addresses and repaired finding 23 (§19.5, Appendix E), and opened pull request #89 to bring the whole branch to `main`. **2026-11-11:** the owner set the direction in §0 — one repository — and the code of the Cloudflare backend was moved into it (`worker/`). Pull request #89 was merged that day and Android 1.0.75 is released. **2026-11-11, evening:** the owner connected Cloudflare's build to this repository, and `worker/README.md` was added as the first change under `worker/` since then, so that Cloudflare has something to build (pull request #91). The first build succeeded on PR #91 merge commit `c2b3e7c` on 2026-11-11 at 17:47 UTC; the owner also replaced `JWT_SECRET` and confirmed that the app asked for sign-in again (§0 rules 6 and 9).
 > **Last verified:** 2026-11-10 (UTC; Phase 0 baseline merged to main). Phase 1 Rust work: verified by CI the same day on its session branch (§36). Second Phase 1 turn: CI green for both workflows on `2b30f1d` (§36); nothing was run on a device. Third Phase 1 turn: both workflows green on `bef2644`, and both checks of pull request #89 green (§36); nothing was run on a device, and the Rust server was not run outside CI. 2026-11-11: pull request #89 merged, release `nchat-v1.0.75` published, both `main` runs green (§36). The moved `worker/` type-checks and bundles in its new place — run locally (§36); it has no CI yet. 2026-11-11, evening: the live backend answered at its address just before pull request #91 (§36), and `worker/` type-checked and bundled again; the result of the first Cloudflare build from this repository was not known when this was written.
 > **Verified by:** Arena.ai Agent Mode.
@@ -3250,3 +3338,481 @@ The six tests are in the entry above, as they were given to the owner. They stay
 1. **The owner updates through the app** and says what happened. That is the first run of the built-in update to 1.0.78 and of everything above.
 2. **The owner's six tests, later** — they are in the entry "The signed prekey is replaced every week…" — and the answers by number.
 3. As before: the limit for cost 7 of "Log Out keeps the messages…" when the owner answers; Phase 2 (§33) with the decision of rule 40. One phone per account stays; the battery question stays.
+
+### Version 1.0.78 (86) is published: pull request #102 merged — what the release shows, and what the owner was told (2026-11-27)
+
+*(Preserved verbatim from open notes PR #103 and rolled into `main` on 2026-11-29 by the owner's instruction.)*
+
+**Does this reach users? Yes: since 16:24:52 UTC every installed app can update to 1.0.78 from inside the app.** This entry itself is notes. It was originally written on pull request #103 (notes only, left open so merging would not trigger a rebuild of release `nchat-v1.0.78`).
+
+**What was done.** `gh pr merge 102 --merge`, on the owner's word ("Yes, raise to 1.0.78"): merged 2026-11-27 16:18:34 UTC, merge commit `cbaf5005f202cc51d1aa6406a7d33418c5182995`, two commits (`9bfed15` the version, `e3d97e5` this file). Before it, on the head `e3d97e5`: `Build NChat APK` `46030804202` green — the release APK built there was 86 / 1.0.78 and passed the check against `version.json`; `Encryption tests on Android` `46030803981` green, 324 tests and 0 failed on Android 7 and on Android 14.
+
+| Check, on `cbaf500` | Result |
+|---|---|
+| `Build NChat APK`, run `46032505649` | green: the backend's address is in the build; the unit tests; **the APK's version (86 / 1.0.78) and its signer verified against `version.json`**; 22.8 MB, 11,782 classes; published |
+| `Encryption tests on Android`, run `46032505539` | green on Android 7 and on Android 14: **324 tests, 0 failed** on each; the app starts and shows "Welcome Back" / "Sign In" |
+| `Workers Builds: nchat-friends` | **there is none: this merge did not deploy the backend** — as intended; nothing under `worker/`, three commits in the push |
+| `version.json` on `main` | 86, 1.0.78, `nchat-v1.0.78`, the address of that release's file (read through GitHub's API) |
+| Release `nchat-v1.0.78` | published 16:24:52 UTC; it is the one GitHub calls "latest". `nchat-ui-lab.apk`: 23,959,727 bytes, sha256 `da3f0267bd1321998e08888d8041efda5a8991c2d74b9bdc6573f8bf285dcfa7` (the digest GitHub gives) |
+| The address in `apkUrl`, asked as the app asks it | answers 302, a redirect to GitHub's file host: the file is there. **The file itself was not downloaded** — the sandbox does not reach that host, nor the one that holds a run's artifacts |
+
+**From 16:18:34 to 16:24:52 UTC** the manifest named 86 and the file was not there: six minutes, with the message quoted in the entry above for a phone that tried.
+
+**Release `nchat-v1.0.77` stays** on the release page with its last file — the build with pull request #101 under the old number, 16:01:50 UTC. No app is pointed at it any more.
+
+**The day in three lines** (2026-11-27, UTC): 09:50 pull request #100 merged, no deployment · 15:54 pull request #101 merged, the backend deployed at 15:55:17 · 16:18 pull request #102 merged, 1.0.78 published at 16:24:52.
+
+**What the owner was told,** in the form of rule 12 — what to do first, no question:
+1. Open NChat; the page "Update available" comes by itself; "Update now". If it does not come: Settings ▸ "Check for updates". If Android asks: "Allow from this source", then back.
+2. The friend's phone needs 1.0.78 as well: a chat is encrypted only when both have it.
+3. What was done: the merge, the backend updated (Cloudflare's check), the version raised and published, and that it is written here that the owner has not tested these features and tests them later.
+4. What to know: every other user's app shows the same update, and they get encryption, the new "Log Out" and the weekly key at once; nobody has run this version on a phone, the owner's update is the first; a version cannot be taken back on a phone, a repair is 1.0.79.
+
+**Not checked** — as in the entry above: no phone; the published file not downloaded; the new route not called on the live backend.
+
+**Next.**
+1. **The owner's update through the app, and what the owner says about it.** If the owner reports that no update is offered: `version.json` on `main` (86), the release and its file (above) are in place — then ask what Settings ▸ "Check for updates" says, word for word.
+2. **The owner's six tests, later** — in the entry "The signed prekey is replaced every week…" — and the answers by number. Untested by the owner until then (the entry "The owner's word: merge, and raise the version…").
+3. As before: the limit for cost 7 of "Log Out keeps the messages…" when the owner answers; Phase 2 (§33) with the decision of rule 40. One phone per account stays; the battery question stays.
+
+### The owner asks: can a version be taken back, and can the repository be private? Answered; nothing changed (2026-11-28)
+
+*(Preserved verbatim from open notes PR #103 and rolled into `main` on 2026-11-29 by the owner's instruction.)*
+
+**Does this reach users? No.** Two questions answered and written down; this file only. Nothing deployed. Rule 14 at the top of this file was added with this entry.
+
+**What the owner asked** (2026-11-28, to the reply that said "a version cannot be taken back on a phone"): *"What do you mean by no going back? Can't we just pull back the previous version again if latest version is having errors? And also tell me currently the repo is public anyone can access and steal my source code which i don't want never ever. So can i make it private? Will you be able to still edit in the private visibility?"*
+
+**1. Taking a version back — what is possible and what is not.**
+
+| Case | Possible | How |
+|---|---|---|
+| A phone that has not updated yet | **yes** | The version raise is reverted — `app/build.gradle` and `version.json` both back to 85 / 1.0.77; the build on `main` compares the two, so both. `version.json` then names 85, and an app of 85 or 86 is offered nothing (`remoteCode <= VERSION_CODE`). About a quarter of an hour with CI. On the owner's word |
+| A phone that has 1.0.78, back to 1.0.77 | **no** | Android does not install a lower version code over a higher one. Only by uninstalling first, which removes the keys and the messages on that phone |
+| The same phone, the way that works | **yes** | 1.0.79: the repair, or the faulty part taken out again. It comes through the same built-in update |
+| A 1.0.79 that takes out everything since 1.0.77 | not sensibly | What 1.0.78 wrote on the phone is sealed, and what was exchanged since is sealed on the server; the code of 1.0.77 reads neither |
+| The backend | **yes** | The dashboard, the Worker ▸ Deployments. The app goes on working (rule 55) |
+
+**2. Making the repository private — what it would do today.**
+
+- **It breaks the built-in update of every installed app** (rule 14). Read in `AutoUpdater.kt` (the two addresses; a status other than 200 is an error, and 404 is not tried again) and in `SettingsViewModel.checkForUpdates` (the message); the page that opens by itself stays quiet when a look fails. Nothing else in `app/`, `worker/` or the workflows reads the repository from outside (grep for `githubusercontent`, `releases/download`, `releases/latest`).
+- **The agent's access should stay.** The token in the sandbox is an installation token of a GitHub App: the traffic API answers "Resource not accessible by integration". An installation is on the repository, whatever its visibility. **Not tried** — it cannot be tried without flipping the switch. If it failed, the owner would reconnect GitHub in Arena.
+- **Cloudflare's deployments should stay.** Its Git integration: "Both private and public repositories are supported" (found by search on 2026-11-28, quoted from Cloudflare's guide for Pages; Workers Builds uses the same connection to GitHub). Not tried either: check `Workers Builds: nchat-friends` on the first merge that changes `worker/` after a switch.
+- **GitHub Actions stops being free.** Free and without a limit for a public repository; for a private one the Free plan includes 2,000 minutes and 500 MB of stored artifacts a month, and a minute after that costs $0.006 (search, 2026-11-28; three pages that quote GitHub's billing documentation). **Measured:** the 41 runs created on 2026-11-27 took **322 minutes for 15 commits — about 21.5 minutes a commit** (the build 87, the two emulator jobs 223, the backend 12; each job rounded up to a minute). The free part is then about 93 commits a month, or six days like that one. Every build also stores the APK as an artifact — about 15 MB, kept 30 days — and 500 MB is 33 of those. **Not known:** whether the emulator jobs run as they do now on the machines a private repository is given.
+- **It does not take back a copy that was already made.** The repository has 0 forks, 0 stars and 0 watchers (API, 2026-11-28 03:20 UTC). Who cloned it cannot be seen with this token (traffic: 403). The app itself is in every user's hands as a file that can be taken apart. Of the owner's public repositories none other is an NChat repository; `nchat-friends` is not among the public ones.
+- **The signing key has been public as long as the repository.** `.github/nchat-demo-keystore.b64`, with its password in `build-apk.yaml` (§15: "not a secure production credential"). Whoever copied it can sign a file that Android accepts as an update of NChat on a phone that has NChat. The built-in update does not take such a file — it downloads only what `version.json` on `main` names — but a file sent to somebody and installed by hand would replace the app and read what it holds. Private hides the key from now on and does not make it secret again. A new key is a migration: an installed app takes only a file of the old signer; Android 9 and later know a change of key with proof of the old one, Android 7 and 8 do not. **A piece of work of its own. Said to the owner in one sentence on 2026-11-28; nothing decided.**
+- **`worker/LICENSE` is the MIT licence:** it lets anybody copy and use the backend's code. It came with the code from the old repository. For an owner who wants the code to be nobody else's to use, that file says the opposite. **Not raised with the owner yet** — it belongs to the move to private.
+
+**What the owner was told** (rule 12: the two answers first, one question):
+1. "No going back": a phone that has not updated can be kept on 1.0.77; a phone that has 1.0.78 cannot be given the older one, because Android refuses and uninstalling deletes its messages and keys; a repair comes as 1.0.79 through the same update; the server can be put back with a tap.
+2. **"Please do not switch it to private yet"** — yes it can be done, yes the agent can go on working there, but the update inside the app would stop for everybody, a repair included. Also: private does not take back copies; the automatic tests would have a monthly limit.
+3. The order proposed: the app takes its updates from the owner's own server instead of from the repository → that goes out as 1.0.79 while the repository is still public → when the phones have it, the owner switches to private, with the taps given. And one sentence that the signing key is a separate job for later.
+4. **The question: "Do you want me to start on this?"** Yes → the first step is built, tests first, and shown before anything reaches users. No → everything stays as today.
+
+**Notes for whoever builds it — nothing here is decided.**
+- **Where updates could come from.** *A — the Worker and R2:* the Worker answers the manifest and hands out the file from R2. Independent of GitHub, one repository. CI has to get the file there: a route on the Worker that takes it, behind a secret the owner sets once in GitHub and once in Cloudflare (the owner sets it; no agent asks for it or sees it — rule 8), or another way that needs no credential in CI. *B — a second, public repository with the manifest and the files only:* no source in it, but a second repository (rule 1), and publishing into it needs a token too. *C — the Worker fetches from the private repository with a read-only token:* a token that expires breaks the update without anybody noticing. **Not an option:** any token inside the app.
+- **The app keeps every check it has** — the package, the version code, the signer — whoever serves the file. The manifest's `signingCertSha256` comes from the same place as the file and adds nothing against a server that lies; what counts is Android's own rule (same signer) and the comparison with the signer of the installed app.
+- **Apps up to 1.0.78 go on asking GitHub.** A phone that has not taken 1.0.79 when the switch is flipped loses the built-in update and needs one installation by hand. So: 1.0.79 first, then wait, then the switch. The download count of the release's file helps to see how far the phones are (`gh api repos/cybereagle472/NChat-kotlin/releases/tags/nchat-v1.0.79`). The file of 1.0.78 had been downloaded 8 times by 2026-11-28 03:20 UTC.
+- **CI on a private repository:** what runs on every push has to fit 2,000 minutes — the emulators on pull requests and `main` only, for instance — and the artifact has to be kept for a day, not thirty.
+- **The switch itself** is the owner's: the repository's Settings ▸ General ▸ Danger Zone ▸ "Change visibility". It can be flipped back.
+
+**Next.** The owner's answer. Until then the repository stays public and nothing is built. Before that, as in the entry above: the owner's update through the app, and the six tests later.
+
+### Full codebase vs. `agent.md` audit, strict `$0` cost mandate (Rule 15), and mandatory agent pre-work protocol (Rule 16) merged to `main` (2026-11-29)
+
+**Does this reach users? No.** This update changes `agent.md` only — zero changes to `app/`, `worker/`, `server/`, `version.json`, or workflows. Merged with `[skip ci]` (1 commit, 0 files under `worker/`) so neither `Workers Builds: nchat-friends` nor `Build NChat APK` runs, preserving the live `nchat-v1.0.78` release APK untouched while phones may be downloading it.
+
+**What was done on the owner's instruction (2026-11-29):**
+1. **Direct source-code audit against `agent.md` (`cbaf500` / `v1.0.78`):** Inspected `app/` (E2EE stack, repositories, CallRepository, Settings, Preferences, NChatTheme, BackgroundSyncService, NcNotifications, AutoUpdater, Manifest), `worker/` (`index.ts`, routes, `RealtimeRoom.ts`, `media-access.ts`, `password.ts`, `backup.ts`, migrations `0001`–`0009`), `server/` (drifted at `0005`), and `.github/workflows/`.
+2. **Added Rules 14, 15, and 16 to §0:**
+   - **Rule 14** rolled in from open PR #103 (keep repository public until the in-app updater no longer depends on GitHub URLs).
+   - **Rule 15 (new):** Hard **$0.00/month cost mandate** — stay strictly inside Cloudflare Free (`Workers`, `D1`, `R2`, SQLite `Durable Objects`, `Realtime` 1 TB free egress), GitHub Actions free allowance, and direct APK distribution; warn upfront and propose `$0` alternatives before anything that could bill.
+   - **Rule 16 (new):** Mandatory 6-step protocol for every future AI agent — (1) read current rules + verify live source code; (2) audit available Cloudflare/GitHub/Android assets and `$0` cost limits; (3) fact-check competitors against current reality; (4) explain clearly in plain words to the owner and ask questions to clear all doubts BEFORE editing; (5) plan structured, aligned, test-backed edits instead of blind edits; (6) never break anything existing and working.
+3. **Added §0.1 and §0.2 at the top of `agent.md`** so future agents immediately see verified current state, exact Cloudflare/GitHub free-tier ceilings (including the `RealtimeRoom` missing WebSocket Hibernation duration risk), the six live code bugs/drifts found on 2026-11-29, the prioritized P0/P1/P2 roadmap, and the fact-checked late-2026 competitor table — without deleting historical §§1–36.
+4. **Rolled in PR #103's two factual entries (2026-11-27 and 2026-11-28)** verbatim so `main` is the single complete source of truth (PR #103 is now superseded and can be closed by the owner whenever convenient).
+
+**Not changed / not deployed:** No app code, no Worker code, no D1 migration, no version raise, no release asset replacement.
+
+### The five screenshots of 2026-11-30: view-once cannot be screenshotted, and no screen shouts at the person using it
+
+**Does this reach users? Not until the owner merges and a version is raised.** `app/` only: no `worker/` change, so no backend deployment; no `version.json` change, so no phone is offered anything new yet.
+
+**The owner's five screenshots** (twelve hours after 1.0.80 went out) and what each one became:
+
+1. **A screenshot of a view-once photo** (12:25). The dialog set `FLAG_SECURE` on its own window; the capture came out anyway. Now the flag goes on the **activity** window too while the viewer is open (`Step5ChatUi.kt`), Recents is told not to keep a picture of it (`setRecentsScreenshotEnabled(false)`, API 33+), Android 14's `ScreenCaptureCallback` makes the viewer say "Screenshots are blocked here" when someone tries, the server copy is burned on open and the burn is retried once if the request fails, and the temporary video file is deleted on close and swept on the next open. Nothing of the media is written to disk except that clip, and the media gallery already filters `viewOnce` out.
+2. **A profile whose @line was the account UUID** (12:05). The line was `@<personId>` on call-log profiles and `@usa` (the title, squeezed) on chat profiles — neither is a handle. `readableHandle()` in `ProfileViewScreen.kt` now refuses blanks, UUIDs, ids, over-long strings, non-username characters and name-derived strings; both call sites pass the real handle from the friend graph, or nothing.
+3. **The "1 message can't be shown on this phone" card** (7:45). The owner: *"this pop up is very frustrating… make it professional"*. It is now a small left-aligned bubble in WhatsApp's words — "Waiting for this message / This may take a while." plus one quiet "Restore backup" link (`RestoreText.kt`, `LockedNotice.kt`). No lock emoji, no red, no centred card, no bold.
+4. **"Couldn't load your groups — timeout" in red over a readable list** (12:17). The bar is gone (`ChatsScreen.kt`); `reload()` keeps the reason for the log and retries twice on its own, 4 s then 12 s (`scheduleQuietRetry`), capped so a dead backend cannot become a loop. The orange "Nothing loaded from the server" banner on the home screen stays — it only appears when the app genuinely has nothing.
+5. **"Couldn't load this voice message — the file is no longer on the server"** (7:46). The owner: *"like WhatsApp… say this media is no longer available, ask the other person to send again"*. A 404 now carries `gone = true` (`MediaFileException`), `MissingMedia` remembers the message id once, and the bubble says "Voice message no longer available / Ask the sender to send it again." in place of the player. Photos say the same inside the tile; video says it in the tile it should have played in. No toast anywhere for missing media.
+
+**Pinned by tests:** `ChatUiRulesTest` gained five source-reading tests (one per screenshot) and `ConversationTimelineTest.theNoticeIsQuietAndSaysWhatIsHappening` replaces the old wording test. Python release tests 73/73 green; the Kotlin suite and two emulators are the CI answer.
+
+**Not done, deliberately:** files still send without a preview; a video preview shows a tile, not a frame; on a phone whose built-in screenshot tool ignores `FLAG_SECURE` (some Chinese ROMs), the capture still happens — the flag is the platform's only mechanism, and the warning plus the immediate server burn is the honest best that can follow it.
+
+### Round four of 2026-11-30: NChat's own tones, two sounds in an open chat, and the low-poly chat background
+
+**Does this reach users? Not until the owner merges PR #116 and a version is raised.** `app/` only — no `worker/`, no `version.json`, no release. Still `1.0.80` / build `88`.
+
+**The owner's three requests, and what each became.**
+
+1. **The own-profile pages must look premium — on sign-up and in Settings.** The sign-up screen's centred avatar and its four caption lines were replaced by one *live preview card*: photo (with a gradient ring and camera badge), name, @handle and bio exactly as a friend meets them, updating as they type. The fields now warm up when the caret is inside them (rim, tint, label, icon), the error notice is a quiet neutral card with a violet icon instead of a red alarm (standing rule: no frustrating error surfaces), and the call to action gained depth. The Settings ▸ Profile page got the same language: an aurora band with the photo lifted onto its lower edge, then name, handle and bio centred beneath it, above the existing editable rows.
+2. **The sounds must be NChat's own.** `res/raw/`: `ringtone_1.mp3` (600,960 B — the default ring), `ringtone_2.mp3`, `notification_1.mp3` (the default message tone), `notification_2.mp3`, `chat_incoming.mp3`, `chat_sent.mp3`. `SoundSettings` (`nchat_sounds`) stores the two choices plus the in-chat switch; `CallRingtone` (MediaPlayer, looping, respects silent/DND) rings the incoming-call screen and stops *before* the call is handed off; the `calls`, `events` and per-chat notification channels now carry the chosen tone and are **rebuilt** when the choice changes (`rebuildSoundChannels()`), because Android cannot change a channel's sound in place. The system default ringtone is no longer heard anywhere (`RingtoneManager` removed from `NcNotifications`).
+3. **The two in-chat effects must be instant.** `ChatSounds` (SoundPool, preloaded in `ServiceLocator.init`) plays `chat_incoming` when the other side's message arrives *in the chat on screen* and `chat_sent` at the moment you press send (not when the store echoes the bubble back). The arrival effect ignores history loaded when the chat opens, and nothing plays while the screen is not `RESUMED`.
+4. **The chat background.** The default is now the **low-poly mesh** the owner designed for `nchat-friends` (`src/components/LowPolyBackground.tsx`) — a seeded, deterministic field of ~64 facets in the app's violet/purple/fuchsia family, drifting over 55 s with a slow twinkle — painted by `feature/chats/ChatBackdrop.kt` with a **light** palette (white facets over lilac) and a **dark** one (indigo/violet, lower alphas). The three uploads ship as `drawable-nodpi/chat_theme_{birds,blossom,flowers}.webp` (405 KB, 275 KB, 669 KB): the two transparent paintings sit on a tinted base of their own with top/bottom veils and drop to a soft presence in dark mode; the opaque floral mosaic is cropped to fill and veiled (white in light, near-black in dark). The picker's preview *and* its tiles now draw the real backdrop instead of a colour swatch.
+
+**Pinned by tests:** `ChatSoundAndBackdropTest` (nine source-reading tests: the six tone files exist, the call channel uses our ringtone and never the system's, a tone change rebuilds the channels, the call screen rings then stops on answer/leave, arrivals pop once and history is silent, the menu offers both tones and the switch, the default is the mesh with both palettes, the backdrop sits behind the messages). Python release suite 73/73 green.
+
+**Not done, deliberately:** no per-chat custom tones; no wallpaper per conversation (one choice, as before); the mesh animates with the chat on screen only because the composable leaves with the screen — there is no fps governor beyond that.
+### Usernames: unique, and changeable once every seven days (2026-11-30)
+
+**Does this reach users? Not until PR #116 is merged and a version is raised.** `worker/` **and** `app/` — this is the first round in the PR that needs the backend deployed, because the week is enforced on the server (the owner chose that from three options: 7 days, old handle free immediately, enforced server-side).
+
+**Why the server.** A week that reinstalling the app resets is not a rule. `PATCH /users/me` in `worker/src/routes/users.ts` now:
+- validates the shape (`/^[a-z0-9_]{3,20}$/`, 400 otherwise),
+- keeps uniqueness (409, unchanged),
+- refuses a change inside seven days with **429** and `next_change_at` (the exact moment it lifts),
+- does **not** treat sending back the handle you already have as a change (no 429, no spent week — answers 200 with the profile),
+- and never spends the week on a refusal (taken / bad shape happen before the cooldown check).
+
+There is **no migration**: `users.username_last_changed` has existed since `0001_init.sql`; it was written but never read. `GET /users/me` and `PATCH /users/me` now also return `username_change_allowed_at`, computed on the server, so no phone has to guess the date or trust its own clock.
+
+**The app.** `UsernamePolicy` (`core/util/`) is the clock and the shape (sanitize, `isValid`, `allowedAt`, `canChange`, `formatDay`, `lockedMessage`); `UserProfile` carries both dates; `ProfileRepository.changeUsername` is **deliberately not optimistic** — it returns `Changed / Taken / TooSoon(allowedAt) / NotAllowed / Failed` so the screen can say why instead of showing a handle that snaps back. Settings ▸ Profile's Username row is no longer a lock: while the week runs it shows the date it lifts (*"You can change it again in 6 days, on 6 Dec 2026."*), and when it is open the pencil turns the row into a field with a debounced availability check, a spinner, a green tick or a quiet "Somebody already has this one." Sign-up caps the field at 20 characters so the server's 400 is never reached by ordinary typing.
+
+**The clock starts with the first choice**, including the one made at sign-up — the literal "once every 7 days" the owner picked, and what TikTok does. If he wants the first change after sign-up to be free, it is one line in the Worker.
+
+**Pinned by:** `worker/test/username-change.test.ts` (five D1 tests: first set + refusal + 8-days-later + uniqueness + no-op + shape + account that never had one) and two Kotlin suites — `UsernamePolicyTest` (arithmetic and wording) and `UsernameRulesTest` (the Worker rule, the payload key, the wiring, the absence of the read-only row, the existence of the Worker tests).
+### Round five of 2026-11-30: the tones move to Notifications, and the mesh becomes the website's mesh
+
+**Does this reach users? Not until a new PR is merged and 1.0.82 is raised.** `app/` only.
+
+**The owner's two answers.** (1) Choosing the ringtone and the message tone now lives on **Settings ▸ Notifications** — *"Move the tone choices to this Notifications page"* — not in Chats: **Calls** gains a **Ringtone** row (Ring 1 / Ring 2, tap to hear), **Sound** gains a **Message tone** row (Tone 1 / Tone 2) and the **Sounds in chats** switch, and the whole Sounds section was removed from **Chats**, which is wallpaper only again. (2) *"Yes it's there but not exactly like it was in the nchat-friends"* — so `ChatBackdrop`'s mesh was rebuilt from `LowPolyBackground.tsx` rather than approximated: 10 × 8 jittered grid split by random diagonals (**160** facets, not 64), edge points un-jittered, mulberry32 with **seed 7** (the same mesh the website draws), the web's palette, base opacity 0.07–0.23 with peaks up to 0.4, each facet on its own 6–13 s clock with a 0–9 s delay (driven by `withFrameNanos`, not one global sine), 112% "slice" cover with the 55 s drift, and the **bottom fade 76% → 94%** applied as per-facet alpha, plus a clean white / deep-violet base instead of the app's body gradient.
+
+**Not done, deliberately:** the missing-voice-note toast was left exactly as 1.0.81 has it (the screenshot that showed the old sentence was taken before the update); the third answer was "toast when I tap it", which is what ships.
+### Round six of 2026-11-30: Settings that only say what matters, and a call that is allowed to exist
+
+**Does this reach users? Not until a new PR is merged and 1.0.82 is raised.** `app/` only — no Worker change, no migration.
+
+**Settings, cleaned to WhatsApp's shape.** The main page is now six rows and two quiet groups: *Account security · Privacy · Notifications*, then *Storage and data · Chats · Chat backup · Appearance*, then *Help · About · Check for updates*. **Language is gone** (English only; the row opened a "coming soon" toast, which is a dead row), and **Blocked users is gone from the main page** — it is now **Privacy ▸ Blocked contacts**, with the count on the row and its back button returning to Privacy. **Online status is no longer a second switch that could contradict Last seen**: the row is one decision, *"Last seen and online"*, and choosing *Nobody* turns the green dot off with it. **Notifications** keeps exactly three blocks — *Message notifications* (on/off, preview, sound, message tone, sounds in chats, vibrate), *Call notifications* (on/off, ringtone), *While the app is closed* (background delivery, battery) — instead of four blocks with a separate "Sound" one and the tone pickers scattered.
+
+**The call that closed the app.** Three separate things were wrong, and they are all addressed:
+
+1. **No foreground service.** The manifest had exactly one service, `BackgroundSyncService` with `foregroundServiceType="dataSync"`. A call holding the microphone is not a data sync: from Android 11 the "while in use" microphone grant can be withdrawn when the app leaves the screen, and Android 12+ may freeze or close a background process that is recording. That is a phone closing an app, not a crash — and it matches the report exactly ("no crash report appears"). New `CallService` runs with `foregroundServiceType="microphone|camera"` (plus the two `FOREGROUND_SERVICE_MICROPHONE/CAMERA` permissions), shows the ongoing-call notification with an **End** action that hangs up without opening the app, and is started and stopped by `ServiceLocator` following `callRepository.active` — so it cannot outlive the call.
+2. **Native initialisation could kill the process.** `WebRtcFactory.ensure()` now checks the ABI actually has `libjingle_peerconnection_so.so` before calling into WebRTC, records a failed init in `CrashLog`, and `WebRtcEngine.create` is wrapped in `runCatching`, as are `dial()` and `answer()` (`safeCallLaunch`: close media, record, one calm sentence).
+3. **Nothing recorded a death below Java.** New `core/diagnostics/ExitReasons` asks Android (`ApplicationExitInfo`, API 30+) why the process died last time — native crash, ANR, low memory, signal, with the time and the description — and hands it to `CrashLog` so the **existing** crash screen shows it on the next launch. If calls still die after this build, that screen will name the reason instead of saying nothing.
+
+**And the "lagging":** the call screen now appears the instant the button is pressed (provisional `ActiveCall` with a blank id, hung up locally without a server call), instead of after the first WebRTC init of the session — which is seconds, and felt like a freeze. Audio also behaves like a phone now: `AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE` (music stops, it does not play under the call) and `applyAudioRoute` chooses the **headset** when one is paired or plugged in (`setCommunicationDevice` on 12+, SCO on older) instead of always falling back to the earpiece.
+
+**Pinned by:** `contract/SettingsShapeAndCallStabilityTest` (nine source-reading tests: no Language row, no Blocked row on the main page, Blocked inside Privacy and returning there, one Last-seen-and-online decision, exactly three notification blocks, the service declared with both types, the service following the call, `safeCallLaunch` on dial/answer, the ABI check, and `ExitReasons` being read at start-up).
+
+**Not done, deliberately (next round):** the call screen itself is unchanged — no ringing/connecting polish, no group video (still `video = false` for groups, with the existing toast), no proximity screen-off for voice calls.
+### Round seven of 2026-11-30: calling as a phone call — handover, busy, a thin line, and group video (1.0.82 / 90)
+
+**This is 1.0.82 / build 90** — the release the owner tests. `app/` only: the worker needed no change, because `POST /calls/:id/signal` was always a generic passthrough (`calls.ts:131` — *"ICE candidates, renegotiation, etc."*) and does not validate `status`.
+
+**1. Recovery instead of a hang-up.** A call that was live and lost its media path no longer ends after a timer expires: `onDisconnected`/`onFailed` (once `everConnected`) mark the call `reconnecting`, start `beginRecovery()` and only the 30 s grace ends it. `beginRecovery` sends an **ICE restart** — a fresh offer with new ICE credentials on the *same* peer connection (`WebRtcEngine.createRestartOffer`), spaced `0 / 2 / 4 / 8 / 15 s`, so the same audio and camera continue on a new path. Only the original offerer originates; the answerer sends `restart_request` through the same signal channel, so the two never renegotiate over each other. The callee answers a restart offer with `acceptRestartOffer` and relays it back as `sdp`.
+
+**2. Handovers are seen as they happen.** `ConnectivityManager.registerDefaultNetworkCallback` in the repository: `onAvailable` triggers a restart before ICE has even decided it is disconnected; `onLost` clears the bandwidth reading. The screen is not touched on a mere handover — "Reconnecting…" belongs to ICE saying so, which it does a second later if the restart was needed.
+
+**3. A thin line is managed, not ignored.** `NetworkCapabilities.linkUp/DownstreamBandwidthKbps` is read on every capabilities change; `linkLevel()` maps it to 0/1/2, `WebRtcEngine.applyVideoQuality` gives the camera a matching budget (1.4 Mbps full size → 400 kbps half → 120 kbps quarter), and the call screen says *"Weak connection — video is lighter"* once, under the timer, in `ActiveCall.weakNetwork`. A phone that reports no figures is treated as good rather than punished.
+
+**4. Busy, like a telephone.** A second call while on a call (1:1 **or** group) is ended with `status: "busy"`, the caller's screen reads *"On another call"*, the history counts it as missed, and the person already talking gets one quiet line naming who tried. No second ringing screen on top of the call they are in.
+
+**5. Audio and screen behaviour.** Audio focus is now `AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE` (music stops, it does not play under the call). `applyAudioRoute` picks the **communication device**: loudspeaker when speaker is on, a paired/plugged headset when one exists (`setCommunicationDevice` on 12+, `startBluetoothSco` below), the earpiece only as a last resort. A voice call with the speaker off holds `PROXIMITY_SCREEN_OFF_WAKE_LOCK` (new `WAKE_LOCK` permission) so it blanks at the ear; a video call keeps the screen on; both release on exit.
+
+**6. Group video is real.** `GroupCallSession` now owns **one** camera (`320×240@15`) shared by every peer connection — four peers cost four small encoders, not four 720p streams — attached before the offer is applied so no renegotiation is needed, with `flipCamera()` re-pointing the capturer. The repository surfaces `GroupCallUi.video`, `GroupCallUi.videos` (participant → track) and `groupLocalVideoTrack`; `GroupCallOverlay` draws a two-per-row tile grid with the participant's name, the avatar as the fallback before a frame arrives, our own mirrored camera in the corner, and a Camera button. The "Group video calls are coming" toast is gone; `ConversationScreen` starts a group video call as video.
+
+**Pinned by** `contract/CallMaturityTest` (five source-reading tests over handover, busy, adaptive camera, screen behaviour, and group video) and the round-six `SettingsShapeAndCallStabilityTest`. Python release suite 73/73.
+
+**Not done, deliberately:** group calls remain a peer-to-peer mesh, so they are sized for the small groups NChat has (about four people with video, more with voice); a bigger call needs a server-side mixer, which is a different piece of infrastructure rather than a setting. No call waiting (a second call while you are talking is told you are busy, which is what the request described).
+### 1.0.83 — the foreground-service crash, and a phone that crashes inside WebRTC (2026-11-30)
+
+**The owner's report, verbatim in effect.** TECNO KD7, Android 10: `RemoteServiceException: Context.startForegroundService() did not then call Service.startForeground(): com.nchat.app/.data.calls.CallService`. Samsung, Android 16: `ApplicationExitInfo` = **native crash**, detail `crash`, during a call.
+
+**1. The foreground crash was self-inflicted, and is now structurally impossible.** 1.0.82 wrapped the *typed* `startForeground(id, notification, type)` in `runCatching` because Android can refuse the microphone/camera type. Refusal → swallowed → the mandatory call never happened → the system did exactly what it documents and killed the app. A guard around something mandatory is a delayed crash. The order is now inverted: `CallService.onCreate` claims the foreground immediately with **type 0** (needs no permission, cannot be refused for that reason), remembers that it did (`foregroundClaimed`), and stops itself if even that fails; `onStartCommand` then *upgrades* to `microphone` (plus `camera` for video) and falls back to type 0 on refusal. `CallService.start` refuses to request the service at all without `RECORD_AUDIO`, and `ServiceLocator` now makes **one** request per distinct call situation instead of one per state emission (mute/speaker/quality all republish `active`).
+
+**2. A native death now changes the next call, instead of being a note in a log.** `CallSafeMode` (SharedPreferences) is switched on automatically when `ExitReasons` reports `REASON_CRASH_NATIVE` **and** `CallTrace` says a call was running. In that mode the shared `PeerConnectionFactory` is built with `SoftwareVideoEncoderFactory` — Samsung's hardware encoder aborting inside libwebrtc is the classic native crash — and the camera is **prepared but not capturing** until ICE is connected (`resumeDeferredCapture`), so a camera/EGL fault can only affect an established call, never the setup trying to establish one. Group sessions get `deferCapture` too. The switch is visible in **Settings ▸ About** as *"Call compatibility mode — On … Tap to reset."*, so it is a decision the owner can see and undo.
+
+**3. The report now names the step.** `CallTrace` persists the last eight call steps (engine start with safe-mode flag, engine ready in N ms, offer created, call created on server, joining, media connected, camera capturing/deferred, service created/destroyed/type refused) with `commit()`, because a native crash erases everything held in memory. `ExitReasons` appends them: *"The call system was doing this, in order: …"*. The owner does not need `adb`.
+
+**4. The release checks its own native libraries.** `.github/scripts/apk_native_alignment.py` reads the ELF program headers of every `lib/**/*.so` in the release APK and warns when a 64-bit library is not 16 KB page aligned — a documented native-crash source on Android 15/16 devices with 16 KB pages. Wired into `build-apk.yaml` after `release_contents.py`; informational (the WebRTC binaries are upstream), `--strict` available. Three Python tests pin the parser to real ELF headers.
+
+**Pinned by** `contract/CallForegroundContractTest` (five source-reading tests: the claim before anything can fail, refusal as a downgrade, no service without the microphone, safe mode reaching the engine and the settings row, and the report naming steps). Python suite 76/76.
+
+**Not done, deliberately (owner's decisions):** group calls stay a mesh; no SFU. The owner could not supply `adb logcat`, so the evidence is collected by the app itself instead — the next native report will name the step even without a cable.
+### 1.0.84 — the same crash again, and the real reason (2026-11-30)
+
+**The report that changed the diagnosis.** TECNO KD7, Android 10, 1.0.83: the *same*
+`RemoteServiceException: startForegroundService() did not then call Service.startForeground()`. The
+1.0.83 fix moved the claim into `onCreate` and made it unconditional — and it still fired, which
+means the claim was not the problem. **The `startForegroundService()` call itself was.**
+
+That exception exists only for services started with `startForegroundService()`. It has no analogue
+for `startService()`. Every call in NChat is started or answered from a screen inside the app, so the
+obligation was never actually needed — and on this vendor ROM it could not be met, twice.
+
+**What changed.**
+- `AppLifecycle` (new, `core/util`) tracks activity start/stop counts: `isVisible`.
+- `CallService.start` uses **`startService()` while NChat is visible** — no five-second contract, so
+  no way to break one — and `startForegroundService()` only for the hidden case (answering from a
+  notification). The service still promotes itself in `onCreate`, so a visible start becomes a
+  foreground call exactly as before.
+- `claimForeground()` tries **three shapes** (manifest type · explicit none · microphone), records
+  which was accepted into `CallTrace`, and **never stops the service**: `stopSelf()` before a claim
+  is itself the exception, so 1.0.83's tidy-up was the crash, not the cure.
+- A refused claim is **retried** in `onStartCommand`; `ServiceLocator` no longer stops the service in
+  the same breath as starting it (400 ms hold, so a start cannot be left unfulfilled by a stop).
+- `CrashLog` now appends `CallTrace` steps to **every** report, not only the exit-reason one — so the
+  next report says which line was reached instead of just naming the exception.
+
+**Why this is the fix rather than another guess.** The failing mechanism is now chosen away instead of
+satisfied: with `startService()` there is no obligation to fulfil, and the platform has no code path
+that can raise this exception for it. The fallback shapes and the retry cover the case where a
+promotion itself is refused — which then costs the microphone type, not the process.
+
+**Pinned by** `CallForegroundContractTest` (the claim before anything can fail, no stop-before-claim,
+the visible path, all three shapes, `AppLifecycle` installed, steps in every report). Python 76/76.
+### 1.0.85 — "This device can't make calls": a check that asked the wrong question (2026-12-01)
+
+**The report.** 1.0.84 stopped closing, then refused to call: the toast *"This device can't make calls"*. The owner added the clue that made it obvious: **1.0.76–1.0.81 made calls fine.**
+
+**The cause, in one line.** 1.0.82 added `nativeLibraryPresent()`: a check for `libjingle_peerconnection_so.so` inside `ApplicationInfo.nativeLibraryDir`. Since AGP 3.6 the default packaging keeps native libraries **packed inside the APK** (`extractNativeLibs="false"`, no split extraction), so `nativeLibraryDir` is empty on every real phone. The probe therefore answered *"no WebRTC"* on phones that had been calling for five releases, and `dial`/`answer`/group-call each showed that toast and stopped. Nothing else was wrong: the engine, the TURN path and the service were all fine.
+
+**Why CI did not catch it.** The emulator jobs run instrumented tests, but no test ever asked the media engine to start — the suite covered the Keystore and the wire protocol. A green build said nothing about calling.
+
+**The fix, deliberately small.**
+- `nativeLibraryPresent()` now asks the only question that matters: **let the linker try**. `Class.forName("org.webrtc.PeerConnectionFactory", true, classLoader)` runs libwebrtc's static `System.loadLibrary`; success means usable, and a genuine failure is a catchable `UnsatisfiedLinkError`. A pre-extracted library (older packaging) still short-circuits, so nothing that used to work can stop working.
+- **A video call that cannot build video becomes a voice call** with one quiet line — no dead end on a phone that can obviously talk.
+- If even voice cannot start, the message stays honest **and** records the device, SDK and ABIs in the report, so the next one explains itself.
+- **New instrumented test** `CallMediaEngineTest` (androidTest) starts the engine on a real Android runtime and asserts `ensure()` — it runs on both emulators, and it fails on exactly the build that shipped 1.0.84.
+
+**Not touched:** ringing, tones, chat background, settings, notifications, the 1.0.84 foreground fix, group calls, safe mode.
+
+**Pinned by** `CallForegroundContractTest.theMediaEngineIsProbedByLoadingItNotByLookingForAFile` (the probe loads, the old shape is gone, the fallback exists, the device test exists) plus the new on-device test. Python 76/76.
+### 1.0.86 — remove the component, not another symptom (2026-12-01)
+
+**What the reports say, read in order.**
+| version | symptom | mechanism |
+|---|---|---|
+| 1.0.82 | app closed instantly on the call button | `startForegroundService` without a claim (claim was swallowed) |
+| 1.0.83 | same | same |
+| 1.0.84 | no close | — |
+| 1.0.85 | "This device can't make calls" | probe looked for a file that is never extracted |
+| 1.0.86 (now) | closes again, no toast | engine now starts, so the failure is after it |
+
+**The decisive fact the owner gave me:** *1.0.76–1.0.81 called fine.* Those versions had **no foreground service at all**. Every version that added one died on this phone. The service was added in 1.0.82 for background survival on Android 11+, and it has cost three releases and two different platform exceptions — while the call path underneath was already working.
+
+**What changed, and why it cannot regress the same way.**
+- **`CallService` is deleted**, with its manifest entry and the two `FOREGROUND_SERVICE_*` permissions. The call path contains no `startForegroundService`, so the class of exception that killed 1.0.82/1.0.83 cannot be raised by a call.
+- What the service actually provided is kept, in forms that own no platform contract: a **partial wake lock** for the duration of a live call (`holdCallWakeLock`/`releaseCallWakeLock`), and an **ongoing-call notification** with an End action posted directly through `NotificationManager` (`NcNotifications.showOngoingCall`).
+- **Every media callback is guarded** (`WebRtcEngine.post`): the engine hands ICE/connection events to the repository on the main thread inside `runCatching`, so a throw in call-state handling is a recorded line instead of a looper crash.
+- **The next report is one paste away:** `CrashReportScreen` now copies its text to the clipboard when shown.
+- `AppLifecycle` went with the service (it existed only to choose between `startService` and `startForegroundService`).
+
+**Honest status.** I still do not know which line killed 1.0.85 — the report was not in the message. What I have done is remove the one component with a record of killing this app on this phone, restore the mechanics the owner confirms worked, and make the evidence collection automatic (clipboard) so the next report is immediate. The engine is proven to start on Android by `CallMediaEngineTest` on both emulators.
+
+**Pinned by** `contract/CallStartupSafetyTest` (no service, wake lock + notification instead, guarded callbacks, load-based probe, clipboard report) and the rewritten `SettingsShapeAndCallStabilityTest` call tests. Python 76/76.
+
+### 1.0.87 — the order was the bug (2026-12-01)
+
+**How the root cause was actually found.** The owner said, three times, that 1.0.76–1.0.81 called fine and it broke at 1.0.82. I had been reasoning about it instead of reading it. When I finally fetched the full history and diffed the call path `nchat-v1.0.81..HEAD`:
+
+- `WebRtcEngine.kt` is **unchanged** in everything that builds media: same `PeerConnectionFactory` builder, same `EglBase.create()`, same hardware encoder factory, same audio device. So the engine was never the regression, and 1.0.85's probe "fix" (correct in itself) could not have been the whole story.
+- `CallRepository.dial` **changed order**: 1.0.82 moved `_active.value = ActiveCall(...)` to *before* `WebRtcEngine.create(...)`, so the call overlay — a `SurfaceViewRenderer`, an EGL context read and a proximity `WakeLock` — composed while the native factories were still being built on a worker thread. 1.0.81 built the engine first and published the call second.
+- 1.0.86 removed the foreground service and the app still ended, with **no Java report and an empty clipboard**. A Kotlin exception would have shown the crash screen (`CrashLog` handler is installed), so the process was ended by **native code or by the system** — exactly the shape of a compositor/EGL/camera fault, and exactly why the report was empty.
+
+**What 1.0.87 changes.**
+1. **1.0.81's order restored in `dial`**: engine on a worker → then publish the call, route audio, take focus. The overlay can no longer exist while native factories are being constructed.
+2. **Android ≤ 10 starts conservative on the first call** (`CallSafeMode.enabled` returns true when `SDK_INT <= Q`, not only after a crash is detected): software video encoder, camera opened only after the line is live.
+3. **A native death during a call now reports itself on Android 10** — `NChatApplication` turns `CallTrace` breadcrumbs into a crash report when the previous launch ended with a call running and no Java report. `ApplicationExitInfo` does not exist below API 30, which is why 1.0.86's report was empty on this phone.
+4. **Actions storage** (`build-apk.yaml`): release artifact retention 3 days → 1, and no artifact upload on pull requests.
+5. Kept from 1.0.86: no foreground service, wake lock, ongoing-call notification, guarded media callbacks, clipboard copy.
+
+**Honest status.** The order regression is read from the diff, not guessed: it is the largest behavioural difference between the version that called and the version that closed. Whether the phone's EGL/compositor is what aborts cannot be proven from here — but if it is, this change removes it, and if it is not, the next launch now prints the step it died on (that is what 1.0.86 lacked).
+
+### 1.0.88 — the report named the function; the fix is to stop calling it (2026-12-01)
+
+**The evidence, at last.** The owner pasted the breadcrumbs from three deaths on the TECNO KD7 (Android 10):
+
+```
+13:11:06  dial: preparing Test 5 (video=true)
+13:11:06  engine: start (video=true, safe=…        <- and nothing after it
+```
+
+Every one stops at `engine: start`, i.e. **inside `WebRtcFactory.ensure` / `WebRtcEngine` construction**, with no Java error anywhere. That rules out the 1.0.87 ordering hypothesis (the overlay is not involved at this point) and the foreground service (gone since 1.0.86). The process is ended by native code during media initialisation — and it happens for `video=false` as well as `video=true`.
+
+**What that code was doing for a voice call.** `ensure()` unconditionally ran `EglBase.create()` and built `DefaultVideoEncoderFactory` + `DefaultVideoDecoderFactory` before creating the factory. An audio call needs none of the three: it needs the audio device and a peer connection. On this phone, building them is what ends the process.
+
+**1.0.88**
+- `ensure(context, softwareVideo, video)`: an **audio-only call initialises audio only** — no EGL, no camera, no codec factories. A video call gets them, as before.
+- The factory is cached with its capability: audio-only serves later audio calls; a video call upgrades it once.
+- Native steps are traced individually (`ensure: android globals`, `egl context`, `video codecs`, `building the factory`, `factory built`), so a failure names the exact call.
+- **If a video call is what ends the app, that is remembered** (`CallSafeMode.disableVideo`) and video becomes a voice call with one quiet sentence — outgoing and incoming. A call that connects without a picture is a call; one that closes the app is not.
+
+**Also noted from the reports:** all three traces say `safe=false`, so they predate 1.0.87's `SDK_INT <= Q` rule — 1.0.87's conservative path was never actually exercised on the phone. That is worth remembering before attributing anything to it.
+
+### 1.0.89 — the trace narrowed to one line inside the library (2026-12-01)
+
+**The report that settled it** (TECNO KD7, Android 10, version 1.0.88):
+
+```
+13:45:48  dial: preparing USA (video=false)
+13:45:59  engine: start (video=false, safe=true)
+13:46:00  ensure: android globals      <- and nothing after it
+```
+
+`ensure: android globals` is written immediately **before** `PeerConnectionFactory.initialize(...)`; the next step is written when it returns. So the process is ended *inside the library's own initialisation*, on a **voice** call, one second after start.
+
+**Version archaeology, 75 → 88** (as the owner asked): `io.github.webrtc-sdk:android:150.7871.01`, `minSdk 24`, `abiFilters arm64-v8a/armeabi-v7a` and the packaging block are **identical** in every tag from 1.0.75 to 1.0.88. `ensure()`/`create()` are identical in 1.0.78 and 1.0.88. So the regression is not in our call code and not a dependency change — the same native binary is being loaded, and this phone ends the process inside it.
+
+**1.0.89:** the library is pinned to **125.6422.07**, the generation that was current while Android 10 was, instead of the newest (150.x, current NDK toolchain, 16 KB alignment). Everything else is unchanged: audio-only initialisation for voice calls, per-step tracing, the video fallback, no foreground service, wake lock, notification, clipboard/breadcrumb reports. The trace also now records whether the library came from the APK or from disk.
+
+**Open risk stated plainly:** if 150.x was not the cause, 125.x will not fix it either, and the next report will show it dying on the same line — but with the load source now recorded. The alternative lever (running the media library in its own process so an abort cannot close the app) is a much larger change and has not been attempted.
+
+## Calls plan, stage 1 — measurement (2026-12-01)
+
+Owner's decisions: stages **one at a time, merged only at the end**; background calls **reintroduced with no
+setting**; group calls **need an SFU**; video **WhatsApp-style adaptive**; quality data **uploaded**.
+
+**Stage 1 (this commit, unmerged).** A call is now measured while it runs and reported when it ends:
+
+- `data/calls/CallQuality.kt` — `StatRow` (an Android-free row of a WebRTC snapshot), `CallQuality` (bitrates,
+  loss, round trip, resolution, fps, codec, relay, bars, one-line summary) and `CallQualityReader`, a pure
+  parser + delta calculator. Pure so it can be tested in the JVM job — see `calls/CallQualityReaderTest`.
+- `WebRtcEngine.readStats` — one `getStats` snapshot on demand, converted to `StatRow`s. Nothing streams in
+  the background; the call screen asks.
+- `RemoteCallRepository.quality` — a `StateFlow` sampled every 2 s while the line is live, plus
+  `stopQualityWatch()` which averages the samples and posts them to `/calls/quality` when the call ends.
+  Reports only calls with at least two samples; the request runs on the app scope and its failure is a log line.
+- `CallOverlay` — a three-bar chip with the one-line summary, tappable for loss/rtt/codec/fps. Colour never
+  shouts: a poor line is short bars, not red text.
+- Worker — `POST /calls/quality` (declared before the `/:id` routes, auth-required, participant-checked,
+  every number clamped) and `migrations/0012_call_quality.sql`.
+
+**Why it comes first:** every earlier "quality" decision in this project was made without a single number from
+the line, which is exactly how four releases were spent guessing. Nothing in this stage changes call behaviour;
+it only observes it.
+
+## Calls plan, stage 2 — adaptive video and Opus tuning (2026-12-01, unmerged)
+
+Owner's decisions unchanged: stages merged only at the end; video WhatsApp-style adaptive.
+
+- `data/calls/VideoProfile.kt` — a four-rung ladder (180p/15 fps/200 kbps → 360p/24/450 → 540p/24/900 →
+  720p/30/1400) expressed as an **encoder scale**, so changing rung costs no camera restart, and
+  `CallQualityGovernor`, which walks it: **drop immediately, climb after three good samples** (6 s at the
+  two-second sample rate). Unit-tested in `Calls/CallQualityGovernorTest`.
+- `WebRtcEngine.applyVideoProfile` — sets `maxBitrateBps`, `scaleResolutionDownBy` and `maxFramerate` on the
+  video sender in one step, and traces the rung. `applyVideoQuality(level)` remains as a thin adapter for the
+  older reconnection path.
+- `RemoteCallRepository` — the quality loop now feeds the governor, so the ladder is driven by measured loss,
+  round trip and inbound bitrate rather than by a coarse network guess; `weakNetwork` follows the rung.
+- `data/calls/OpusTuning.kt` — adds `useinbandfec=1;usedtx=1` to the Opus `fmtp` line of our own description
+  before it is applied locally (FEC repairs a lost packet from the next one; DTX sends almost nothing during
+  silence). Pure text, idempotent, and tested in `Calls/OpusTuningTest` — deliberately **no** change to native
+  initialisation, which is the thing that closed this phone four times.
+
+**Not done here, on purpose:** audio device module tuning (AEC/NS/AGC) and hardware echo cancellation. Both
+touch the native init path; they belong in stage 3 with a device to test on, not in a text-only change.
+
+## Calls plan, stage 3 — the call survives leaving the app (2026-12-01, unmerged)
+
+Owner: reintroduce the foreground service **with no setting**, just make it work.
+
+**`CallService` is back, under one rule: it is only requested once the line is live, and never through
+`startForegroundService()`.** That rule is the whole design, because the two crashes on the owner's TECNO KD7
+were `RemoteServiceException: startForegroundService() did not then call startForeground()` — an obligation
+created at the moment of the tap and then broken.
+
+- The single start site sits in `onConnected`, beside the wake lock: a call that never connects never has a
+  service, so the failing state cannot be reached.
+- `startService()` (no five-second promise). A refused background start is a caught exception and a trace line;
+  the call continues, merely unprotected, and the plain notification still appears.
+- `claimForeground()` tries manifest type → no type → microphone; a refusal is a trace line, never a `stopSelf()`.
+  `onStartCommand` upgrades to `microphone|camera` (only permissions actually held) and returns `START_NOT_STICKY`
+  so a killed process is not resurrected with a null intent for a call that is over.
+- `closeMedia` stops the service before clearing the call, and `onDestroy` removes the notification.
+- Manifest: the service plus `FOREGROUND_SERVICE_MICROPHONE`/`_CAMERA`, restored after 1.0.86 removed them.
+
+**Contract tests now assert the invariant that actually matters** (replacing "there is no service"): no
+`startForegroundService` anywhere, exactly one start site inside `onConnected`, claim before anything can fail,
+refusal is traced not fatal, `START_NOT_STICKY`, and the notification released on destroy.
+
+## Calls plan, stage 4 — the ceiling, and the road past it (2026-12-01, unmerged)
+
+Owner chose **Cloudflare Realtime** for the SFU (8+ participants).
+
+**The part that works today, with no new infrastructure.**
+`data/calls/GroupCallPolicy`: eight participants maximum, video for at most **three**, chosen by
+`sorted(participantIds).take(3)` so **every phone computes the same answer from the same roster** — no
+negotiation, no disagreement, and if a sender leaves the next id takes the slot on the next roster update.
+Audio is never rationed. The repository applies it at join (`canJoin`, `mayPublishVideo`) and says one quiet
+sentence to somebody whose camera is being kept off; the worker refuses a ninth joiner with `409 {code:'full'}`,
+and explicitly allows re-joining a call you are already in. Unit-tested in `Calls/GroupCallPolicyTest`.
+
+**The part that needs the secrets.** `POST /group-calls/:id/sfu` creates a Cloudflare Realtime session
+server-side (the app secret never reaches the phone) and answers `{provider:'cloudflare', appId, sessionId}`;
+with no `CF_REALTIME_APP_ID`/`CF_REALTIME_APP_SECRET` it answers `{provider:'mesh', reason:'not configured'}`,
+so group calls keep working exactly as they do now. The client asks for the answer above four participants and
+traces which path the call took.
+
+**Honest boundary:** the SFU *media* handshake (publish/subscribe over the session) is not written yet. It
+cannot be written blind — the previous month is what happens when a native handshake is guessed at — so the
+next step is: add the two worker secrets, run a three-person group call, and build the handshake against a
+session that actually exists.
+
+## SFU: the protocol, verified (2026-12-01)
+
+Read from `cloudflare/cloudflare-docs` (`src/content/docs/realtime/sfu/`) via the GitHub API rather than from
+memory — base `https://rtc.live.cloudflare.com/v1`, `Authorization: Bearer <app secret>`.
+
+**Publish:** local `RTCPeerConnection`, `addTransceiver(track, {direction:'sendonly'})`, `createOffer`,
+`setLocalDescription`, wait for candidates, note each transceiver's `mid` →
+`POST /apps/{appId}/sessions/new` (no body) → `{sessionId, …}` →
+`POST /sessions/{sessionId}/tracks/new` `{sessionDescription:{type:'offer',sdp}, tracks:[{location:'local', mid, trackName}]}`
+→ apply the returned answer with `setRemoteDescription`. No `/renegotiate` for that answer.
+
+**Subscribe:** second connection, `POST /sessions/new` → `POST /sessions/{sub}/tracks/new`
+`{tracks:[{location:'remote', sessionId:<publisher>, trackName}]}` (no offer) → the response carries the SFU's
+**offer** → `setRemoteDescription`, `createAnswer`, `setLocalDescription`, wait candidates →
+`PUT /sessions/{sub}/renegotiate` `{sessionDescription:{type:'answer',sdp}}`.
+
+Other operations: `PUT /tracks/update`, `PUT /tracks/close`, `GET /sessions/{id}`; `requiresImmediateRenegotiation`
+must be turned around at once. Design choice: **two sessions per phone** (publisher sendonly + subscriber recvonly)
+instead of one multi-directional session — one extra PeerConnection, and camera on/off never forces a renegotiation
+of the whole call.
+
+**Deployment reality:** the owner has no PC, so the worker now deploys itself — `.github/workflows/deploy-worker.yml`
+runs `npm ci && npm run typecheck && wrangler deploy` on any push to `main` that touches `worker/**`, using the
+`CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` repository secrets, and skips politely (a notice, not a red build)
+until they exist. The publication directory was moved out of D1 into the call's Durable Object for the same reason:
+there is no migration to apply by hand anywhere in stage 4.
+
+## Stage 4b — proxy and directory (unmerged)
+
+`POST /group-calls/:id/sfu/tracks|renegotiate|close` relay SDP to Cloudflare with the secret added server-side;
+`POST …/sfu/publish` records `(call_id, user_id, session_id, tracks)` in `group_call_sfu` (migration 0013) and
+broadcasts `group-call:published`; `GET …/sfu/publications` is the directory a subscriber reads. Every route
+re-checks membership and that the call is live; bodies are capped at 256 KB.
+Ceiling: `GroupCallPolicy.SFU_PARTICIPANTS = 15`, `MESH_PARTICIPANTS = 8`, gated by `SFU_MEDIA_READY = false`
+(mirrored as `GROUP_CALL_CEILING` in the worker) — flip both when the phone's publish/subscribe loop is tested.
+
+## Stage 4c — the phone speaks to the SFU (unmerged)
+
+`data/calls/SfuGroupSession.kt`: two connections to one server — publish (`sendonly` transceiver, one offer,
+`tracks/new`, apply the answer, announce) and receive (a second session, `tracks/new` with `{location:'remote',
+sessionId, trackName}`, answer the SFU's offer, `PUT renegotiate`). Mids from the subscribe response map arriving
+tracks to their owner by matching `sessionId` against the publications list, so `onTrack` can say *whose* audio
+arrived. Negotiation is non-trickle (`GATHER_ONCE`, candidates inside the SDP) because there is no second channel
+to trickle down; a 5 s gathering wait and 4 s SDP waits bound every step.
+
+**Transport choice, in `joinGroupSession`:** at or below `MESH_PARTICIPANTS` nothing changes (mesh, video, all of
+stage 2/3). Above it the repository asks `POST /sfu` once; a real session means the SFU path, `mesh` means the
+call is genuinely full and the user is told so. SFU calls are **audio only** and say so once ("Voice only in a
+call this size"): fifteen decoded cameras do not fit in a handset, and pretending otherwise is the kind of
+promise this project already paid for.
+
+Subscriptions are refreshed on a 3 s tick while the call is live (`SFU_REFRESH_MS`) — one small request, no new
+event plumbing, and a missed `group-call:published` cannot leave somebody silent. Tear-down closes both sessions in
+`leaveGroupCall` and on `group-call:ended`. `toggleGroupMic` mutes the SFU track as well as the mesh one.
+
+Ceilings now follow the transport: worker `SFU_CEILING = 15` when both SFU secrets exist, `MESH_CEILING = 8`
+otherwise; app `canJoin(n, viaSfu)` mirrors it.

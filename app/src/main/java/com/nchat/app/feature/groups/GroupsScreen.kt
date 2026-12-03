@@ -149,22 +149,34 @@ fun GroupsScreen(
                                         maxLines = 1
                                     )
                                 }
+                                /*
+                                 * The second line is the newest message, exactly as a 1:1 chat
+                                 * shows it. It used to read "3 members · <message>", and the
+                                 * head count is a fact about the group, not news: the row spent
+                                 * its first words on something that never changes and gave the
+                                 * preview what was left. The roster lives in Group info, one
+                                 * tap away, where it belongs.
+                                 */
                                 Row(
                                     modifier = Modifier.padding(top = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Groups,
-                                        contentDescription = null,
-                                        tint = extra.textMuted,
-                                        modifier = Modifier.size(12.dp)
-                                    )
                                     Text(
-                                        text = "${group.memberCount} members",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = extra.textTertiary,
+                                        text = group.lastActivity.ifBlank { "No messages yet" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (group.unreadCount > 0) {
+                                            extra.textSecondary
+                                        } else {
+                                            extra.textTertiary
+                                        },
+                                        fontWeight = if (group.unreadCount > 0) {
+                                            FontWeight.Medium
+                                        } else {
+                                            FontWeight.Normal
+                                        },
                                         maxLines = 1,
-                                        modifier = Modifier.padding(start = 4.dp)
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
                                     if (mark.unsealedPreview) {
                                         // The lock on this row must not vouch for words the
@@ -177,18 +189,6 @@ fun GroupsScreen(
                                             maxLines = 1
                                         )
                                     }
-                                    Text(
-                                        text = " · ${group.lastActivity}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (group.unreadCount > 0) {
-                                            extra.textSecondary
-                                        } else {
-                                            extra.textTertiary
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
                                     Spacer(modifier = Modifier.size(NcSpace.sm))
                                     if (mark.lock != ChatLock.None) {
                                         Icon(

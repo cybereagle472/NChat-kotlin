@@ -11,13 +11,17 @@ import { broadcastToUser } from '../lib/realtime';
 const status = new Hono<{ Bindings: Env; Variables: Variables }>();
 status.use('*', requireAuth);
 
-/** All current friend ids for a user (order-independent friendships table). */
+/** All current active (unblocked) friend ids for a user (order-independent friendships table). */
 async function friendIdsOf(env: Env, userId: string): Promise<string[]> {
   const { results } = await env.DB.prepare(
-    `SELECT CASE WHEN user1_id = ? THEN user2_id ELSE user1_id END as friend_id
-     FROM friendships WHERE user1_id = ? OR user2_id = ?`
+    `SELECT CASE WHEN f.user1_id = ?1 THEN f.user2_id ELSE f.user1_id END as friend_id
+     FROM friendships f
+     WHERE (f.user1_id = ?1 OR f.user2_id = ?1)
+       AND NOT EXISTS (SELECT 1 FROM blocked_users b
+         WHERE (b.user_id = f.user1_id AND b.blocked_user_id = f.user2_id)
+            OR (b.user_id = f.user2_id AND b.blocked_user_id = f.user1_id))`
   )
-    .bind(userId, userId, userId)
+    .bind(userId)
     .all<{ friend_id: string }>();
   return (results ?? []).map((r) => r.friend_id);
 }

@@ -35,6 +35,25 @@ class ConversationViewModel(
 
     val messages: StateFlow<List<Message>> = repository.conversation(chatId, chatTitle)
 
+    /**
+     * Quietly asks for the messages this phone cannot show yet, a few times, then stops.
+     *
+     * WhatsApp does not leave a "Waiting for this message" bubble there forever: the key usually
+     * arrives a moment later and the real message takes its place. So after the chat opens the
+     * screen re-reads the conversation at 4 s, 15 s and 45 s — three attempts, no spinner, no
+     * toast, nothing the person has to answer — and stops as soon as no waiting message is left.
+     * The owner asked for exactly this on 2026-11-30 ("later it should recover … like WhatsApp").
+     */
+    init {
+        viewModelScope.launch {
+            for (pause in WAITING_RETRY_PAUSES) {
+                delay(pause)
+                if (messages.value.none { it.lockedHere }) return@launch
+                repository.retryLocked(chatId)
+            }
+        }
+    }
+
     val chat: StateFlow<Chat?> = repository.chats
         .map { chats -> chats.firstOrNull { it.id == chatId } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -318,21 +337,58 @@ class ConversationViewModel(
     }
 
     /** A real attachment: the bytes are uploaded, then the message points at them. */
-    fun onSendMedia(kind: MessageKind, file: PickedFile) {
+    fun onSendMedia(
+        kind: MessageKind,
+        file: PickedFile,
+        viewOnce: Boolean = false,
+        caption: String? = null
+    ) {
         repository.sendMedia(
             chatId = chatId,
             kind = kind,
             fileName = file.name,
             mimeType = file.mimeType,
             bytes = file.bytes,
-            thumbnail = file.thumbnail
+            thumbnail = file.thumbnail,
+            caption = caption,
+            viewOnce = viewOnce
         )
     }
 
     /** A video goes out once it has been made ready (re-encoded); see `prepareVideo`. */
-    fun onSendVideo(prepare: suspend () -> PickedFile) {
-        repository.sendPreparedMedia(chatId = chatId, kind = MessageKind.Video, prepare = prepare)
+    fun onSendVideo(
+        viewOnce: Boolean = false,
+        caption: String? = null,
+        prepare: suspend () -> PickedFile
+    ) {
+        repository.sendPreparedMedia(
+            chatId = chatId,
+            kind = MessageKind.Video,
+            caption = caption,
+            viewOnce = viewOnce,
+            prepare = prepare
+        )
     }
+
+    val disappearingTimers = repository.disappearingTimers
+    val polls = repository.polls
+
+    fun refreshDisappearingTimer() = repository.loadDisappearingTimer(chatId)
+
+    suspend fun onSetDisappearingTimer(timer: com.nchat.app.data.model.DisappearingTimer) =
+        repository.setDisappearingTimer(chatId, timer)
+
+    suspend fun onOpenViewOnce(messageId: String) = repository.openViewOnce(chatId, messageId)
+
+    fun onLoadPoll(pollId: String) = repository.loadPoll(pollId)
+
+    suspend fun onCreatePoll(question: String, options: List<String>, allowMultiple: Boolean) =
+        repository.createPoll(chatId, question, options, allowMultiple)
+
+    suspend fun onVotePoll(pollId: String, optionIndices: List<Int>) =
+        repository.votePoll(pollId, optionIndices)
+
+    suspend fun onClosePoll(pollId: String) = repository.closePoll(pollId)
 
     /** React from the full-reactions sheet, where the target outlives the context menu. */
     fun reactTo(messageId: String, emoji: String) {
@@ -345,6 +401,9 @@ class ConversationViewModel(
     }
 
     companion object {
+        /** When the waiting-message retries happen, counted from the chat opening. */
+        private val WAITING_RETRY_PAUSES = listOf(4_000L, 15_000L, 45_000L)
+
         fun factory(
             chatId: String,
             chatTitle: String,

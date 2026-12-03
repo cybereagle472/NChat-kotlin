@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -93,7 +94,9 @@ fun CallOverlay(
     onHangUp: () -> Unit,
     onToggleMute: () -> Unit = {},
     onToggleSpeaker: () -> Unit = {},
-    onFlipCamera: () -> Unit = {}
+    onFlipCamera: () -> Unit = {},
+    /** Live numbers from the line — see `CallRepository.quality`. Null until media is flowing. */
+    quality: com.nchat.app.data.calls.CallQuality? = null
 ) {
     /*
      * Keep the screen awake while this is on screen.
@@ -108,6 +111,30 @@ fun CallOverlay(
         val previous = hostView.keepScreenOn
         hostView.keepScreenOn = true
         onDispose { hostView.keepScreenOn = previous }
+    }
+
+    /*
+     * A voice call held to the ear turns the screen off; a video call keeps it on.
+     *
+     * This is the difference between a call and an app that stays lit while your cheek presses
+     * "mute". The system proximity wake lock is the only way to blank the display without also
+     * fighting the window manager, and it is released on every exit from this screen.
+     */
+    val hostContext = LocalContext.current.applicationContext
+    val powerManager = remember {
+        hostContext.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+    }
+    DisposableEffect(call.id, call.isVideo, call.speakerOn, call.state) {
+        val shouldHold = call.state == CallState.Live && !call.isVideo && !call.speakerOn
+        var lock: android.os.PowerManager.WakeLock? = null
+        if (shouldHold) {
+            lock = runCatching {
+                powerManager
+                    ?.newWakeLock(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "nchat:call")
+                    ?.apply { setReferenceCounted(false); acquire(2 * 60 * 60 * 1000L) }
+            }.getOrNull()
+        }
+        onDispose { runCatching { lock?.takeIf { it.isHeld }?.release() } }
     }
 
     // Live timer, anchored to the moment media connected.
@@ -241,6 +268,30 @@ fun CallOverlay(
                     )
                 }
 
+                /*
+                 * The line's numbers, quietly: three bars and a short label, tappable for detail.
+                 * It is deliberately small — a call screen should feel like a phone call, not a
+                 * network monitor — but it is the difference between "it broke up" and "it was
+                 * relayed at 40 kbps with 9% loss".
+                 */
+                if (live && quality != null) {
+                    CallQualityChip(quality)
+                }
+
+                /*
+                 * A thin line says so once, quietly, under the timer: the camera has already been
+                 * given a smaller budget, so this is an explanation rather than a warning box.
+                 */
+                if (live && call.weakNetwork && !call.reconnecting) {
+                    Text(
+                        text = "Weak connection — video is lighter",
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = NcSpace.xs)
+                    )
+                }
+
                 // The truth about a degraded call, rather than a silent line.
                 call.mediaError?.let { reason ->
                     Text(
@@ -369,7 +420,7 @@ private fun statusLine(
  * the same sink, which shows up as a frozen or black picture).
  */
 @Composable
-private fun VideoSurface(
+internal fun VideoSurface(
     track: VideoTrack?,
     egl: EglBase.Context?,
     mirror: Boolean,
@@ -404,6 +455,64 @@ private fun VideoSurface(
             runCatching { view.release() }
         }
     )
+}
+
+/**
+ * Three bars and one short line, expanded on tap.
+ *
+ * Colour only ever says "good" — a poor line is shown by the bars being short, not by red text, so
+ * the call screen never shouts at somebody whose call is already going badly.
+ */
+@Composable
+private fun CallQualityChip(quality: com.nchat.app.data.calls.CallQuality) {
+    var open by remember { mutableStateOf(false) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(
+            modifier = Modifier
+                .padding(top = NcSpace.md)
+                .clip(RoundedCornerShape(50))
+                .clickable { open = !open }
+                .background(Color.White.copy(alpha = 0.08f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            repeat(3) { index ->
+                val lit = index < quality.bars
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height((5 + index * 3).dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(
+                            if (lit) Color(0xFF4ADE80).copy(alpha = if (quality.bars >= 3) 1f else 0.85f)
+                            else Color.White.copy(alpha = 0.25f)
+                        )
+                )
+            }
+            Text(
+                text = quality.summary,
+                color = Color.White.copy(alpha = 0.6f),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(start = 5.dp)
+            )
+        }
+        if (open) {
+            val loss = ((quality.lossPercent * 10).toInt() / 10.0)
+            val detail = buildString {
+                append("loss ").append(loss).append("% · rtt ").append(quality.rttMs).append(" ms")
+                if (quality.codec.isNotEmpty()) append(" · ").append(quality.codec)
+                if (!quality.audioOnly && quality.fps > 0) append(" · ").append(quality.fps).append(" fps")
+            }
+            Text(
+                text = detail,
+                color = Color.White.copy(alpha = 0.45f),
+                fontSize = 10.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
 }
 
 @Composable

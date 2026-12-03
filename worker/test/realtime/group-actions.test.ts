@@ -1370,24 +1370,125 @@ describe('accepted friend request with a missing friendship row', () => {
   }, 30000);
 });
 
-describe('blocking clears the relationship completely', () => {
-  // The2026-11-23 production deadlock: /friends/block deleted the friendships
-  // row but left the friend_requests row 'accepted', so the pair could never
-  // message again (403) nor re-friend (409 "Already friends"). A block must
-  // clear the accepted request too, so an unblock starts from a clean state.
-  it('removes the accepted request so the pair can re-friend after an unblock', async () => {
+describe('blocking pauses the friendship (WhatsApp style) and unblocking restores chat', () => {
+  const get = (path: string, token: string) =>
+    SELF.fetch(`https://example.test${path}`, { headers: { Authorization: `Bearer ${token}` } });
+  const patch = (path: string, token: string, body: object) =>
+    SELF.fetch(`https://example.test${path}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  it('keeps the friendship paused while blocked, blocks all contact surfaces, and restores chatting immediately on unblock', async () => {
     const a = await mediaAccount(), b = await mediaAccount();
     const first = await post('/friends/request', a.token, { receiver_id: b.id });
     expect(first.status).toBe(201);
     const { id } = await first.json() as { id: string };
     expect((await post(`/friends/${id}/respond`, b.token, { accept: true })).status).toBe(200);
+
+    // Give A a contacts-only profile photo, bio, and status so we can prove
+    // keeping the friendships row does NOT leak any contacts-only surface while blocked.
+    const avatar = await mediaUpload(a.token);
+    expect((await patch('/users/me', a.token, { avatar_url: avatar.url, bio: 'Friends-only bio' })).status).toBe(200);
+    expect((await patch('/privacy', a.token, {
+      profile_photo_visibility: 'contacts',
+      about_visibility: 'contacts',
+      last_seen_visibility: 'contacts',
+      status_visibility: 'contacts',
+    })).status).toBe(200);
+    expect((await post('/status', a.token, { privacy: 'contacts', text_content: 'before block' })).status).toBe(201);
+
+    // Baseline before block: B sees A's contacts-only profile, avatar file, status, friend row and chat row.
+    const beforeProfile = await (await get(`/users/${a.id}`, b.token)).json() as { profile: { avatar_url?: string; bio?: string } };
+    expect(beforeProfile.profile.avatar_url).toBe(avatar.url);
+    expect(beforeProfile.profile.bio).toBe('Friends-only bio');
+    expect((await mediaRead(avatar.key, b.token)).status).toBe(200);
+    expect((await statusFeed(b.token)).length).toBeGreaterThan(0);
+
+    // Block: friendship + accepted request stay in D1, but every active surface stops.
     expect((await post('/friends/block', a.token, { user_id: b.id })).status).toBe(200);
     expect(await env.DB.prepare(
+      'SELECT 1 FROM friendships WHERE (user1_id=? AND user2_id=?) OR (user1_id=? AND user2_id=?)'
+    ).bind(a.id, b.id, b.id, a.id).first()).not.toBeNull();
+    expect(await env.DB.prepare(
       "SELECT 1 FROM friend_requests WHERE status='accepted' AND ((sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?))"
-    ).bind(a.id, b.id, b.id, a.id).first()).toBeNull();
+    ).bind(a.id, b.id, b.id, a.id).first()).not.toBeNull();
+
+    // Neither side appears in active /friends or /messages/chats while blocked.
+    const aFriendsBlocked = await (await get('/friends', a.token)).json() as { friends: { id: string }[] };
+    const bFriendsBlocked = await (await get('/friends', b.token)).json() as { friends: { id: string }[] };
+    expect(aFriendsBlocked.friends.map((f) => f.id)).not.toContain(b.id);
+    expect(bFriendsBlocked.friends.map((f) => f.id)).not.toContain(a.id);
+
+    const aChatsBlocked = await (await get('/messages/chats', a.token)).json() as { chats: { user_id: string }[] };
+    const bChatsBlocked = await (await get('/messages/chats', b.token)).json() as { chats: { user_id: string }[] };
+    expect(aChatsBlocked.chats.map((c) => c.user_id)).not.toContain(b.id);
+    expect(bChatsBlocked.chats.map((c) => c.user_id)).not.toContain(a.id);
+
+    // Blocker still sees the blocked user in /friends/blocked; the blocked user does not.
+    const aBlockedList = await (await get('/friends/blocked', a.token)).json() as { blocked: { id: string }[] };
+    const bBlockedList = await (await get('/friends/blocked', b.token)).json() as { blocked: { id: string }[] };
+    expect(aBlockedList.blocked.map((u) => u.id)).toContain(b.id);
+    expect(bBlockedList.blocked.map((u) => u.id)).not.toContain(a.id);
+
+    // Messaging, calling, status feed, contacts-only profile, avatar download, and media re-attach all fail while blocked.
+    expect((await post('/messages', a.token, { receiver_id: b.id, content: 'blocked msg' })).status).toBe(403);
+    expect((await post('/messages', b.token, { receiver_id: a.id, content: 'blocked msg' })).status).toBe(403);
+    expect((await post('/calls', b.token, { receiver_id: a.id, call_type: 'audio' })).status).toBe(403);
+    expect(await statusFeed(b.token)).toEqual([]);
+
+    const blockedProfile = await (await get(`/users/${a.id}`, b.token)).json() as { profile: { avatar_url?: string; bio?: string } };
+    expect(blockedProfile.profile.avatar_url).toBeUndefined();
+    expect(blockedProfile.profile.bio).toBeUndefined();
+    expect((await mediaRead(avatar.key, b.token)).status).toBe(404);
+    // Blocked contact must not be able to re-attach A's contacts-only avatar via attachmentProofGuard either.
+    expect((await post('/status', b.token, { content_type: 'image', content_url: avatar.url })).status).toBe(403);
+
+    // Unblock: chatting, friends, chats, status, and contacts-only privacy restore immediately with NO new friend request.
     expect((await post('/friends/unblock', a.token, { user_id: b.id })).status).toBe(200);
-    const again = await post('/friends/request', a.token, { receiver_id: b.id });
-    expect(again.status).toBe(201);
+    expect((await post('/messages', a.token, { receiver_id: b.id, content: 'back again', client_message_id: crypto.randomUUID() })).status).toBe(201);
+    expect((await post('/messages', b.token, { receiver_id: a.id, content: 'welcome back', client_message_id: crypto.randomUUID() })).status).toBe(201);
+
+    const aFriendsRestored = await (await get('/friends', a.token)).json() as { friends: { id: string }[] };
+    const bFriendsRestored = await (await get('/friends', b.token)).json() as { friends: { id: string }[] };
+    expect(aFriendsRestored.friends.map((f) => f.id)).toContain(b.id);
+    expect(bFriendsRestored.friends.map((f) => f.id)).toContain(a.id);
+
+    const aChatsRestored = await (await get('/messages/chats', a.token)).json() as { chats: { user_id: string }[] };
+    const bChatsRestored = await (await get('/messages/chats', b.token)).json() as { chats: { user_id: string }[] };
+    expect(aChatsRestored.chats.map((c) => c.user_id)).toContain(b.id);
+    expect(bChatsRestored.chats.map((c) => c.user_id)).toContain(a.id);
+
+    const restoredProfile = await (await get(`/users/${a.id}`, b.token)).json() as { profile: { avatar_url?: string; bio?: string } };
+    expect(restoredProfile.profile.avatar_url).toBe(avatar.url);
+    expect(restoredProfile.profile.bio).toBe('Friends-only bio');
+    expect((await mediaRead(avatar.key, b.token)).status).toBe(200);
+    expect((await statusFeed(b.token)).length).toBeGreaterThan(0);
+  }, 30000);
+
+  it('keeps mutual blocks enforced until both sides unblock, and never turns an unblocked stranger into a friend', async () => {
+    const a = await mediaAccount(), b = await mediaAccount(), stranger = await mediaAccount();
+    await friend(a.id, b.id);
+
+    // Mutual block: A unblocking B must NOT allow messaging while B still blocks A.
+    expect((await post('/friends/block', a.token, { user_id: b.id })).status).toBe(200);
+    expect((await post('/friends/block', b.token, { user_id: a.id })).status).toBe(200);
+    expect((await post('/friends/unblock', a.token, { user_id: b.id })).status).toBe(200);
+    expect((await post('/messages', a.token, { receiver_id: b.id, content: 'still blocked' })).status).toBe(403);
+    expect((await post('/messages', b.token, { receiver_id: a.id, content: 'still blocked' })).status).toBe(403);
+    expect((await post('/friends/unblock', b.token, { user_id: a.id })).status).toBe(200);
+    expect((await post('/messages', a.token, { receiver_id: b.id, content: 'both unblocked' })).status).toBe(201);
+
+    // Blocking then unblocking a stranger must NOT create a friendship.
+    expect((await post('/friends/block', a.token, { user_id: stranger.id })).status).toBe(200);
+    expect((await post('/friends/unblock', a.token, { user_id: stranger.id })).status).toBe(200);
+    expect((await post('/messages', a.token, { receiver_id: stranger.id, content: 'still stranger' })).status).toBe(403);
+    const aFriends = await (await get('/friends', a.token)).json() as { friends: { id: string }[] };
+    expect(aFriends.friends.map((f) => f.id)).not.toContain(stranger.id);
+
+    // Cannot block yourself.
+    expect((await post('/friends/block', a.token, { user_id: a.id })).status).toBe(400);
   }, 30000);
 });
 

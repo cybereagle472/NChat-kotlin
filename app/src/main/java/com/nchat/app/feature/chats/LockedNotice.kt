@@ -1,9 +1,10 @@
 package com.nchat.app.feature.chats
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -13,63 +14,64 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nchat.app.core.designsystem.NcTheme
+import com.nchat.app.core.util.TimeFormat
 
 /**
- * In a conversation, where messages this phone has no key for would stand: how many there
- * are, why they cannot be shown, and the way to a backup. One of these takes the place of what
- * used to be a bubble with the same sentence for every such message (see [TimelineItem.Locked]).
+ * One message this phone cannot show yet, drawn where that message belongs.
  *
- * It is a notice and not a message: it has no sender, cannot be selected, replied to or
- * forwarded, and [onRestore] is the one thing it does.
+ * The owner's screenshot of 2026-11-30 showed a 340 dp card centred across the chat, reporting a
+ * count and offering a backup. He asked for WhatsApp's shape instead: a message he cannot read yet
+ * keeps its own place in the thread, in its own short bubble — *"it should show for each message
+ * like WhatsApp, it should not show in one big box for all combine unavailable msgs … and later it
+ * should recover … like WhatsApp is showing after some time"*.
+ *
+ * So: the same grey bubble an incoming message has, two short lines, the message's own time in the
+ * corner, nothing red, nothing centred, no button. The recovery is not this file's job — the chat
+ * re-reads the conversation a few times on its own (see `ConversationViewModel`) and the bubble
+ * becomes the real message the moment the key is there.
  */
 @Composable
-internal fun LockedNotice(count: Int, onRestore: () -> Unit, modifier: Modifier = Modifier) {
+internal fun LockedNotice(timestamp: Long, modifier: Modifier = Modifier) {
+    val extra = NcTheme.extra
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        contentAlignment = Alignment.Center
+            .padding(vertical = 1.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 340.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xF2FFFFFF))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .widthIn(max = 300.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(extra.sectionFill)
+                .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Text(
-                text = "\uD83D\uDD12 " + RestoreText.lockedTitle(count),
-                color = Color(0xFF1E293B),
+                text = RestoreText.WAITING_TITLE,
+                color = extra.textSecondary,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center
+                lineHeight = 17.sp
             )
             Text(
-                text = RestoreText.lockedBody(count),
-                color = Color(0xFF64748B),
+                text = RestoreText.WAITING_BODY,
+                color = extra.textTertiary,
                 fontSize = 12.sp,
-                lineHeight = 16.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 2.dp)
+                lineHeight = 16.sp
             )
-            Text(
-                text = RestoreText.RESTORE,
-                color = Color(0xFF7C3AED),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .padding(top = 6.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button, onClick = onRestore)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(
+                    text = TimeFormat.clock(timestamp),
+                    color = extra.textMuted,
+                    fontSize = 10.sp
+                )
+            }
         }
     }
 }

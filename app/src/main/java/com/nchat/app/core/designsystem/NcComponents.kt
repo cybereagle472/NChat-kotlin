@@ -57,11 +57,21 @@ fun NcGlassSurface(
     borderColor: Color = NcTheme.extra.glassBorder,
     content: @Composable () -> Unit
 ) {
+    val extra = NcTheme.extra
+    val borderModifier = if (extra.isDark && borderColor == extra.glassBorder) {
+        Modifier.border(
+            1.dp,
+            Brush.verticalGradient(listOf(extra.glassSheenTop, extra.glassSheenBottom)),
+            shape
+        )
+    } else {
+        Modifier.border(1.dp, borderColor, shape)
+    }
     Box(
         modifier = modifier
             .clip(shape)
             .background(fill)
-            .border(1.dp, borderColor, shape)
+            .then(borderModifier)
     ) {
         content()
     }
@@ -107,13 +117,24 @@ fun NcGlassRow(
         else -> Modifier
     }
 
+    val extra = NcTheme.extra
+    val rowBorderModifier = if (extra.isDark && borderColor == extra.rowBorder) {
+        Modifier.border(
+            1.dp,
+            Brush.verticalGradient(listOf(extra.glassSheenTop, extra.glassSheenBottom)),
+            shape
+        )
+    } else {
+        Modifier.border(1.dp, borderColor, shape)
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
             .then(pressModifier)
             .clip(shape)
             .background(fill)
-            .border(1.dp, borderColor, shape)
+            .then(rowBorderModifier)
             .then(clickModifier)
             .padding(contentPadding),
         verticalAlignment = verticalAlignment,
@@ -262,14 +283,15 @@ fun NcBackdrop(
         // be composables driven by an infinite transition, which re-rasterised three
         // large radial gradients every frame and made every screen feel sluggish.
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val violet300 = NcPalette.Violet300
-            val fuchsia500 = NcPalette.Fuchsia500
-            val violet500 = NcPalette.Violet500
+            val primary = extra.auroraOrbPrimary
+            val secondary = extra.auroraOrbSecondary
+            val tertiary = extra.auroraOrbTertiary
+            val peakAlpha = extra.auroraAlpha
 
-            fun blob(color: Color, radius: Float, center: Offset) {
+            fun blob(color: Color, radius: Float, center: Offset, alphaScale: Float = 1f) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(color.copy(alpha = 0.5f), color.copy(alpha = 0f)),
+                        colors = listOf(color.copy(alpha = peakAlpha * alphaScale), color.copy(alpha = 0f)),
                         center = center,
                         radius = radius
                     ),
@@ -278,13 +300,18 @@ fun NcBackdrop(
                 )
             }
 
-            blob(violet300, 150.dp.toPx(), Offset(-24.dp.toPx(), 70.dp.toPx()))
+            blob(primary, 170.dp.toPx(), Offset(-20.dp.toPx(), 78.dp.toPx()), 1f)
             blob(
-                fuchsia500,
-                125.dp.toPx(),
-                Offset(size.width + 34.dp.toPx(), size.height - 40.dp.toPx())
+                secondary,
+                155.dp.toPx(),
+                Offset(size.width + 26.dp.toPx(), size.height - 56.dp.toPx()),
+                0.92f
             )
-            blob(violet500, 105.dp.toPx(), Offset(-16.dp.toPx(), size.height * 0.46f))
+            blob(tertiary, 130.dp.toPx(), Offset(-18.dp.toPx(), size.height * 0.46f), 0.85f)
+            if (extra.isDark) {
+                // Soft top-right cosmic glow so glass headers and cards catch luminous edge reflections.
+                blob(secondary, 120.dp.toPx(), Offset(size.width * 0.88f, size.height * 0.22f), 0.55f)
+            }
         }
         content()
     }

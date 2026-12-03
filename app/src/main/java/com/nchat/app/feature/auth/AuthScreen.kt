@@ -61,6 +61,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nchat.app.core.designsystem.NcTheme
 import com.nchat.app.data.ServiceLocator
 import com.nchat.app.data.repository.AuthResult
 
@@ -70,10 +71,14 @@ private val AuthBackground = listOf(
     Color(0xFF7C3AED)
 )
 
-private val TitleColor = Color(0xFF1F2937)
-private val SubtitleColor = Color(0xFF6B7280)
-private val LabelColor = Color(0xFF374151)
-private val FieldBorder = Color(0xFFE5E7EB)
+private val TitleColor: Color
+    @Composable get() = NcTheme.extra.textPrimary
+private val SubtitleColor: Color
+    @Composable get() = NcTheme.extra.textTertiary
+private val LabelColor: Color
+    @Composable get() = NcTheme.extra.textSecondary
+private val FieldBorder: Color
+    @Composable get() = NcTheme.extra.inputBorder
 
 private val EmailRegex = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 
@@ -129,10 +134,13 @@ fun AuthScreen(modifier: Modifier = Modifier) {
         confirmPassword = ""
     }
 
+    val extra = NcTheme.extra
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.linearGradient(AuthBackground))
+            .background(
+                Brush.linearGradient(if (extra.isDark) extra.bodyGradient else AuthBackground)
+            )
     ) {
         AuthDecor()
 
@@ -150,7 +158,8 @@ fun AuthScreen(modifier: Modifier = Modifier) {
                     .fillMaxWidth()
                     .shadow(24.dp, RoundedCornerShape(24.dp))
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Color.White)
+                    .background(if (extra.isDark) extra.sectionFill else Color.White)
+                    .border(1.dp, if (extra.isDark) extra.glassBorder else Color.Transparent, RoundedCornerShape(24.dp))
                     .padding(horizontal = 26.dp, vertical = 34.dp)
             ) {
                 Box(
@@ -480,7 +489,7 @@ private fun AuthField(
                 .fillMaxWidth()
                 .height(50.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFFF9FAFB))
+                .background(NcTheme.extra.surfaceMuted)
                 .border(1.dp, FieldBorder, RoundedCornerShape(12.dp))
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically

@@ -79,18 +79,23 @@ export async function upsertPrivacySettings(
   return getPrivacySettings(env, userId);
 }
 
-/** Are these two users friends? (self always counts as "yes" so self-checks never get redacted.) */
+/** Are these two users active (unblocked) friends? (self always counts as "yes" so self-checks never get redacted.) */
 export async function areFriends(env: Env, a: string, b: string): Promise<boolean> {
   if (a === b) return true;
   const row = await env.DB.prepare(
-    'SELECT 1 FROM friendships WHERE (user1_id = ? AND user2_id = ?) OR (user1_id = ? AND user2_id = ?)'
+    `SELECT 1 FROM friendships f
+     WHERE ((f.user1_id = ?1 AND f.user2_id = ?2) OR (f.user1_id = ?2 AND f.user2_id = ?1))
+       AND NOT EXISTS (SELECT 1 FROM blocked_users blk
+         WHERE (blk.user_id = ?1 AND blk.blocked_user_id = ?2)
+            OR (blk.user_id = ?2 AND blk.blocked_user_id = ?1))
+     LIMIT 1`
   )
-    .bind(a, b, b, a)
+    .bind(a, b)
     .first();
   return !!row;
 }
 
-/** Batch version of areFriends: who, among `otherIds`, is a friend of `userId`? */
+/** Batch version of areFriends: who, among `otherIds`, is an active (unblocked) friend of `userId`? */
 export async function getFriendIdSet(env: Env, userId: string, otherIds: string[]): Promise<Set<string>> {
   const ids = [...new Set(otherIds)].filter((id) => id && id !== userId);
   const set = new Set<string>();
@@ -99,9 +104,12 @@ export async function getFriendIdSet(env: Env, userId: string, otherIds: string[
     const chunk = ids.slice(i, i + 49);
     const placeholders = chunk.map(() => '?').join(',');
     const { results } = await env.DB.prepare(
-      `SELECT user1_id, user2_id FROM friendships
-       WHERE (user1_id = ? AND user2_id IN (${placeholders}))
-          OR (user2_id = ? AND user1_id IN (${placeholders}))`
+      `SELECT f.user1_id, f.user2_id FROM friendships f
+       WHERE ((f.user1_id = ? AND f.user2_id IN (${placeholders}))
+          OR  (f.user2_id = ? AND f.user1_id IN (${placeholders})))
+         AND NOT EXISTS (SELECT 1 FROM blocked_users blk
+           WHERE (blk.user_id = f.user1_id AND blk.blocked_user_id = f.user2_id)
+              OR (blk.user_id = f.user2_id AND blk.blocked_user_id = f.user1_id))`
     )
       .bind(userId, ...chunk, userId, ...chunk)
       .all<{ user1_id: string; user2_id: string }>();

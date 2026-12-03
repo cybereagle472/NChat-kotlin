@@ -20,6 +20,8 @@ import com.nchat.app.data.backup.ChatBackup
 import com.nchat.app.data.local.ArchivedStore
 import com.nchat.app.data.local.BlockedContactsStore
 import com.nchat.app.data.local.DraftStore
+import com.nchat.app.core.media.ChatSounds
+import com.nchat.app.data.local.SoundSettings
 import com.nchat.app.data.local.WallpaperStore
 import com.nchat.app.core.network.NetworkMonitor
 import com.nchat.app.data.local.ChatListCache
@@ -34,6 +36,7 @@ import com.nchat.app.data.local.VoiceClipStore
 import com.nchat.app.data.notifications.NcNotifications
 import com.nchat.app.data.push.BackgroundSyncService
 import com.nchat.app.data.push.BatteryExemption
+import com.nchat.app.data.model.CallState
 import com.nchat.app.data.model.UserProfile
 import com.nchat.app.feature.chats.announcesSecurityChange
 import com.nchat.app.feature.chats.securityNotification
@@ -126,6 +129,12 @@ object ServiceLocator {
                 // with them when the account logs out, and are erased with them.
                 sealedDirectory = { endToEnd.mediaDirectory() }
             )
+        }
+        // The two in-chat effects are preloaded once, here, so the first message in the first
+        // chat of the session pops on time instead of after a decode.
+        runCatching {
+            ChatSounds.setEnabled(sounds.chatSounds.value)
+            ChatSounds.ensure(requireContext())
         }
         startNetworkWatch()
         // Channels must exist before the first message can arrive, not on the first notification.
@@ -311,6 +320,12 @@ object ServiceLocator {
     /** The chat wallpaper choice (Settings ▸ Chats). Device-local, no account data. */
     val wallpapers: WallpaperStore by lazy { WallpaperStore(requireContext()) }
 
+    /**
+     * The ringtone and notification tone (Settings ▸ Chats ▸ Sounds), and whether an open chat
+     * makes its two little sounds. Device-local, exactly like the wallpaper.
+     */
+    val sounds: SoundSettings by lazy { SoundSettings(requireContext()) }
+
     /** Private, per-device starred messages behind "Starred messages". */
     val stars: StarredStore by lazy { StarredStore(requireContext(), localSeal) }
 
@@ -355,6 +370,9 @@ object ServiceLocator {
      * `CallRepository.openFromNotification` checks the server and does nothing if it is over.
      */
     val pendingCall = MutableStateFlow<String?>(null)
+
+    /** True when the user tapped Answer directly from the full-screen call screen or shade. */
+    val pendingCallAutoAnswer = MutableStateFlow(false)
 
 
     // ------------------------------------------------------- system notifications
@@ -774,6 +792,7 @@ object ServiceLocator {
             scope = appScope,
             blockedStore = blockedStore,
             cache = friendCache,
+            onUnblocked = { chatRepository.refresh() },
         )
     }
     val statusRepository: StatusRepository by lazy {
@@ -781,8 +800,9 @@ object ServiceLocator {
     }
     val callRepository: CallRepository by lazy {
         // The context is only for the media engine (audio routing, camera enumeration) — the
-        // signalling half is exactly what it was in 1.0.40.
-        RemoteCallRepository(api, tokens, socket, appScope, requireContext())
+        // signalling half is exactly what it was in 1.0.40. `notifications` is for the ongoing-call
+        // line in the shade, which is a plain notification: no service, no platform contract.
+        RemoteCallRepository(api, tokens, socket, appScope, requireContext(), notifications)
     }
     val preferencesRepository: PreferencesRepository by lazy {
         RemotePreferencesRepository(requireContext(), api, appScope)

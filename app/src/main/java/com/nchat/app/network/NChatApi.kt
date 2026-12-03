@@ -62,6 +62,40 @@ class NChatApi(private val client: ApiClient) {
 
     suspend fun me(): UserEnvelope = decode(client.get("/auth/me"))
 
+    suspend fun changePassword(currentPassword: String, newPassword: String): ChangePasswordResponse =
+        decode(
+            client.post(
+                "/auth/change-password",
+                body {
+                    put("current_password", currentPassword)
+                    put("new_password", newPassword)
+                }
+            )
+        )
+
+    suspend fun sessions(refreshToken: String?): SessionsEnvelope =
+        if (refreshToken.isNullOrBlank()) {
+            decode(client.get("/auth/sessions"))
+        } else {
+            decode(client.post("/auth/sessions", body { put("refresh_token", refreshToken) }))
+        }
+
+    suspend fun revokeOtherSessions(refreshToken: String): RevokeOthersResponse =
+        decode(
+            client.post(
+                "/auth/sessions/revoke-others",
+                body { put("refresh_token", refreshToken) }
+            )
+        )
+
+    suspend fun revokeSession(sessionId: String) {
+        client.delete("/auth/sessions/$sessionId")
+    }
+
+    suspend fun deleteAccount(password: String) {
+        client.post("/auth/delete-account", body { put("password", password) })
+    }
+
     // ------------------------------------------------------------ e2ee keys
     // Public material only — the private halves never leave the device.
 
@@ -243,6 +277,7 @@ class NChatApi(private val client: ApiClient) {
         duration: String? = null,
         fileName: String? = null,
         fileSize: String? = null,
+        viewOnce: Boolean = false,
         /** For a sealed message (`type = "e2ee"`): the identity key its envelope was sealed for. */
         recipientIdentityKey: String? = null,
     ): MessageEnvelope = decode(
@@ -261,9 +296,56 @@ class NChatApi(private val client: ApiClient) {
                 if (duration != null) put("duration", duration)
                 if (fileName != null) put("fileName", fileName)
                 if (fileSize != null) put("fileSize", fileSize)
+                if (viewOnce) put("view_once", true)
             }
         )
     )
+
+    suspend fun getDisappearingTimer(otherId: String): DisappearingDto =
+        decode(client.get("/messages/disappearing/$otherId"))
+
+    suspend fun setDisappearingTimer(otherId: String, ttlSeconds: Int): DisappearingDto =
+        decode(client.put("/messages/disappearing/$otherId", body { put("ttl_seconds", ttlSeconds) }))
+
+    suspend fun openViewOnceMessage(messageId: String): ViewOnceOpenedDto =
+        decode(client.post("/messages/$messageId/view-once"))
+
+    suspend fun createPoll(
+        chatType: String,
+        chatId: String,
+        question: String,
+        options: List<String>,
+        allowMultiple: Boolean = false,
+    ): PollEnvelope = decode(
+        client.post(
+            "/polls",
+            body {
+                put("chat_type", chatType)
+                put("chat_id", chatId)
+                put("question", question)
+                put("options", kotlinx.serialization.json.JsonArray(options.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                put("allow_multiple", allowMultiple)
+            }
+        )
+    )
+
+    suspend fun getPoll(pollId: String): PollEnvelope =
+        decode(client.get("/polls/$pollId"))
+
+    suspend fun votePoll(pollId: String, optionIndices: List<Int>): PollEnvelope = decode(
+        client.post(
+            "/polls/$pollId/vote",
+            body {
+                put(
+                    "option_indices",
+                    kotlinx.serialization.json.JsonArray(optionIndices.map { kotlinx.serialization.json.JsonPrimitive(it) })
+                )
+            }
+        )
+    )
+
+    suspend fun closePoll(pollId: String): PollEnvelope =
+        decode(client.post("/polls/$pollId/close"))
 
     /** [recipientIdentityKey] accompanies the new envelope of a sealed message, and only that. */
     suspend fun editMessage(id: String, content: String, recipientIdentityKey: String? = null): MessageEnvelope =
@@ -287,6 +369,10 @@ class NChatApi(private val client: ApiClient) {
 
     suspend fun reactToMessage(id: String, emoji: String, on: Boolean): ReactionsEnvelope =
         decode(client.post("/messages/$id/reaction", body { put("emoji", emoji); put("on", on) }))
+
+    suspend fun markConversationDelivered(senderId: String) {
+        client.post("/messages/delivered", body { put("sender_id", senderId) })
+    }
 
     suspend fun markConversationRead(senderId: String) {
         client.post("/messages/mark-read", body { put("sender_id", senderId) })
@@ -601,6 +687,96 @@ class NChatApi(private val client: ApiClient) {
 
     suspend fun answerCall(id: String, answerSdp: JsonElement?) {
         client.post("/calls/$id/answer", body { if (answerSdp != null) put("answer_sdp", answerSdp) })
+    }
+
+    /**
+     * One anonymous line about a finished call: what the network did, never what was said.
+     *
+     * Deliberately quiet — the caller ignores the response, so a reporting failure can never
+     * affect a call.
+     */
+    /**
+     * Which transport this group call should use.
+     *
+     * `mesh` means direct connections between the phones, which is what the app does today and what
+     * it keeps doing when no SFU is configured. `cloudflare` carries a session id the phone joins;
+     * the app secret stays on the server.
+     */
+    suspend fun groupSfu(callId: String): GroupSfuEnvelope =
+        decode(client.post("/group-calls/$callId/sfu"))
+
+    // --- the SFU, relayed through the worker because the app secret must never be in an APK ------
+
+    /** Publish or subscribe: `{sessionId, sessionDescription?, tracks:[…]}` (Cloudflare's shape). */
+    suspend fun sfuTracks(callId: String, body: kotlinx.serialization.json.JsonObject): SfuTracksEnvelope =
+        decode(client.post("/group-calls/$callId/sfu/tracks", body))
+
+    /** Hand the SFU the answer to an offer it made. */
+    suspend fun sfuRenegotiate(callId: String, body: kotlinx.serialization.json.JsonObject): SfuTracksEnvelope =
+        decode(client.put("/group-calls/$callId/sfu/renegotiate", body))
+
+    /** Tell the SFU to stop carrying these tracks. The answer is not needed, only that it landed. */
+    suspend fun sfuClose(callId: String, body: kotlinx.serialization.json.JsonObject): String =
+        client.put("/group-calls/$callId/sfu/close", body)
+
+    /** Announce "this is my session, these are my tracks" so the others can subscribe. */
+    suspend fun sfuPublish(callId: String, sessionId: String, tracks: List<String>) = run {
+        client.post(
+            "/group-calls/$callId/sfu/publish",
+            kotlinx.serialization.json.buildJsonObject {
+                put("sessionId", kotlinx.serialization.json.JsonPrimitive(sessionId))
+                put(
+                    "tracks",
+                    kotlinx.serialization.json.JsonArray(
+                        tracks.map { kotlinx.serialization.json.JsonPrimitive(it) }
+                    )
+                )
+            }
+        )
+        Unit
+    }
+
+    /** Everybody else's session ids — the directory a subscriber needs. */
+    suspend fun sfuPublications(callId: String): SfuPublicationsEnvelope =
+        decode(client.get("/group-calls/$callId/sfu/publications"))
+
+    suspend fun reportCallQuality(
+        callId: String?,
+        callType: String,
+        durationSeconds: Long,
+        codec: String,
+        relay: Boolean,
+        outboundKbps: Int,
+        inboundKbps: Int,
+        lossPercent: Double,
+        rttMs: Int,
+        width: Int,
+        height: Int,
+        fps: Int,
+        network: String,
+        device: String,
+        sdkInt: Int
+    ) {
+        client.post(
+            "/calls/quality",
+            body {
+                if (callId != null) put("call_id", callId)
+                put("call_type", callType)
+                put("duration_seconds", durationSeconds)
+                put("codec", codec)
+                put("relay", relay)
+                put("out_kbps", outboundKbps)
+                put("in_kbps", inboundKbps)
+                put("loss_percent", lossPercent)
+                put("rtt_ms", rttMs)
+                put("width", width)
+                put("height", height)
+                put("fps", fps)
+                put("network", network)
+                put("device", device)
+                put("sdk_int", sdkInt)
+            }
+        )
     }
 
     suspend fun endCall(id: String, status: String = "ended", duration: Long? = null) {

@@ -232,6 +232,221 @@ groupCalls.post('/', limitContact, async (c) => {
 // "join an in-progress call" for a member who wasn't on the original
 // ringing list at all (joined the group, or just opening the chat and
 // seeing the call already happening) — same ON CONFLICT upsert either way.
+// The SFU, when one is configured.
+//
+// A mesh costs one upload per participant, which is why the app rations video (see
+// `GroupCallPolicy`). An SFU removes that ceiling: every phone sends one stream and the server
+// forwards it to the others. Cloudflare Realtime is that server here, and the app secret never
+// leaves this worker — the phone receives a session id, nothing more.
+//
+// With no `CF_REALTIME_APP_ID`/`CF_REALTIME_APP_SECRET` this answers `{ provider: 'mesh' }`, which
+// is what the client falls back to: group calls keep working exactly as they do today.
+groupCalls.post('/:id/sfu', async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id')!;
+  const call = await getCallOr404(c.env, id);
+  if (!call) return c.json({ error: 'Call not found' }, 404);
+  if (!(await getMembership(c.env, call.group_id, userId))) {
+    return c.json({ error: 'Not a member of this group' }, 403);
+  }
+
+  const appId = c.env.CF_REALTIME_APP_ID;
+  const secret = c.env.CF_REALTIME_APP_SECRET;
+  if (!appId || !secret) return c.json({ provider: 'mesh', reason: 'not configured' });
+
+  const response = await fetch(
+    `https://rtc.live.cloudflare.com/v1/apps/${encodeURIComponent(appId)}/sessions/new`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secret}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    }
+  ).catch(() => null);
+
+  if (!response || !response.ok) {
+    return c.json({ provider: 'mesh', reason: `refused ${response ? response.status : 'network'}` });
+  }
+  const body = (await response.json().catch(() => ({}))) as { sessionId?: string };
+  if (!body?.sessionId) return c.json({ provider: 'mesh', reason: 'no session' });
+
+  return c.json({ provider: 'cloudflare', appId, sessionId: body.sessionId });
+});
+
+// ---------------------------------------------------------------------------------------------
+// SFU, part two: the calls the phone cannot make itself.
+//
+// Publishing, subscribing and renegotiating all need `Authorization: Bearer <app secret>`, and that
+// secret may never enter an APK. So the phone posts its SDP here, this worker adds the credential
+// and forwards it, and the SFU's answer comes back untouched. Every route below re-checks that the
+// caller is in the group and that a call is live: a proxy that trusts its caller is an open relay.
+//
+// The shapes are Cloudflare's, not ours — see the Connection API reference. Body fields:
+//   tracks/new   { sessionDescription?, tracks: [{ location, mid?, sessionId?, trackName }] }
+//   renegotiate  { sessionDescription: { type: 'answer', sdp } }
+//   tracks/close { tracks: [{ location, mid?, sessionId?, trackName }] }
+// ---------------------------------------------------------------------------------------------
+
+const SFU_BASE = 'https://rtc.live.cloudflare.com/v1';
+
+/**
+ * The two ceilings, mirroring the app's `GroupCallPolicy`.
+ *
+ * Fifteen is real only when an SFU is configured — that is what lets every phone upload once however
+ * many people are listening. Without it the honest number is the mesh's eight, and the app never
+ * asks for more because it only takes the SFU path when the server hands it a session.
+ */
+const SFU_CEILING = 15;
+const MESH_CEILING = 8;
+
+/** Largest SDP we will forward. A 15-person offer is a few tens of kilobytes; 256 KB is generous. */
+const SFU_MAX_BODY = 256 * 1024;
+
+async function sfuContext(c: any) {
+  const userId = c.get('userId') as string;
+  const id = c.req.param('id') as string;
+  const call = await getCallOr404(c.env, id);
+  if (!call) return { error: c.json({ error: 'Call not found' }, 404) };
+  if (call.status !== 'active') return { error: c.json({ error: 'This call has ended' }, 409) };
+  const membership = await getMembership(c.env, call.group_id, userId);
+  if (!membership) return { error: c.json({ error: 'Not a member of this group' }, 403) };
+  const appId = c.env.CF_REALTIME_APP_ID;
+  const secret = c.env.CF_REALTIME_APP_SECRET;
+  if (!appId || !secret) return { error: c.json({ provider: 'mesh', reason: 'not configured' }, 409) };
+  return { userId, id, appId, secret };
+}
+
+async function sfuForward(
+  c: any,
+  method: 'POST' | 'PUT',
+  path: string,
+  body: unknown
+): Promise<Response> {
+  const response = await fetch(`${SFU_BASE}/apps/${encodeURIComponent(path)}`, {
+    method,
+    headers: { Authorization: `Bearer ${c.env.CF_REALTIME_APP_SECRET}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  }).catch(() => null);
+  if (!response) return c.json({ error: 'The media server could not be reached' }, 502);
+  const text = await response.text();
+  // Pass the status through: the phone decides what to do with `requiresImmediateRenegotiation`
+  // and with a 4xx, and hiding the reason would make a live call impossible to debug.
+  return new Response(text, {
+    status: response.status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+groupCalls.post('/:id/sfu/tracks', limitSignal, async (c) => {
+  const ctx = await sfuContext(c);
+  if ('error' in ctx) return ctx.error;
+  const raw = await c.req.text().catch(() => '');
+  if (raw.length > SFU_MAX_BODY) return c.json({ error: 'That session description is too large' }, 413);
+  const body = safeJson(raw);
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+  if (!sessionId) return c.json({ error: 'sessionId is required' }, 400);
+  return sfuForward(c, 'POST', `${ctx.appId}/sessions/${encodeURIComponent(sessionId)}/tracks/new`, {
+    sessionDescription: body.sessionDescription,
+    tracks: Array.isArray(body.tracks) ? body.tracks : [],
+  });
+});
+
+groupCalls.put('/:id/sfu/renegotiate', limitSignal, async (c) => {
+  const ctx = await sfuContext(c);
+  if ('error' in ctx) return ctx.error;
+  const body = safeJson(await c.req.text().catch(() => ''));
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+  if (!sessionId) return c.json({ error: 'sessionId is required' }, 400);
+  return sfuForward(c, 'PUT', `${ctx.appId}/sessions/${encodeURIComponent(sessionId)}/renegotiate`, {
+    sessionDescription: body.sessionDescription,
+  });
+});
+
+groupCalls.put('/:id/sfu/close', limitSignal, async (c) => {
+  const ctx = await sfuContext(c);
+  if ('error' in ctx) return ctx.error;
+  const body = safeJson(await c.req.text().catch(() => ''));
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+  if (!sessionId) return c.json({ error: 'sessionId is required' }, 400);
+  return sfuForward(c, 'PUT', `${ctx.appId}/sessions/${encodeURIComponent(sessionId)}/tracks/close`, {
+    tracks: Array.isArray(body.tracks) ? body.tracks : [],
+  });
+});
+
+// The directory: who is publishing what, so the others can ask for it.
+//
+// Kept in the call's Durable Object (already deployed, already warm with this call's signalling)
+// rather than a table, so there is no schema change to apply and nothing to clean up afterwards.
+function sfuRoom(env: Env, callId: string) {
+  return env.REALTIME.get(env.REALTIME.idFromName(`sfu:${callId}`));
+}
+
+groupCalls.post('/:id/sfu/publish', async (c) => {
+  const ctx = await sfuContext(c);
+  if ('error' in ctx) return ctx.error;
+  const body = safeJson(await c.req.text().catch(() => ''));
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.slice(0, 128) : '';
+  if (!sessionId) return c.json({ error: 'sessionId is required' }, 400);
+  const tracks = (Array.isArray(body?.tracks) ? body.tracks : [])
+    .filter((t: unknown): t is string => typeof t === 'string' && t.length > 0 && t.length < 32)
+    .slice(0, 4);
+
+  await sfuRoom(c.env, ctx.id).fetch('https://sfu.internal/sfu/publish', {
+    method: 'POST',
+    body: JSON.stringify({ user_id: ctx.userId, session_id: sessionId, tracks: tracks.join(',') }),
+  });
+
+  const call = await getCallOr404(c.env, ctx.id);
+  if (call) {
+    const others = (await memberIdsOf(c.env, call.group_id)).filter((m) => m !== ctx.userId);
+    await Promise.all(
+      others.map((m) =>
+        broadcastToUser(c.env, m, {
+          type: 'group-call:published',
+          call_id: ctx.id,
+          user_id: ctx.userId,
+          session_id: sessionId,
+          tracks: tracks.join(','),
+        })
+      )
+    );
+  }
+  return c.json({ ok: true });
+});
+
+groupCalls.get('/:id/sfu/publications', async (c) => {
+  const ctx = await sfuContext(c);
+  if ('error' in ctx) return ctx.error;
+  const response = await sfuRoom(c.env, ctx.id).fetch('https://sfu.internal/sfu/publications', {
+    method: 'POST',
+    body: JSON.stringify({ exclude: ctx.userId }),
+  });
+  const body = (await response.json().catch(() => ({ publications: [] }))) as {
+    publications?: unknown[];
+  };
+  return c.json({ provider: 'cloudflare', publications: body.publications ?? [] });
+});
+
+async function runCatchingForget(c: any): Promise<void> {
+  const userId = c.get('userId') as string;
+  const id = c.req.param('id') as string;
+  if (!id || !userId) return;
+  await sfuRoom(c.env, id).fetch('https://sfu.internal/sfu/forget', {
+    method: 'POST',
+    body: JSON.stringify({ user_id: userId }),
+  });
+}
+
+function safeJson(raw: string): any {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
 groupCalls.post('/:id/join', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
@@ -241,6 +456,29 @@ groupCalls.post('/:id/join', async (c) => {
 
   const membership = await getMembership(c.env, call.group_id, userId);
   if (!membership) return c.json({ error: 'Not a member of this group' }, 403);
+
+  // A mesh has a ceiling, and it is the phone's upload, not the database's patience. Eight is what
+  // stays a conversation (see `GroupCallPolicy`); the check is here so a call cannot be over-filled
+  // by somebody whose app has not been updated. Re-joining a call you are already in is allowed.
+  const already = await c.env.DB.prepare(
+    `SELECT 1 AS present FROM group_call_participants
+     WHERE call_id = ? AND user_id = ? AND status = 'joined' AND left_at IS NULL`
+  )
+    .bind(id, userId)
+    .first<{ present: number }>();
+  const ceiling =
+    c.env.CF_REALTIME_APP_ID && c.env.CF_REALTIME_APP_SECRET ? SFU_CEILING : MESH_CEILING;
+  if (!already) {
+    const joined = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM group_call_participants
+       WHERE call_id = ? AND status = 'joined' AND left_at IS NULL`
+    )
+      .bind(id)
+      .first<{ n: number }>();
+    if ((joined?.n ?? 0) >= ceiling) {
+      return c.json({ error: 'This call is full', code: 'full' }, 409);
+    }
+  }
 
   const result = await joinCall(c.env, call, userId);
   if (!result) {
@@ -315,6 +553,8 @@ groupCalls.post('/:id/decline', async (c) => {
 // call itself ends — and anyone still ringing (never answered either
 // way) is told to stop, since there's nothing left to join.
 groupCalls.post('/:id/leave', async (c) => {
+  // Best effort: a stale entry expires on its own, but the others should stop asking immediately.
+  runCatchingForget(c).catch(() => undefined);
   const userId = c.get('userId');
   const id = c.req.param('id');
   const call = await getCallOr404(c.env, id);

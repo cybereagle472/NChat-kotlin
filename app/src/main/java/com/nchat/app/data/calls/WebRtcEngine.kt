@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.nchat.app.core.diagnostics.CallTrace
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -67,7 +68,9 @@ import kotlin.coroutines.resume
 class WebRtcEngine private constructor(
     private val appContext: Context,
     private val isVideo: Boolean,
-    private val listener: Listener
+    private val listener: Listener,
+    /** Safe mode: the camera is opened only once the line is live — see [CallSafeMode]. */
+    private val deferCamera: Boolean = false
 ) {
 
     /** What the call screen has to know while media is running. */
@@ -180,7 +183,15 @@ class WebRtcEngine private constructor(
             }
             val source = factory.createVideoSource(camera.isScreencast)
             camera.initialize(helper, appContext, source.capturerObserver)
-            camera.startCapture(VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_FPS)
+            if (deferCamera) {
+                // Configured but not capturing: the offer still carries a video track, the frames
+                // begin when ICE is up. A camera/EGL fault on a fragile phone can therefore only
+                // kill an established call, never the setup that is trying to establish one.
+                CallTrace.step("camera prepared (capture deferred)")
+            } else {
+                camera.startCapture(VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_FPS)
+                CallTrace.step("camera capturing")
+            }
             val track = factory.createVideoTrack("nchat-video", source)
             capturer = camera
             videoSource = source
@@ -190,6 +201,21 @@ class WebRtcEngine private constructor(
         }.onFailure {
             Log.w(TAG, "video setup failed", it)
             listener.onError("Could not start the camera")
+        }
+    }
+
+    /** Safe mode: start the deferred camera now that media is flowing. */
+    private fun resumeDeferredCapture() {
+        if (!deferCamera) return
+        val camera = capturer ?: return
+        worker.execute {
+            runCatching {
+                camera.startCapture(VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_FPS)
+                CallTrace.step("camera capturing (after connect)")
+            }.onFailure {
+                Log.w(TAG, "deferred camera start failed", it)
+                listener.onError("Could not start the camera")
+            }
         }
     }
 
@@ -225,7 +251,7 @@ class WebRtcEngine private constructor(
         withWorker {
             buildPeerConnection(iceServers)
             val pc = peerConnection ?: return@withWorker null
-            val offer = pc.createOfferSuspending()
+            val offer = pc.createOfferSuspending()?.tuned()
             if (offer == null || !pc.setLocalDescriptionSuspending(offer)) {
                 listener.onError("Could not start the call")
                 return@withWorker null
@@ -247,7 +273,7 @@ class WebRtcEngine private constructor(
         }
         remoteDescriptionSet = true
         flushPendingCandidates(pc)
-        val answer = pc.createAnswerSuspending()
+        val answer = pc.createAnswerSuspending()?.tuned()
         if (answer == null || !pc.setLocalDescriptionSuspending(answer)) {
             listener.onError("Could not join the call")
             return@withWorker null
@@ -268,6 +294,113 @@ class WebRtcEngine private constructor(
                     Log.w(TAG, "answer could not be applied")
                 }
             }.onFailure { Log.w(TAG, "applyAnswer failed", it) }
+        }
+    }
+
+    /**
+     * A fresh offer on the connection that already exists — the ICE restart.
+     *
+     * Wi-Fi → cellular, a NAT binding that expired, a router reboot: the media path is gone but the
+     * call is not. A restart offer carries new ICE credentials over the existing peer connection,
+     * so the same call, the same audio track and the same camera continue on a new path instead of
+     * being hung up and dialled again. This is what a phone call does when it re-registers.
+     */
+    suspend fun createRestartOffer(): JsonObject? = withWorker {
+        val pc = peerConnection ?: return@withWorker null
+        if (pc.signalingState() != PeerConnection.SignalingState.STABLE) return@withWorker null
+        val restart = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+        }
+        val offer = pc.createOfferSuspending(restart)?.tuned() ?: return@withWorker null
+        if (!pc.setLocalDescriptionSuspending(offer)) return@withWorker null
+        sdpJson("offer", offer.description)
+    }
+
+    /** The other side restarted ICE: take its offer and answer it, on the same connection. */
+    suspend fun acceptRestartOffer(offer: JsonObject): JsonObject? = withWorker {
+        val pc = peerConnection ?: return@withWorker null
+        val remote = offer.toSessionDescription() ?: return@withWorker null
+        if (!pc.setRemoteDescriptionSuspending(remote)) {
+            Log.w(TAG, "restart offer could not be applied")
+            return@withWorker null
+        }
+        remoteDescriptionSet = true
+        flushPendingCandidates(pc)
+        val answer = pc.createAnswerSuspending()?.tuned() ?: return@withWorker null
+        if (!pc.setLocalDescriptionSuspending(answer)) return@withWorker null
+        sdpJson("answer", answer.description)
+    }
+
+    /**
+     * Spends the camera's budget according to the line: full quality on a good network, a small
+     * picture on a bad one — instead of a 720p stream that arrives as a slideshow.
+     * 0 = good, 1 = fair, 2 = poor.
+     */
+    /**
+     * Moves the video to a rung of the ladder — resolution, frame rate and the bitrate ceiling in
+     * one step.
+     *
+     * This is an encoder-side change: `scaleResolutionDownBy` shrinks the captured picture, so the
+     * camera keeps running and nobody sees a restart. `maxFramerate` is what turns a slideshow back
+     * into motion on a line that cannot carry 30 fps, which is the single most visible difference
+     * between NChat and a mature client on mobile data.
+     */
+    fun applyVideoProfile(profile: com.nchat.app.data.calls.VideoProfile) {
+        if (!isVideo) return
+        worker.execute {
+            runCatching {
+                val pc = peerConnection ?: return@execute
+                pc.senders.forEach { sender ->
+                    if (sender.track()?.kind() != "video") return@forEach
+                    val params = sender.parameters ?: return@forEach
+                    params.encodings.forEach { encoding ->
+                        encoding.maxBitrateBps = profile.maxKbps * 1000
+                        encoding.scaleResolutionDownBy = profile.scale
+                        encoding.maxFramerate = profile.fps
+                    }
+                    runCatching { sender.setParameters(params) }
+                }
+                CallTrace.step("video: ${profile.name} at ${profile.fps} fps, ${profile.maxKbps} kbps")
+            }.onFailure { Log.w(TAG, "video profile could not be applied", it) }
+        }
+    }
+
+    /** Kept for the reconnection path, which thinks in three coarse levels. */
+    fun applyVideoQuality(level: Int) {
+        applyVideoProfile(
+            when (level) {
+                2 -> com.nchat.app.data.calls.VideoProfile.MINI
+                1 -> com.nchat.app.data.calls.VideoProfile.LOW
+                else -> com.nchat.app.data.calls.VideoProfile.HD
+            }
+        )
+    }
+
+    /**
+     * One statistics snapshot, in the neutral form [CallQualityReader] understands.
+     *
+     * Read on demand rather than streamed: the call screen asks twice a second, the numbers stay
+     * cheap, and nothing runs in the background of a call that is already over.
+     */
+    fun readStats(onResult: (List<StatRow>) -> Unit) {
+        val pc = peerConnection
+        if (pc == null) {
+            onResult(emptyList())
+            return
+        }
+        runCatching {
+            pc.getStats { report ->
+                val rows = runCatching {
+                    @Suppress("UNCHECKED_CAST")
+                    report.statsMap.map { (id, stat) ->
+                        StatRow(id, stat.type, stat.members as Map<String, Any?>)
+                    }
+                }.getOrDefault(emptyList())
+                onResult(rows)
+            }
+        }.onFailure { failure ->
+            Log.w(TAG, "statistics unavailable", failure)
+            onResult(emptyList())
         }
     }
 
@@ -352,7 +485,10 @@ class WebRtcEngine private constructor(
 
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
             when (newState) {
-                PeerConnection.PeerConnectionState.CONNECTED -> post { listener.onConnected() }
+                PeerConnection.PeerConnectionState.CONNECTED -> {
+                    resumeDeferredCapture()
+                    post { listener.onConnected() }
+                }
                 PeerConnection.PeerConnectionState.DISCONNECTED -> post { listener.onDisconnected() }
                 PeerConnection.PeerConnectionState.FAILED -> post { listener.onFailed() }
                 else -> Unit
@@ -416,9 +552,23 @@ class WebRtcEngine private constructor(
 
     // ------------------------------------------------------------------ helpers
 
+    /**
+     * Hands a media event to the repository **on the main thread, and never lets it throw**.
+     *
+     * These callbacks run inside `Handler.post` on the UI thread: an exception escaping one of them
+     * does not reach `safeCallLaunch` or any coroutine — it reaches the looper, and the looper ends
+     * the process. Every listener call in this class goes through here, so a failure in call state
+     * handling is a recorded line, not a closed app.
+     */
     private fun post(block: () -> Unit) {
         if (closed) return
-        mainHandler.post { if (!closed) runCatching(block) }
+        mainHandler.post {
+            if (closed) return@post
+            runCatching(block).onFailure { failure ->
+                Log.e(TAG, "media callback failed", failure)
+                com.nchat.app.core.util.CrashLog.note("media callback", failure)
+            }
+        }
     }
 
     /**
@@ -454,8 +604,17 @@ class WebRtcEngine private constructor(
         )
     }
 
-    private fun PeerConnection.createOfferSuspending(): SessionDescription? = waitForSdp { observer ->
-        createOffer(observer, MediaConstraints())
+    /**
+     * Our own description, with Opus FEC and DTX asked for — see [com.nchat.app.data.calls.OpusTuning].
+     * Applied before the description is set locally, so both sides negotiate the same thing.
+     */
+    private fun SessionDescription.tuned(): SessionDescription =
+        SessionDescription(type, com.nchat.app.data.calls.OpusTuning.apply(description))
+
+    private fun PeerConnection.createOfferSuspending(
+        constraints: MediaConstraints = MediaConstraints()
+    ): SessionDescription? = waitForSdp { observer ->
+        createOffer(observer, constraints)
     }
 
     private fun PeerConnection.createAnswerSuspending(): SessionDescription? = waitForSdp { observer ->
@@ -575,8 +734,21 @@ class WebRtcEngine private constructor(
 
         /** Null when this device cannot do WebRTC at all; the call then runs signal-only. */
         fun create(context: Context, video: Boolean, listener: Listener): WebRtcEngine? {
-            if (!WebRtcFactory.ensure(context)) return null
-            return WebRtcEngine(context.applicationContext, video, listener)
+            val safe = CallSafeMode.enabled(context)
+            val started = System.currentTimeMillis()
+            CallTrace.step("engine: start (video=$video, safe=$safe)")
+            if (!WebRtcFactory.ensure(context, softwareVideo = safe, video = video)) return null
+            // Building the engine touches native factories, EGL and the audio device. Anything that
+            // goes wrong here is reported rather than thrown, so a call tap can never end the app.
+            return runCatching { WebRtcEngine(context.applicationContext, video, listener, safe) }
+                .onFailure { com.nchat.app.core.util.CrashLog.note("WebRtcEngine.create", it) }
+                .getOrNull()
+                .also { engine ->
+                    CallTrace.step(
+                        "engine: ${if (engine == null) "failed" else "ready"} in " +
+                            "${System.currentTimeMillis() - started} ms"
+                    )
+                }
         }
     }
 }
@@ -603,26 +775,105 @@ internal object WebRtcFactory {
     /** Shared by every call-screen renderer; see [WebRtcEngine.eglContext]. */
     val renderContext: EglBase.Context? get() = eglBase?.eglBaseContext
 
-    fun ensure(context: Context): Boolean {
-        factory?.let { return true }
+    /** Whether the cached factory was built with video factories — see [ensure]. */
+    private var hasVideo = false
+
+    /**
+     * Whether WebRTC can actually be used on this phone.
+     *
+     * 1.0.82 answered this by looking for `libjingle_peerconnection_so.so` in
+     * `ApplicationInfo.nativeLibraryDir` — and every real phone answered "no". Since AGP 3.6 the
+     * default packaging keeps native libraries **inside the APK** (`extractNativeLibs="false"`), so
+     * that directory is empty and the file was never there to find: the app told its own user
+     * *"This device can't make calls"* on phones that had been calling perfectly well in 1.0.81.
+     * An emulator CI never noticed, because no test ever asked the media engine to start.
+     *
+     * The check is now what it should always have been: let the linker try. Initialising
+     * `PeerConnectionFactory` runs its static `System.loadLibrary` — success means WebRTC is
+     * usable, and a failure is a normal, catchable [UnsatisfiedLinkError]. A pre-extracted library
+     * (older packaging, or a vendor that still extracts) short-circuits the load.
+     */
+    fun nativeLibraryPresent(context: Context): Boolean = runCatching {
+        val dir = context.applicationInfo.nativeLibraryDir
+        if (dir != null && java.io.File(dir, "libjingle_peerconnection_so.so").exists()) {
+            CallTrace.step("libs: loaded from disk")
+            return@runCatching true
+        }
+        Class.forName("org.webrtc.PeerConnectionFactory", true, context.classLoader)
+        CallTrace.step("libs: loaded from the apk")
+        true
+    }.getOrElse { failure ->
+        Log.e(TAG, "libwebrtc cannot be loaded on this device", failure)
+        false
+    }
+
+    /**
+     * Prepares the shared factory, touching **only what the call actually needs**.
+     *
+     * The owner's call reports end on the line `engine: start (…)` and nothing after it, with no
+     * Java error anywhere — the process is ended by native code. A voice call does not need EGL, a
+     * camera, an encoder or a decoder, and until now it still created all four: `EglBase.create()`
+     * and the vendor codec factories run on every call, audio or not. On this phone that is where it
+     * dies. So an audio call now initialises the audio device and nothing else, and each native step
+     * is written to [CallTrace] so the next report names the exact call that failed instead of the
+     * function that contains them all.
+     *
+     * The factory is cached per capability: an audio-only factory can serve any later audio call, but
+     * a video call upgrades it once, because a factory built without video factories cannot encode.
+     */
+    fun ensure(context: Context, softwareVideo: Boolean = false, video: Boolean = false): Boolean {
+        factory?.let { existing -> if (hasVideo || !video) return true; existing.dispose() ; factory = null }
+        if (!nativeLibraryPresent(context)) {
+            Log.e(TAG, "libwebrtc is missing for this device's ABI; calls run signal-only")
+            return false
+        }
         return synchronized(this) {
-            factory?.let { return true }
+            factory?.let { if (hasVideo || !video) return true }
             runCatching {
+                CallTrace.step("ensure: android globals")
                 PeerConnectionFactory.initialize(
                     PeerConnectionFactory.InitializationOptions.builder(context)
                         .setEnableInternalTracer(false)
                         .createInitializationOptions()
                 )
-                val egl = EglBase.create()
-                eglBase = egl
-                factory = PeerConnectionFactory.builder()
+                val egl = if (video) {
+                    CallTrace.step("ensure: egl context")
+                    EglBase.create().also { eglBase = it }
+                } else {
+                    null
+                }
+                CallTrace.step(
+                    when {
+                        !video -> "ensure: factory (audio only)"
+                        softwareVideo -> "ensure: factory (software video)"
+                        else -> "ensure: factory (hardware video)"
+                    }
+                )
+                val builder = PeerConnectionFactory.builder()
                     .setOptions(PeerConnectionFactory.Options())
-                    .setVideoEncoderFactory(
-                        DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+                if (video && egl != null) {
+                    CallTrace.step("ensure: video codecs")
+                    builder.setVideoEncoderFactory(
+                        if (softwareVideo) {
+                            // A phone whose encoder aborted inside libwebrtc once gets the software
+                            // one: softer at 320–720p, and no vendor code in the crash path.
+                            org.webrtc.SoftwareVideoEncoderFactory()
+                        } else {
+                            DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+                        }
                     )
-                    .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
-                    .createPeerConnectionFactory()
-            }.onFailure { Log.e(TAG, "WebRTC init failed", it) }
+                    builder.setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+                }
+                CallTrace.step("ensure: building the factory")
+                factory = builder.createPeerConnectionFactory()
+                hasVideo = video
+                CallTrace.step("ensure: factory built")
+            }.onFailure {
+                // Native init failing is the one failure that can take the process with it, so it is
+                // recorded where the crash screen can show it — see CrashLog / ExitReasons.
+                Log.e(TAG, "WebRTC init failed", it)
+                com.nchat.app.core.util.CrashLog.note("WebRTC init", it)
+            }
             factory != null
         }
     }

@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,8 @@ import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.navigation.NcNavigator
 import com.nchat.app.core.navigation.NcScreen
 import com.nchat.app.data.ServiceLocator
+import com.nchat.app.data.repository.DarkStyle
+import com.nchat.app.data.repository.ThemeMode
 import com.nchat.app.feature.auth.AuthScreen
 import com.nchat.app.feature.auth.ProfileSetupScreen
 import com.nchat.app.feature.auth.completeProfileSetup
@@ -50,7 +53,14 @@ private enum class LaunchStage { Auth, ProfileSetup, Main }
 
 @Composable
 fun NChatApp() {
-    NChatTheme {
+    val appearance by ServiceLocator.preferencesRepository.appearance.collectAsStateWithLifecycle()
+    val systemDark = isSystemInDarkTheme()
+    val useDark = when (appearance.themeMode) {
+        ThemeMode.System -> systemDark
+        ThemeMode.Light -> false
+        ThemeMode.Dark -> true
+    }
+    NChatTheme(darkTheme = useDark, amoled = appearance.darkStyle == DarkStyle.Amoled) {
         // A build with no backend address cannot sign in anywhere; say so instead of
         // failing every request. There is no in-app server switcher by design.
         if (!ServiceLocator.isServerConfigured) {
@@ -162,15 +172,24 @@ private fun HomeRoot() {
         )
     }
 
-    // A call alert tapped in the shade: bring the call screen back, if it is still ringing.
+    // A call alert tapped in the shade or answered from IncomingCallActivity: bring the call screen back.
     val pendingCall by ServiceLocator.pendingCall.collectAsStateWithLifecycle()
+    val callGate = rememberCallPermissionGate()
     LaunchedEffect(pendingCall) {
         val callId = pendingCall ?: return@LaunchedEffect
+        val autoAnswer = ServiceLocator.pendingCallAutoAnswer.value
         ServiceLocator.pendingCall.value = null
+        ServiceLocator.pendingCallAutoAnswer.value = false
         ServiceLocator.notifications.cancelIncomingCall(callId)
         val opened = ServiceLocator.callRepository.openFromNotification(callId)
-        // The call ended while the notification sat there: say so instead of doing nothing.
-        if (!opened) NcToaster.show("That call has ended")
+        if (!opened) {
+            NcToaster.show("That call has ended")
+        } else if (autoAnswer) {
+            val active = ServiceLocator.callRepository.active.value
+            if (active != null) {
+                callGate(active.isVideo) { ServiceLocator.callRepository.answer() }
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -260,7 +279,7 @@ private fun HomeRoot() {
         val activeCall by callRepository.active.collectAsStateWithLifecycle()
         val localVideo by callRepository.localVideoTrack.collectAsStateWithLifecycle()
         val remoteVideo by callRepository.remoteVideoTrack.collectAsStateWithLifecycle()
-        val callGate = rememberCallPermissionGate()
+        val callQuality by callRepository.quality.collectAsStateWithLifecycle()
         activeCall?.let { call ->
             CallOverlay(
                 call = call,
@@ -274,7 +293,8 @@ private fun HomeRoot() {
                 onHangUp = { callRepository.hangUp() },
                 onToggleMute = { callRepository.setMicMuted(!call.micMuted) },
                 onToggleSpeaker = { callRepository.setSpeaker(!call.speakerOn) },
-                onFlipCamera = { callRepository.flipCamera() }
+                onFlipCamera = { callRepository.flipCamera() },
+                quality = callQuality
             )
         }
 
@@ -290,6 +310,7 @@ private fun HomeRoot() {
         }
 
         val groupCall by callRepository.groupCall.collectAsStateWithLifecycle()
+        val groupLocalVideo by callRepository.groupLocalVideoTrack.collectAsStateWithLifecycle()
         groupCall?.let { call ->
             GroupCallOverlay(
                 call = call,
@@ -299,7 +320,10 @@ private fun HomeRoot() {
                     // The mesh has one audio sink per peer but one route for the device; the
                     // repository owns the route so the 1:1 and group calls cannot disagree.
                     callRepository.setSpeaker(!call.speakerOn)
-                }
+                },
+                localTrack = groupLocalVideo,
+                egl = callRepository.groupEglContext,
+                onFlipCamera = { callRepository.flipGroupCamera() }
             )
         }
     }
