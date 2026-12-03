@@ -1346,10 +1346,22 @@ class RemoteCallRepository(
             val video = _active.value?.isVideo == true
             applyAudioRoute(_active.value?.speakerOn ?: video)
             holdCallWakeLock()
+            /*
+             * The call survives leaving the app from this point on, and not one moment earlier.
+             *
+             * The service is requested when the line is live and the app is on screen — never at the
+             * tap, which is what created the five-second obligation that closed 1.0.82 and 1.0.83 —
+             * and it is requested with plain `startService()`, which imposes no obligation at all.
+             */
+            val serviceUp = current?.let { live ->
+                com.nchat.app.data.calls.CallService.start(context, live.peerName, live.isVideo)
+            } == true
             startQualityWatch()
-            current?.let { live ->
-                runCatching {
-                    notifications?.showOngoingCall(live.peerName, live.isVideo, live.id)
+            if (!serviceUp) {
+                // The service is what normally owns this notification. When Android refused it (a
+                // background start), the call still deserves a line in the shade.
+                current?.let { live ->
+                    runCatching { notifications?.showOngoingCall(live.peerName, live.isVideo, live.id) }
                 }
             }
         }
@@ -1471,6 +1483,7 @@ class RemoteCallRepository(
         // The call is over: nothing that happens next should be blamed on a call.
         com.nchat.app.core.diagnostics.CallTrace.callEnded()
         releaseCallWakeLock()
+        com.nchat.app.data.calls.CallService.stop(context)
         runCatching { notifications?.cancelOngoingCall() }
         stopQualityWatch()
         val dying = engine

@@ -3712,3 +3712,26 @@ Owner's decisions unchanged: stages merged only at the end; video WhatsApp-style
 
 **Not done here, on purpose:** audio device module tuning (AEC/NS/AGC) and hardware echo cancellation. Both
 touch the native init path; they belong in stage 3 with a device to test on, not in a text-only change.
+
+## Calls plan, stage 3 — the call survives leaving the app (2026-12-01, unmerged)
+
+Owner: reintroduce the foreground service **with no setting**, just make it work.
+
+**`CallService` is back, under one rule: it is only requested once the line is live, and never through
+`startForegroundService()`.** That rule is the whole design, because the two crashes on the owner's TECNO KD7
+were `RemoteServiceException: startForegroundService() did not then call startForeground()` — an obligation
+created at the moment of the tap and then broken.
+
+- The single start site sits in `onConnected`, beside the wake lock: a call that never connects never has a
+  service, so the failing state cannot be reached.
+- `startService()` (no five-second promise). A refused background start is a caught exception and a trace line;
+  the call continues, merely unprotected, and the plain notification still appears.
+- `claimForeground()` tries manifest type → no type → microphone; a refusal is a trace line, never a `stopSelf()`.
+  `onStartCommand` upgrades to `microphone|camera` (only permissions actually held) and returns `START_NOT_STICKY`
+  so a killed process is not resurrected with a null intent for a call that is over.
+- `closeMedia` stops the service before clearing the call, and `onDestroy` removes the notification.
+- Manifest: the service plus `FOREGROUND_SERVICE_MICROPHONE`/`_CAMERA`, restored after 1.0.86 removed them.
+
+**Contract tests now assert the invariant that actually matters** (replacing "there is no service"): no
+`startForegroundService` anywhere, exactly one start site inside `onConnected`, claim before anything can fail,
+refusal is traced not fatal, `START_NOT_STICKY`, and the notification released on destroy.

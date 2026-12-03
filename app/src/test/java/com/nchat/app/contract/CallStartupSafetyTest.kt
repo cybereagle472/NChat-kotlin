@@ -1,5 +1,6 @@
 package com.nchat.app.contract
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,13 +28,35 @@ class CallStartupSafetyTest {
     private val manifest get() = read("app/src/main/AndroidManifest.xml")
 
     @Test
-    fun callsDoNotRunInAForegroundService() {
-        assertFalse("the call service is gone", exists("app/src/main/java/com/nchat/app/data/calls/CallService.kt"))
-        assertFalse("its manifest entry is gone", manifest.contains("data.calls.CallService"))
-        assertFalse(
-            "the call path never creates a foreground obligation",
-            repo.contains("startForegroundService") || repo.contains("CallService.")
-        )
+    fun thecallServiceCannotBreakItsOwnContract() {
+        // 1.0.82 and 1.0.83 died on
+        //   RemoteServiceException: startForegroundService() did not then call startForeground().
+        // The service is back, but the obligation that killed the app is not: it is requested only
+        // once the line is live, and never through startForegroundService.
+        val service = read("app/src/main/java/com/nchat/app/data/calls/CallService.kt")
+        assertFalse("the obligation must not exist", service.contains("startForegroundService"))
+        assertFalse("and it is not requested from anywhere else", repo.contains("startForegroundService"))
+        assertTrue("a killed service is not resurrected", service.contains("START_NOT_STICKY"))
+        assertTrue("the claim happens before anything can fail", service.contains("foregroundClaimed = claimForeground()"))
+        assertTrue("a refusal is a trace line, never a stop", service.contains("call service claim ("))
+        assertTrue("and the release removes the notification", service.contains("stopForeground(STOP_FOREGROUND_REMOVE)"))
+        assertTrue("the manifest still declares it", manifest.contains("data.calls.CallService"))
+    }
+
+    @Test
+    fun theServiceStartsOnlyOnceTheLineIsLive() {
+        val live = repo.indexOf("holdCallWakeLock()")
+        val start = repo.indexOf("CallService.start(context")
+        val dial = repo.indexOf("override fun dial(")
+        assertTrue("both exist", live > 0 && start > 0 && dial > 0)
+        assertTrue("the service is requested after the line is live", start > live)
+        assertTrue("which is after dial begins", start > dial)
+        // Exactly one start site, inside the connected callback: a call that never connects never
+        // asks for a service at all, so the tap-time failure of 1.0.82 cannot be reproduced.
+        assertEquals("exactly one start site", 1, Regex("CallService\\.start\\(").findAll(repo).count())
+        val connected = repo.indexOf("override fun onConnected()")
+        val disconnected = repo.indexOf("override fun onDisconnected()")
+        assertTrue("inside onConnected", start > connected && start < disconnected)
     }
 
     @Test
