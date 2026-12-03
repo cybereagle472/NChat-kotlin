@@ -81,7 +81,7 @@ fun ForwardDialog(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(extra.surfaceElevated)
+                .background(Color.White)
         ) {
             Row(
                 modifier = Modifier

@@ -1,11 +1,9 @@
 package com.nchat.app.data.repository
 
 import com.nchat.app.data.model.Chat
-import com.nchat.app.data.model.DisappearingTimer
 import com.nchat.app.data.model.Group
 import com.nchat.app.data.model.Message
 import com.nchat.app.data.model.MessageKind
-import com.nchat.app.data.model.Poll
 import com.nchat.app.network.PeerSecurity
 import kotlinx.coroutines.flow.StateFlow
 
@@ -95,8 +93,7 @@ interface ChatRepository {
         mimeType: String,
         bytes: ByteArray,
         caption: String? = null,
-        thumbnail: ByteArray? = null,
-        viewOnce: Boolean = false
+        thumbnail: ByteArray? = null
     )
 
     /**
@@ -109,7 +106,6 @@ interface ChatRepository {
         chatId: String,
         kind: MessageKind,
         caption: String? = null,
-        viewOnce: Boolean = false,
         prepare: suspend () -> com.nchat.app.core.util.PickedFile
     )
 
@@ -182,33 +178,4 @@ interface ChatRepository {
      */
     fun setTyping(chatId: String, typing: Boolean) = Unit
     fun setRecording(chatId: String, recording: Boolean) = Unit
-
-    /** Active disappearing-messages timer per 1:1 chat id. */
-    val disappearingTimers: StateFlow<Map<String, DisappearingTimer>>
-    fun loadDisappearingTimer(chatId: String)
-    suspend fun setDisappearingTimer(chatId: String, timer: DisappearingTimer): Result<DisappearingTimer>
-
-    /** Marks a view-once photo/video opened on the server and wipes it from local state. */
-    suspend fun openViewOnce(chatId: String, messageId: String): Result<String>
-
-    /** Live poll snapshots keyed by poll id. */
-    val polls: StateFlow<Map<String, Poll>>
-    fun loadPoll(pollId: String)
-    suspend fun createPoll(
-        chatId: String,
-        question: String,
-        options: List<String>,
-        allowMultiple: Boolean = false
-    ): Result<Poll>
-    suspend fun votePoll(pollId: String, optionIndices: List<Int>): Result<Poll>
-    suspend fun closePoll(pollId: String): Result<Poll>
-
-    /**
-     * Reads the conversation again, so a message this phone could not open gets another attempt.
-     *
-     * A waiting message ("Waiting for this message") is not final: the key can arrive a moment
-     * later, and WhatsApp shows the real message the moment it can. The screen calls this a few
-     * times with a growing pause, quietly, and stops.
-     */
-    suspend fun retryLocked(chatId: String) = Unit
 }

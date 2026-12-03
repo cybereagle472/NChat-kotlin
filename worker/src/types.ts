@@ -15,13 +15,6 @@ export interface Env {
   // different networks/behind restrictive NATs.
   CF_TURN_KEY_ID?: string;
   CF_TURN_KEY_API_TOKEN?: string;
-  // Cloudflare Realtime SFU (group calls beyond a mesh). Optional: without these the server says
-  // "mesh" and the app keeps using direct peer connections, so nothing breaks when they are unset.
-  CF_REALTIME_APP_ID?: string;
-  CF_REALTIME_APP_SECRET?: string;
-  // Shared secret set once in Cloudflare Worker Secrets and GitHub Actions Secrets
-  // to authorize publishing signed Android release APKs to R2 (/updates/release/*).
-  RELEASE_UPLOAD_SECRET?: string;
 }
 
 export type Variables = {

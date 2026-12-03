@@ -1,20 +1,10 @@
 package com.nchat.app.core.util
 
 import java.util.Calendar
-import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Before
 import org.junit.Test
 
 class LastSeenTest {
-    @Before fun use24Hour() {
-        TimeFormat.use24Hour = true
-    }
-
-    @After fun restore() {
-        TimeFormat.use24Hour = false
-    }
-
     @Test fun formatsActualLocalDateAndTime() {
         val calendar = Calendar.getInstance().apply {
             clear()

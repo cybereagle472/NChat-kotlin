@@ -9,25 +9,6 @@ import { applyPrivacy, applyPrivacyToList, areFriends, getPrivacySettings } from
 const users = new Hono<{ Bindings: Env; Variables: Variables }>();
 users.use('*', requireAuth);
 
-/**
- * The owner's username rule (2026-11-30, chosen from three options): a handle is unique, and it can
- * be **changed once every seven days**.
- *
- * It lives here, not in the app, because a week that a reinstall can reset is not a rule. The
- * first time a handle is chosen — at sign-up — the clock starts with it, exactly as TikTok's does.
- * Enforced on the write itself, so two requests racing each other cannot both pass.
- */
-const USERNAME_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
-const USERNAME_PATTERN = /^[a-z0-9_]{3,20}$/;
-
-/** When this account may change its handle again; null when it has never set one. */
-function usernameChangeAllowedAt(lastChanged: string | null | undefined): Date | null {
-  if (!lastChanged) return null;
-  const then = Date.parse(lastChanged);
-  if (Number.isNaN(then)) return null;
-  return new Date(then + USERNAME_COOLDOWN_MS);
-}
-
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function profilePublic(row: any, lastActiveAt?: number | null, self = false) {
   return {
@@ -36,7 +17,6 @@ function profilePublic(row: any, lastActiveAt?: number | null, self = false) {
     full_name: row.full_name,
     username: row.username ?? undefined,
     username_last_changed: row.username_last_changed ?? undefined,
-    username_change_allowed_at: usernameChangeAllowedAt(row.username_last_changed)?.toISOString(),
     avatar_url: row.avatar_url ?? undefined,
     bio: row.bio ?? undefined,
     created_at: row.created_at,
@@ -75,41 +55,15 @@ users.patch('/me', async (c) => {
   }
   if (typeof body.username === 'string') {
     const username = body.username.trim().toLowerCase();
-    const current = await c.env.DB.prepare('SELECT username, username_last_changed FROM users WHERE id = ?')
-      .bind(userId)
-      .first<{ username: string | null; username_last_changed: string | null }>();
-    if (!current) return c.json({ error: 'Not found' }, 404);
-    // Sending back the handle you already have is not a change: it must not spend the week, and
-    // it must not be refused because the week was spent on it.
-    if (username !== (current.username ?? '')) {
-      if (!USERNAME_PATTERN.test(username)) {
-        return c.json({ error: 'A username is 3–20 letters, numbers or underscores' }, 400);
-      }
-      const taken = await c.env.DB.prepare('SELECT id FROM users WHERE username = ? AND id != ?')
-        .bind(username, userId)
-        .first();
-      if (taken) return c.json({ error: 'Username already taken' }, 409);
-      const allowedAt = usernameChangeAllowedAt(current.username_last_changed);
-      if (allowedAt && allowedAt.getTime() > Date.now()) {
-        return c.json({
-          error: 'A username can be changed once every 7 days',
-          next_change_at: allowedAt.toISOString(),
-        }, 429);
-      }
-      fields.push('username = ?', 'username_last_changed = ?');
-      values.push(username, new Date().toISOString());
-    }
+    const taken = await c.env.DB.prepare('SELECT id FROM users WHERE username = ? AND id != ?')
+      .bind(username, userId)
+      .first();
+    if (taken) return c.json({ error: 'Username already taken' }, 409);
+    fields.push('username = ?', 'username_last_changed = ?');
+    values.push(username, new Date().toISOString());
   }
 
-  if (fields.length === 0) {
-    // Re-sending the handle you already have changes nothing and is not an error: answer with the
-    // profile, so a client that saves the same value is not told something went wrong.
-    if (typeof body.username === 'string') {
-      const row = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(userId).first();
-      if (row) return c.json({ profile: profilePublic(row, undefined, true) });
-    }
-    return c.json({ error: 'No fields to update' }, 400);
-  }
+  if (fields.length === 0) return c.json({ error: 'No fields to update' }, 400);
 
   values.push(userId);
   const actorParameter = `?${values.length}`, proofParameter = `?${values.length + 1}`;

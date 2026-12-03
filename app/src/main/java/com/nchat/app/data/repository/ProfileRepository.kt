@@ -25,32 +25,4 @@ interface ProfileRepository {
 
     /** `GET /users/username-available` — the live availability check on the setup screen. */
     suspend fun isUsernameAvailable(username: String): Boolean = true
-
-    /**
-     * Changes the @handle, and says **why** when the server refuses.
-     *
-     * Deliberately not optimistic like [updateName] and [updateAbout]: a handle is unique and can
-     * be changed once a week, and a value that appears on screen and snaps back a second later —
-     * with no explanation — is the frustrating surface this app does not do. The caller shows the
-     * answer, and the profile flow updates when the server confirms.
-     */
-    suspend fun changeUsername(username: String): UsernameChange = UsernameChange.Failed
-}
-
-/** The possible answers to a username change. */
-sealed interface UsernameChange {
-    /** The server took it; [com.nchat.app.data.model.UserProfile] now carries the new handle. */
-    data object Changed : UsernameChange
-
-    /** Somebody already has it. Uniqueness is the server's, not the phone's. */
-    data object Taken : UsernameChange
-
-    /** Too soon: a username can be changed once every 7 days. */
-    data class TooSoon(val allowedAtMillis: Long?) : UsernameChange
-
-    /** Too short, too long, or containing something a handle may not contain. */
-    data object NotAllowed : UsernameChange
-
-    /** No network, no session, or the server answered something unexpected. */
-    data object Failed : UsernameChange
 }

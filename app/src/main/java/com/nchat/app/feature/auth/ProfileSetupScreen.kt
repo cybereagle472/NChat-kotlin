@@ -53,7 +53,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -73,20 +72,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import com.nchat.app.network.ApiException
-import com.nchat.app.core.designsystem.NcTheme
 import com.nchat.app.core.util.ImageCrop
 import com.nchat.app.feature.profile.ImageCropperScreen
 import com.nchat.app.feature.profile.ProfileAvatar
 import com.nchat.app.data.ServiceLocator
 
-private val Slate900: Color
-    @Composable get() = NcTheme.extra.textPrimary
-private val Slate500: Color
-    @Composable get() = NcTheme.extra.textTertiary
-private val Slate400: Color
-    @Composable get() = NcTheme.extra.textMuted
-private val Violet600: Color
-    @Composable get() = NcTheme.extra.accentText
+private val Slate900 = Color(0xFF0F172A)
+private val Slate500 = Color(0xFF64748B)
+private val Slate400 = Color(0xFF94A3B8)
+private val Violet600 = Color(0xFF7C3AED)
 
 /**
  * `ProfileSetup.tsx`: the "One last step / Create your profile" screen shown right after
@@ -207,14 +201,13 @@ fun ProfileSetupScreen(
                 .padding(horizontal = 16.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.Center
         ) {
-            val extra = NcTheme.extra
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .shadow(18.dp, RoundedCornerShape(32.dp))
                     .clip(RoundedCornerShape(32.dp))
-                    .background(extra.sectionFill)
-                    .border(1.dp, extra.sectionBorder, RoundedCornerShape(32.dp))
+                    .background(Color(0xCCFFFFFF))
+                    .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(32.dp))
                     .padding(horizontal = 24.dp, vertical = 28.dp)
             ) {
                 Row(
@@ -259,147 +252,69 @@ fun ProfileSetupScreen(
                         .padding(top = 4.dp, bottom = 22.dp)
                 )
 
-                // The preview *is* the form: the picture, the name, the handle and the bio as a
-                // friend will meet them, updating as you type. One avatar at the top of the card
-                // does the work two stacked avatars used to; nothing here is decorative.
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(16.dp, RoundedCornerShape(24.dp), clip = false)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(NcTheme.extra.surfaceMuted.copy(alpha = 0.78f))
-                        .border(1.dp, NcTheme.extra.sectionBorder, RoundedCornerShape(24.dp))
-                        .padding(16.dp)
+                // This is the actual photo (or built-in default), not a decorative preset.
+                Box(
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    contentAlignment = Alignment.BottomEnd
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(contentAlignment = Alignment.BottomEnd) {
-                            Box(
-                                modifier = Modifier
-                                    .size(80.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(Color(0xFF8B5CF6), Color(0xFFD946EF))
-                                        )
-                                    )
-                                    .padding(2.5.dp)
-                            ) {
-                                ProfileAvatar(
-                                    name = fullName.ifBlank { email },
-                                    image = photo,
-                                    size = 75.dp,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable(enabled = !submitting && !loadingPhoto) {
-                                            picker.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
-                                        }
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(Violet600)
-                                    .border(2.dp, Color.White, CircleShape)
-                                    .clickable(enabled = !submitting && !loadingPhoto) {
-                                        picker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CameraAlt,
-                                    contentDescription = "Choose profile photo",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
+                    ProfileAvatar(
+                        name = fullName.ifBlank { email },
+                        image = photo,
+                        size = 112.dp,
+                        modifier = Modifier.clickable(enabled = !submitting && !loadingPhoto) {
+                            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 16.dp)
-                        ) {
-                            Text(
-                                text = fullName.ifBlank { "Your name" },
-                                color = Slate900,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                text = if (username.isBlank()) "@yourusername" else "@$username",
-                                color = Violet600,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                            Text(
-                                text = bio.ifBlank { "Hey there! I am using NChat." },
-                                color = Slate500,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                maxLines = 2,
-                                modifier = Modifier.padding(top = 6.dp)
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = when {
-                                loadingPhoto -> "Opening photo…"
-                                photo == null -> "Tap the photo to add one"
-                                else -> "Tap the photo to change it"
+                    )
+                    Box(
+                        modifier = Modifier.size(32.dp).clip(CircleShape)
+                            .background(Violet600)
+                            .clickable(enabled = !submitting && !loadingPhoto) {
+                                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
-                            color = Slate400,
-                            fontSize = 11.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (photo != null) {
-                            Text(
-                                text = "Use default",
-                                color = Violet600,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = !submitting) { photo = null }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                            )
-                        }
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.CameraAlt, contentDescription = "Choose profile photo", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
+                }
+                Text(
+                    text = if (loadingPhoto) "Opening photo…" else if (photo == null) "Default avatar · tap to add a photo" else "Tap to change photo",
+                    color = Slate500,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                )
+                if (photo != null) {
+                    Text(
+                        text = "Use default avatar",
+                        color = Violet600,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = !submitting) { photo = null }
+                            .padding(top = 8.dp, bottom = 4.dp)
+                    )
                 }
 
                 if (error.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 16.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(NcTheme.extra.surfaceMuted)
-                            .border(1.dp, NcTheme.extra.sectionBorder, RoundedCornerShape(14.dp))
+                            .padding(top = 18.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFFEF2F2))
+                            .border(1.dp, Color(0xFFFEE2E2), RoundedCornerShape(12.dp))
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Info,
                             contentDescription = null,
-                            tint = Violet600,
+                            tint = Color(0xFFEF4444),
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = error,
-                            color = Slate900,
+                            color = Color(0xFFDC2626),
                             fontSize = 13.sp,
                             modifier = Modifier.padding(start = 8.dp)
                         )
@@ -420,10 +335,7 @@ fun ProfileSetupScreen(
                     label = "Username",
                     value = username,
                     onValueChange = { value ->
-                        // The same shape the server accepts: 3–20 lowercase letters, digits or _.
-                        username = value.lowercase()
-                            .filter { it.isLetterOrDigit() || it == '_' }
-                            .take(com.nchat.app.core.util.UsernamePolicy.MAX_LENGTH)
+                        username = value.lowercase().filter { it.isLetterOrDigit() || it == '_' }
                         usernameAvailable = null
                     },
                     placeholder = "janedoe",
@@ -530,9 +442,8 @@ fun ProfileSetupScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 22.dp)
-                        .height(52.dp)
-                        .shadow(14.dp, RoundedCornerShape(16.dp), clip = false)
+                        .padding(top = 20.dp)
+                        .height(50.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(
                             Brush.linearGradient(
@@ -643,35 +554,28 @@ private fun SetupField(
     enabled: Boolean = true,
     trailing: @Composable (() -> Unit)? = null
 ) {
-    // A field tells you where you are: the rim, the tint and the icon warm up the moment the
-    // caret is inside it, and go quiet again when it leaves. Nothing moves, nothing jumps.
-    var focused by remember { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
             text = label,
-            color = if (focused) Violet600 else Slate500,
+            color = Slate500,
             fontSize = 12.sp,
-            fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(bottom = 6.dp, start = 4.dp)
         )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(50.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(NcTheme.extra.surfaceMuted)
-                .border(
-                    width = if (focused) 1.5.dp else 1.dp,
-                    color = if (focused) Violet600.copy(alpha = 0.55f) else NcTheme.extra.inputBorder,
-                    shape = RoundedCornerShape(16.dp)
-                )
+                .background(Color.White)
+                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(16.dp))
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (focused) Violet600 else Slate400,
+                tint = Slate400,
                 modifier = Modifier.size(18.dp)
             )
             Box(
@@ -690,9 +594,7 @@ private fun SetupField(
                         keyboardType = KeyboardType.Text,
                         imeAction = ImeAction.Next
                     ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { focused = it.hasFocus }
+                    modifier = Modifier.fillMaxWidth()
                 )
                 if (value.isEmpty()) {
                     Text(text = placeholder, color = Slate400, fontSize = 14.sp)

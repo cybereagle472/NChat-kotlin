@@ -2,16 +2,10 @@ name: Cloudflare backend
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'arena/**']
     paths: ['worker/**', '.github/workflows/worker.yml']
   pull_request:
-    branches: [main]
     paths: ['worker/**', '.github/workflows/worker.yml']
-  workflow_dispatch:
-
-concurrency:
-  group: worker-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -31,9 +25,6 @@ jobs:
           cache: npm
           cache-dependency-path: worker/package-lock.json
       - run: npm ci
-      # Production dependencies only: the advisories that were failing this job are in
-      # `miniflare`/`wrangler`/`@cloudflare/vitest-plugin`, none of which ship in the deployed
-      # worker, and a dev-tool advisory must not block every backend change. `--omit=dev` is clean.
-      - run: npm audit --omit=dev
+      - run: npm audit
       - run: npm run typecheck
       - run: npm test

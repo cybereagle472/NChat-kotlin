@@ -226,8 +226,8 @@ fun GroupInfoScreen(
                         .padding(horizontal = NcSpace.lg)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(extra.rowFill)
-                        .border(1.dp, extra.rowBorder, RoundedCornerShape(16.dp))
+                        .background(Color(0xB3FFFFFF))
+                        .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(16.dp))
                         .clickable { muted = !muted }
                         .padding(horizontal = NcSpace.lg, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -236,7 +236,7 @@ fun GroupInfoScreen(
                     Icon(
                         imageVector = if (muted) Icons.Rounded.NotificationsOff else Icons.Rounded.NotificationsActive,
                         contentDescription = null,
-                        tint = if (muted) extra.textTertiary else extra.accentText,
+                        tint = if (muted) extra.textTertiary else Color(0xFF8B5CF6),
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
@@ -255,8 +255,8 @@ fun GroupInfoScreen(
                         .padding(horizontal = NcSpace.lg, vertical = NcSpace.md)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(extra.rowFill)
-                        .border(1.dp, extra.rowBorder, RoundedCornerShape(16.dp))
+                        .background(Color(0xB3FFFFFF))
+                        .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(16.dp))
                 ) {
                     Row(
                         modifier = Modifier
@@ -333,8 +333,8 @@ fun GroupInfoScreen(
                         .padding(horizontal = NcSpace.lg, vertical = NcSpace.sm)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(extra.rowFill)
-                        .border(1.dp, extra.rowBorder, RoundedCornerShape(16.dp))
+                        .background(Color(0xB3FFFFFF))
+                        .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(16.dp))
                         .clickable { confirmingLeave = true }
                         .padding(vertical = 14.dp),
                     contentAlignment = Alignment.Center
@@ -492,7 +492,7 @@ fun GroupInfoScreen(
                     Text("Cancel", color = extra.textTertiary)
                 }
             },
-            containerColor = extra.surfaceElevated,
+            containerColor = Color.White,
             shape = RoundedCornerShape(20.dp)
         )
     }
@@ -635,7 +635,7 @@ private fun NameDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel", color = NcTheme.extra.textTertiary) }
         },
-        containerColor = NcTheme.extra.surfaceElevated,
+        containerColor = Color.White,
         shape = RoundedCornerShape(20.dp)
     )
 }
@@ -701,7 +701,7 @@ private fun AddMembersDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel", color = extra.textTertiary) }
         },
-        containerColor = extra.surfaceElevated,
+        containerColor = Color.White,
         shape = RoundedCornerShape(20.dp)
     )
 }

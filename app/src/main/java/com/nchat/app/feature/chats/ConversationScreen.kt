@@ -71,7 +71,6 @@ import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Forward
 import androidx.compose.material.icons.rounded.Search
@@ -123,7 +122,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nchat.app.network.MediaFiles
@@ -139,7 +137,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.layout.ContentScale
@@ -147,15 +144,12 @@ import coil.compose.AsyncImage
 import com.nchat.app.core.audio.VoiceRecorder
 import com.nchat.app.core.audio.VoiceWaveform
 import com.nchat.app.core.designsystem.NcToaster
-import com.nchat.app.core.designsystem.pressFeedback
-import com.nchat.app.core.designsystem.rememberPressSource
 import com.nchat.app.core.util.MediaPreparer
 import com.nchat.app.core.util.PickedFile
 import com.nchat.app.core.util.readPickedFile
 import com.nchat.app.core.designsystem.NcTypingDots
 import com.nchat.app.core.util.TimeFormat
 import com.nchat.app.core.util.chatFormatted
-import com.nchat.app.core.media.ChatSounds
 import com.nchat.app.data.ServiceLocator
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -163,12 +157,10 @@ import kotlinx.coroutines.withContext
 import com.nchat.app.data.local.StarredMessage
 import com.nchat.app.data.model.Chat
 import com.nchat.app.data.model.DeliveryState
-import com.nchat.app.data.model.DisappearingTimer
 import com.nchat.app.data.model.FriendRelation
 import com.nchat.app.data.model.Message
 import com.nchat.app.data.model.MessageKind
 import com.nchat.app.data.model.hasUnconfirmedDelivery
-import com.nchat.app.data.model.parsePollSummary
 import com.nchat.app.feature.groups.GroupInfoScreen
 import com.nchat.app.feature.profile.ProfileViewScreen
 import kotlinx.coroutines.delay
@@ -198,15 +190,6 @@ fun ConversationScreen(
 ) {
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val chat by viewModel.chat.collectAsStateWithLifecycle()
-    val disappearingTimers by viewModel.disappearingTimers.collectAsStateWithLifecycle()
-    val disappearingTimer = disappearingTimers[chatId] ?: DisappearingTimer.Off
-    val polls by viewModel.polls.collectAsStateWithLifecycle()
-    val myUserId = ServiceLocator.tokens.userId
-    var disappearingOpen by remember { mutableStateOf(false) }
-    var disappearingSaving by remember { mutableStateOf(false) }
-    var createPollOpen by remember { mutableStateOf(false) }
-    var creatingPoll by remember { mutableStateOf(false) }
-    var viewOnceViewer by remember { mutableStateOf<Message?>(null) }
     /*
      * End-to-end encryption, as far as this phone knows it for this chat: null for a group and
      * for a conversation nothing was ever encrypted in. It decides three things on this screen —
@@ -221,33 +204,6 @@ fun ConversationScreen(
     val wallpaper = remember(wallpaperId) {
         com.nchat.app.data.local.Wallpaper.entries.firstOrNull { it.id == wallpaperId }
             ?: com.nchat.app.data.local.Wallpaper.Default
-    }
-
-    /*
-     * The two sounds of an open conversation (owner, 2026-11-30): a message arriving while you are
-     * looking at the chat pops once, and your own message leaving the composer whooshes once.
-     *
-     * The first emission is the history already on screen — opening a chat is silent. After that it
-     * is one sound per *event*, not per recomposition, and only while this screen is actually in
-     * front: a chat that was backgrounded while six messages arrived makes one sound on return,
-     * not six in a row.
-     */
-    val soundContext = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(Unit) { ChatSounds.ensure(soundContext) }
-    var seenMessageIds by remember(chatId) { mutableStateOf<Set<String>?>(null) }
-    LaunchedEffect(chatId, messages) {
-        val ids = messages.mapTo(HashSet()) { it.id }
-        val previous = seenMessageIds
-        seenMessageIds = ids
-        if (previous == null) return@LaunchedEffect
-        val arrivals = messages.filter { it.id !in previous && !it.isMine }
-        if (arrivals.isEmpty()) return@LaunchedEffect
-        // A chat opens with its history: the first emission that is *everything new* is a load,
-        // not six messages arriving at once, and must be silent.
-        if (previous.isEmpty() && arrivals.size == messages.size) return@LaunchedEffect
-        if (lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED) return@LaunchedEffect
-        ChatSounds.incoming()
     }
 
     /*
@@ -382,20 +338,17 @@ fun ConversationScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
 
-    // Attachments are real files: pick → preview → read → upload → send
-    // (`POST /media/upload`). The preview step is new in 1.0.80: a pick used to upload at once,
-    // so the first sight of the photo was on the other side of the conversation.
+    // Attachments are real files: pick → read → upload → send (`POST /media/upload`).
     var pendingKind by remember { mutableStateOf<MessageKind?>(null) }
-    var preview by remember { mutableStateOf<PendingMedia?>(null) }
-    fun deliverPicked(uri: Uri, kind: MessageKind, viewOnce: Boolean, caption: String?) {
-        ChatSounds.sent()
+    fun deliverPicked(uri: Uri?) {
+        val kind = pendingKind
+        pendingKind = null
+        if (uri == null || kind == null) return
         if (kind == MessageKind.Video) {
             // A camera clip is far larger than an attachment may be. It is re-encoded first —
             // which takes a while, so the bubble appears now and the work goes on behind it.
             val app = context.applicationContext
-            viewModel.onSendVideo(viewOnce = viewOnce, caption = caption) {
-                com.nchat.app.core.util.prepareVideo(app, uri)
-            }
+            viewModel.onSendVideo { com.nchat.app.core.util.prepareVideo(app, uri) }
             return
         }
         val picked = readPickedFile(context, uri)
@@ -420,34 +373,16 @@ fun ConversationScreen(
         } else {
             picked
         }
-        viewModel.onSendMedia(kind, file, viewOnce = viewOnce, caption = caption)
-    }
-
-    /*
-     * What a picker returned, waiting to be looked at.
-     *
-     * The kind is remembered here rather than in `pendingKind`, so a second pick cannot inherit
-     * the first one's answer while the preview is open.
-     */
-    fun queuePreview(uri: Uri?) {
-        val kind = pendingKind
-        pendingKind = null
-        if (uri == null || kind == null) return
-        if (kind == MessageKind.Document) {
-            // No page of pictures to show for a PDF; it goes out as before.
-            deliverPicked(uri, kind, viewOnce = false, caption = null)
-            return
-        }
-        preview = PendingMedia(uri = uri, kind = kind, allowViewOnce = !isGroupChat)
+        viewModel.onSendMedia(kind, file)
     }
 
     val mediaPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
-    ) { uri -> queuePreview(uri) }
+    ) { uri -> deliverPicked(uri) }
 
     val documentPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> queuePreview(uri) }
+    ) { uri -> deliverPicked(uri) }
 
     /*
      * Camera capture.
@@ -465,7 +400,7 @@ fun ConversationScreen(
     ) { captured ->
         val uri = cameraTarget
         if (captured && uri != null) {
-            queuePreview(uri)
+            deliverPicked(uri)
         } else {
             pendingKind = null
         }
@@ -606,14 +541,12 @@ fun ConversationScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Settings ▸ Chats ▸ Wallpaper. The default is the app's own low-poly field, drawn by
-        // Compose; the picture presets are scrimmed so they are a mood behind the bubbles and
-        // never a photograph the text has to fight.
-        ChatBackdrop(wallpaper = wallpaper)
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                // Settings ▸ Chats ▸ Wallpaper. A gradient drawn by Compose, so there is no image
+                // to load and the text behind it can never be an unreadable photograph.
+                .background(wallpaper.brush())
         ) {
             if (selection.isEmpty()) {
                 ConversationHeader(
@@ -625,6 +558,10 @@ fun ConversationScreen(
                     offline = !deviceOnline,
                     onBack = onBack,
                     onStartCall = { video -> callKind = if (video) CallKind.Video else CallKind.Audio },
+                    onSearch = {
+                        optionsOpen = false
+                        searching = true
+                    },
                     onOptions = { optionsOpen = true },
                     onOpenProfile = {
                         if (chat?.isGroup == true || group != null) {
@@ -667,16 +604,6 @@ fun ConversationScreen(
                     acceptLabel = securityAcceptLabel(securityNow),
                     onView = { encryptionOpen = true },
                     onAccept = { securityNow.key?.let { key -> viewModel.acceptSecurityChange(key) } }
-                )
-            }
-
-            LaunchedEffect(chatId, isGroupChat) {
-                if (!isGroupChat) viewModel.refreshDisappearingTimer()
-            }
-            if (!isGroupChat && disappearingTimer != DisappearingTimer.Off) {
-                DisappearingBanner(
-                    timer = disappearingTimer,
-                    onClick = { disappearingOpen = true }
                 )
             }
 
@@ -733,9 +660,8 @@ fun ConversationScreen(
                     when (item) {
                         is TimelineItem.Separator -> DateSeparatorPill(label = item.label)
                         is TimelineItem.UnreadDivider -> UnreadDivider()
-                        // A message this phone cannot open yet: its own quiet bubble, in its own
-                        // place — the shape the owner asked for on 2026-11-30.
-                        is TimelineItem.Locked -> LockedNotice(timestamp = item.messages.first().timestamp)
+                        // Messages this phone has no key for, however many: one notice, and the way to a backup.
+                        is TimelineItem.Locked -> LockedNotice(count = item.messages.size, onRestore = onOpenBackup)
                         is TimelineItem.Bubble -> {
                             val message = item.message
                             // Keyed lambdas keep each bubble skippable while the list scrolls.
@@ -756,12 +682,6 @@ fun ConversationScreen(
                             }
                             val onToggleSelect = remember(message.id) {
                                 { viewModel.toggleSelection(message.id) }
-                            }
-                            val onOpenViewOnce = remember(message.id) {
-                                { viewOnceViewer = message }
-                            }
-                            val pollId = remember(message.id, message.text) {
-                                if (message.kind == MessageKind.Poll) parsePollSummary(message.text)?.pollId else null
                             }
                             Box(
                                 modifier = Modifier.onGloballyPositioned { coordinates ->
@@ -787,27 +707,7 @@ fun ConversationScreen(
                                     // every line he sends is noise, and it is the first thing
                                     // that makes a group thread look machine-generated.
                                     showName = item.showSender,
-                                    notEncrypted = message.id in unsealedIds,
-                                    onOpenViewOnce = onOpenViewOnce,
-                                    livePoll = pollId?.let { polls[it] },
-                                    myUserId = myUserId,
-                                    onLoadPoll = { id -> viewModel.onLoadPoll(id) },
-                                    onVotePoll = { id, indices ->
-                                        scope.launch {
-                                            viewModel.onVotePoll(id, indices).onFailure { err ->
-                                                NcToaster.show(err.message ?: "Could not record vote")
-                                            }
-                                        }
-                                    },
-                                    onClosePoll = { id ->
-                                        scope.launch {
-                                            viewModel.onClosePoll(id).onSuccess {
-                                                NcToaster.show("Poll closed")
-                                            }.onFailure { err ->
-                                                NcToaster.show(err.message ?: "Could not close poll")
-                                            }
-                                        }
-                                    }
+                                    notEncrypted = message.id in unsealedIds
                                 )
                             }
                         }
@@ -825,8 +725,7 @@ fun ConversationScreen(
                                 modifier = Modifier
                                     .shadow(1.dp, RoundedCornerShape(16.dp))
                                     .clip(RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp))
-                                    .background(NcTheme.extra.bubbleIncoming)
-                                    .border(1.dp, NcTheme.extra.bubbleIncomingBorder, RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp))
+                                    .background(Color.White)
                                     .padding(horizontal = 14.dp, vertical = 12.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -835,7 +734,7 @@ fun ConversationScreen(
                                             text = "$typingMember is typing",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
-                                            color = NcTheme.extra.typing,
+                                            color = Color(0xFF7C3AED),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -866,14 +765,11 @@ fun ConversationScreen(
                 replyTo = replyTo,
                 onTextChange = viewModel::onComposerChange,
                 onSend = {
-                    // The whoosh belongs to the tap: waiting for the bubble to come back through
-                    // the store would be the "delayed" the owner asked us to avoid.
-                    ChatSounds.sent()
                     viewModel.onSend()
                     keyboard?.hide()
                 },
                 onCancelReply = viewModel::onCancelReply,
-                onSendAttachment = { kind, _ ->
+                onSendAttachment = { kind ->
                     keyboard?.hide()
                     when (kind) {
                         MessageKind.Photo -> {
@@ -906,10 +802,6 @@ fun ConversationScreen(
                         android.Manifest.permission.CAMERA
                     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                     if (granted) takePhoto() else cameraPermission.launch(android.Manifest.permission.CAMERA)
-                },
-                onCreatePoll = {
-                    keyboard?.hide()
-                    createPollOpen = true
                 },
                 onShareLocation = {
                     val fine = androidx.core.content.ContextCompat.checkSelfPermission(
@@ -1069,13 +961,7 @@ fun ConversationScreen(
             ProfileViewScreen(
                 name = chatTitle,
                 id = if (chat?.isGroup == true) "" else chatId,
-                // The title is not a handle: this used to print "@usa" for a chat with USA.
-                // The friend graph knows the account's own username, when it has one.
-                handle = if (chat?.isGroup == true) {
-                    ""
-                } else {
-                    ServiceLocator.friendRepository.friends.value.firstOrNull { it.id == chatId }?.handle.orEmpty()
-                },
+                handle = chatTitle.lowercase().replace(" ", ""),
                 about = if (chat?.isGroup == true) "Group conversation" else "Hey there! I am using NChat.",
                 isOnline = chat?.isOnline == true,
                 emoji = chat?.avatarEmoji,
@@ -1101,17 +987,19 @@ fun ConversationScreen(
         callKind?.let { kind ->
             if (chat?.isGroup == true || group != null) {
                 // A group call is a mesh: `startGroupCall` creates it on the server, joins it and
-                // offers to everybody already there. Video is one small camera shared by every
-                // peer connection — see GroupCallSession.
+                // offers to everybody already there. Voice only for now — see GroupCallSession.
                 LaunchedEffect(kind) {
                     val video = kind == CallKind.Video
                     callKind = null
-                    callGate(video) {
+                    callGate(false) {
                         ServiceLocator.callRepository.startGroupCall(
                             groupId = chatId,
                             groupName = chatTitle,
-                            video = video
+                            video = false
                         )
+                    }
+                    if (video) {
+                        NcToaster.show("Group video calls are coming — this one is voice only")
                     }
                 }
             } else {
@@ -1175,39 +1063,9 @@ fun ConversationScreen(
         )
     }
 
-    preview?.let { picked ->
-        Dialog(
-            onDismissRequest = { preview = null },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            MediaPreviewScreen(
-                uri = picked.uri,
-                kind = picked.kind,
-                allowViewOnce = picked.allowViewOnce,
-                onCancel = { preview = null },
-                onSend = { caption, viewOnce ->
-                    preview = null
-                    deliverPicked(
-                        uri = picked.uri,
-                        kind = picked.kind,
-                        viewOnce = viewOnce,
-                        caption = caption.ifBlank { null }
-                    )
-                }
-            )
-        }
-    }
-
     if (optionsOpen) {
         ChatOptionsSheet(
             onDismiss = { optionsOpen = false },
-            onSearch = {
-                optionsOpen = false
-                searching = true
-            },
             onStarred = {
                 optionsOpen = false
                 starredOpen = true
@@ -1221,64 +1079,7 @@ fun ConversationScreen(
             onEncryption = {
                 optionsOpen = false
                 encryptionOpen = true
-            },
-            onDisappearing = if (isGroupChat) null else {
-                {
-                    optionsOpen = false
-                    disappearingOpen = true
-                }
-            },
-            disappearingLabel = disappearingTimer.label
-        )
-    }
-
-    if (disappearingOpen) {
-        DisappearingMessagesDialog(
-            current = disappearingTimer,
-            saving = disappearingSaving,
-            onSelect = { timer ->
-                disappearingSaving = true
-                scope.launch {
-                    viewModel.onSetDisappearingTimer(timer).onSuccess {
-                        disappearingOpen = false
-                        NcToaster.show(
-                            if (it == DisappearingTimer.Off) "Disappearing messages turned off"
-                            else "Disappearing messages set to ${it.label}"
-                        )
-                    }.onFailure { err ->
-                        NcToaster.show(err.message ?: "Could not update disappearing timer")
-                    }
-                    disappearingSaving = false
-                }
-            },
-            onDismiss = { disappearingOpen = false }
-        )
-    }
-
-    if (createPollOpen) {
-        CreatePollDialog(
-            creating = creatingPoll,
-            onCreate = { question, options, allowMultiple ->
-                creatingPoll = true
-                scope.launch {
-                    viewModel.onCreatePoll(question, options, allowMultiple).onSuccess {
-                        createPollOpen = false
-                        NcToaster.show("Poll sent")
-                    }.onFailure { err ->
-                        NcToaster.show(err.message ?: "Could not create poll")
-                    }
-                    creatingPoll = false
-                }
-            },
-            onDismiss = { createPollOpen = false }
-        )
-    }
-
-    viewOnceViewer?.let { vo ->
-        ViewOnceViewerDialog(
-            message = vo,
-            onOpened = { viewModel.onOpenViewOnce(vo.id) },
-            onDismiss = { viewOnceViewer = null }
+            }
         )
     }
 
@@ -1369,7 +1170,7 @@ fun ConversationScreen(
 
     mediaViewer?.let { message ->
         val gallery = remember(messages) {
-            messages.filter { !it.viewOnce && (it.kind == MessageKind.Photo || it.kind == MessageKind.Video) }
+            messages.filter { it.kind == MessageKind.Photo || it.kind == MessageKind.Video }
         }
         MediaViewerDialog(
             items = gallery,
@@ -1598,16 +1399,8 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
         MediaFiles.local(url).fold(
             onSuccess = { downloaded -> file = downloaded },
             onFailure = { error ->
-                if (MediaFiles.isGone(error)) {
-                    // The owner's rule of 2026-11-30: the bubble looks as it always does, and the
-                    // news is a short toast at the moment of the tap. It is remembered so a second
-                    // tap answers without going to the network again.
-                    MissingMedia.mark(url)
-                    NcToaster.show(MissingMedia.GONE_TOAST)
-                    failure = "No longer available"
-                } else {
-                    failure = "Couldn't play this video. Close this and tap it again."
-                }
+                failure = error.message ?: "the download failed"
+                NcToaster.show("Couldn't play this video — $failure")
             }
         )
     }
@@ -1625,10 +1418,9 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
             Text(
                 text = failure ?: "",
                 color = Color(0xE6FFFFFF),
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
+                fontSize = 13.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(NcSpace.md)
+                modifier = Modifier.padding(NcSpace.lg)
             )
         }
 
@@ -1646,7 +1438,7 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
                         start()
                     }
                     setOnErrorListener { _, _, _ ->
-                        failure = "Couldn't play this video on this phone."
+                        NcToaster.show("Couldn't play this video")
                         true
                     }
                     val controller = MediaController(ctx)
@@ -1675,36 +1467,34 @@ private fun EditMessageDialog(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            val extra = NcTheme.extra
             Column(
                 modifier = Modifier
                     .padding(horizontal = NcSpace.xxl)
                     .fillMaxWidth()
                     .shadow(20.dp, RoundedCornerShape(20.dp))
                     .clip(RoundedCornerShape(20.dp))
-                    .background(extra.surfaceElevated)
-                    .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
+                    .background(Color.White)
                     .padding(NcSpace.lg)
             ) {
                 Text(
                     text = "Edit message",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = extra.textPrimary
+                    color = Color(0xFF1E293B)
                 )
                 Box(
                     modifier = Modifier
                         .padding(top = NcSpace.md)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(extra.surfaceMuted)
-                        .border(1.dp, extra.inputBorder, RoundedCornerShape(12.dp))
+                        .background(Color(0xFFF8FAFC))
+                        .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     BasicTextField(
                         value = draft,
                         onValueChange = { if (it.length <= 1_024) draft = it },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = extra.textPrimary),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFF1E293B)),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
@@ -1720,7 +1510,7 @@ private fun EditMessageDialog(
                         text = "Cancel",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = extra.textTertiary,
+                        color = Color(0xFF64748B),
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onDismiss)
@@ -1782,22 +1572,21 @@ private fun UnreadDivider() {
 /** Floating glass pill that returns the reader to the newest message. */
 @Composable
 private fun ScrollToLatestButton(onClick: () -> Unit) {
-    val extra = NcTheme.extra
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(42.dp)
             .shadow(6.dp, CircleShape)
             .clip(CircleShape)
-            .background(extra.surfaceElevated)
-            .border(1.dp, extra.glassBorder, CircleShape)
+            .background(Color.White)
+            .border(1.dp, Color(0x140F172A), CircleShape)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = Icons.Rounded.KeyboardArrowDown,
             contentDescription = "Jump to latest",
-            tint = extra.accentText,
+            tint = Color(0xFF7C3AED),
             modifier = Modifier.size(22.dp)
         )
     }
@@ -1806,7 +1595,6 @@ private fun ScrollToLatestButton(onClick: () -> Unit) {
 /** Prompt shown in a conversation that has no messages yet. */
 @Composable
 private fun EmptyConversation(title: String, modifier: Modifier = Modifier) {
-    val extra = NcTheme.extra
     Column(
         modifier = modifier.padding(horizontal = NcSpace.xxl),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1816,7 +1604,7 @@ private fun EmptyConversation(title: String, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .size(72.dp)
                 .clip(RoundedCornerShape(20.dp))
-                .background(Brush.linearGradient(extra.brandGradient)),
+                .background(Brush.linearGradient(NcTheme.extra.brandGradient)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1828,14 +1616,14 @@ private fun EmptyConversation(title: String, modifier: Modifier = Modifier) {
         }
         Text(
             text = "Start the conversation",
-            color = extra.textPrimary,
+            color = Color(0xFF1E293B),
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(top = NcSpace.md)
         )
         Text(
             text = "Say hello to $title",
-            color = extra.textTertiary,
+            color = Color(0xFF64748B),
             fontSize = 12.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 4.dp)
@@ -1870,15 +1658,13 @@ private fun DeleteMessageDialog(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            val extra = NcTheme.extra
             Column(
                 modifier = Modifier
                     .padding(horizontal = 20.dp)
                     .fillMaxWidth()
                     .shadow(16.dp, RoundedCornerShape(20.dp))
                     .clip(RoundedCornerShape(20.dp))
-                    .background(extra.surfaceElevated)
-                    .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
+                    .background(Color.White)
                     .padding(NcSpace.lg),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -1886,13 +1672,13 @@ private fun DeleteMessageDialog(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(extra.dangerSurface),
+                        .background(Color(0xFFFEE2E2)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Delete,
                         contentDescription = null,
-                        tint = extra.dangerText,
+                        tint = Color(0xFFEF4444),
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1977,6 +1763,7 @@ private fun ConversationHeader(
     onBack: () -> Unit,
     onStartCall: (video: Boolean) -> Unit,
     onOpenProfile: () -> Unit,
+    onSearch: () -> Unit = {},
     onOptions: () -> Unit = {},
     /** The device has no internet right now — see `NetworkMonitor`. */
     offline: Boolean = false
@@ -2066,12 +1853,7 @@ private fun ConversationHeader(
         }
         }
 
-        /*
-         * Three actions, not four. Search used to sit here as well, and the four together —
-         * at 36 dp each, on a 360 dp phone — left the title about 90 dp: "NChat friends" was
-         * cut to "NC...". Search is in the ⋮ sheet now, where it costs nothing until it is
-         * wanted, which is where WhatsApp keeps it too.
-         */
+        HeaderAction(Icons.Rounded.Search, "Search in chat", onClick = onSearch)
         HeaderAction(Icons.Rounded.Videocam, "Video call", onClick = { onStartCall(true) })
         HeaderAction(Icons.Rounded.Call, "Voice call", onClick = { onStartCall(false) })
         HeaderAction(Icons.Rounded.MoreVert, "More options", onClick = onOptions)
@@ -2150,7 +1932,7 @@ private fun PinnedBanner(message: Message, onOpen: () -> Unit, onClose: () -> Un
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(extra.accentSurface)
+            .background(Color(0xFFF5F3FF))
             .clickable(onClick = onOpen)
             .padding(start = NcSpace.md, end = NcSpace.sm, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2211,43 +1993,36 @@ private fun MessageInfoDialog(
     onDismiss: () -> Unit
 ) {
     val extra = NcTheme.extra
-    // The date is written here, but the clock is the app's one clock: 12- or 24-hour exactly as
-    // the phone is set, and in the phone's own timezone (see TimeFormat).
-    val stamp = remember(message.timestamp, TimeFormat.use24Hour) {
-        java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale.getDefault())
-            .format(java.util.Date(message.timestamp)) + ", " + TimeFormat.clock(message.timestamp)
+    val stamp = remember(message.timestamp) {
+        java.text.SimpleDateFormat("d MMMM yyyy, HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(message.timestamp))
     }
     val status = when {
         message.failed -> "Not sent"
         message.state == DeliveryState.Read -> "Read"
-        message.state == DeliveryState.Delivered -> "Delivered"
-        message.state == DeliveryState.Sent -> "Sent"
+        message.state == DeliveryState.Sent -> "Delivered"
         else -> "Sending"
     }
     val kindLabel = when (message.kind) {
         MessageKind.Text -> "Text message"
-        MessageKind.Photo -> if (message.viewOnce) "View-once photo" else "Photo"
-        MessageKind.Video -> if (message.viewOnce) "View-once video" else "Video"
+        MessageKind.Photo -> "Photo"
+        MessageKind.Video -> "Video"
         MessageKind.Voice -> "Voice message"
         MessageKind.Document -> "Document"
         MessageKind.Location -> "Location"
-        MessageKind.Poll -> "Poll"
     }
     val flags = buildList {
         if (message.isEdited) add("Edited")
         if (message.forwarded) add("Forwarded")
         if (isStarred) add("Starred")
         if (isPinned) add("Pinned")
-        if (!message.expiresAt.isNullOrBlank()) add("Disappearing")
-        if (message.viewOnce) add(if (message.viewedAt != null) "Opened view-once" else "View once")
     }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(extra.surfaceElevated)
-                .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
+                .background(Color.White)
                 .padding(NcSpace.lg)
         ) {
             Text(
@@ -2339,8 +2114,7 @@ private fun DeleteMessagesDialog(
         Column(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(extra.surfaceElevated)
-                .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
+                .background(Color.White)
                 .padding(vertical = NcSpace.lg),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -2420,7 +2194,7 @@ private fun BlockedComposerBar(name: String, onUnblock: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(extra.surfaceElevated)
+            .background(Color.White)
             .padding(horizontal = NcSpace.lg, vertical = NcSpace.md),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NcSpace.md)
@@ -2446,12 +2220,12 @@ private fun BlockedComposerBar(name: String, onUnblock: () -> Unit) {
         }
         Text(
             text = "Unblock",
-            color = extra.accentText,
+            color = Color(0xFF7C3AED),
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(extra.accentSurface)
+                .background(Color(0xFFF3E8FF))
                 .clickable(onClick = onUnblock)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         )
@@ -2465,7 +2239,7 @@ private fun ComposerBar(
     onTextChange: (String) -> Unit,
     onSend: () -> Unit,
     onCancelReply: () -> Unit,
-    onSendAttachment: (MessageKind, viewOnce: Boolean) -> Unit,
+    onSendAttachment: (MessageKind) -> Unit,
     /**
      * @param waveform the recorded amplitude as a JSON array (`VoiceWaveform`), stored in
      *   `thumbnail_url` so the bubble — here and on the web — draws the real shape of the clip.
@@ -2487,12 +2261,10 @@ private fun ComposerBar(
     onRecordingChange: (Boolean) -> Unit = {},
     /** Names that can be completed after an `@`, from the group roster. */
     mentionNames: List<String> = emptyList(),
-    /** Opens the system camera; what it returns is previewed before it is sent. */
+    /** Opens the system camera and sends the photo it returns. */
     onTakePhoto: () -> Unit = {},
     /** Resolves a position and sends it as a `location` message. */
-    onShareLocation: () -> Unit = {},
-    /** Opens the Create Poll modal. */
-    onCreatePoll: () -> Unit = {}
+    onShareLocation: () -> Unit = {}
 ) {
     // Collected here, not in the screen: typing then only recomposes the composer.
     val text by textFlow.collectAsStateWithLifecycle()
@@ -2636,7 +2408,7 @@ private fun ComposerBar(
             MediaPopup(
                 onPick = { kind ->
                     mediaOpen = false
-                    onSendAttachment(kind, false)
+                    onSendAttachment(kind)
                 },
                 onCamera = {
                     mediaOpen = false
@@ -2645,10 +2417,6 @@ private fun ComposerBar(
                 onLocation = {
                     mediaOpen = false
                     onShareLocation()
-                },
-                onPoll = {
-                    mediaOpen = false
-                    onCreatePoll()
                 }
             )
         }
@@ -2902,8 +2670,8 @@ private fun ReplyComposerStrip(quoted: Message, onCancel: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(extra.surfaceElevated)
-            .border(1.dp, extra.glassBorder, RoundedCornerShape(16.dp))
+            .background(Color(0xF2FFFFFF))
+            .border(1.dp, extra.rowBorder, RoundedCornerShape(16.dp))
             .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
@@ -2954,13 +2722,11 @@ private fun ReplyComposerStrip(quoted: Message, onCancel: () -> Unit) {
 /** The small list of members that appears while an `@name` is being typed. */
 @Composable
 private fun MentionSuggestions(names: List<String>, onPick: (String) -> Unit) {
-    val extra = NcTheme.extra
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(extra.surfaceElevated)
-            .border(1.dp, extra.glassBorder, RoundedCornerShape(14.dp))
+            .background(Color.White)
             .padding(vertical = 4.dp)
     ) {
         names.forEach { name ->
@@ -2990,107 +2756,91 @@ private fun MentionSuggestions(names: List<String>, onPick: (String) -> Unit) {
 private fun MediaPopup(
     onPick: (MessageKind) -> Unit,
     onCamera: () -> Unit = {},
-    onLocation: () -> Unit = {},
-    onPoll: () -> Unit = {}
+    onLocation: () -> Unit = {}
 ) {
-    val extra = NcTheme.extra
-    /*
-     * A grid of six, not a ladder of six.
-     *
-     * The old panel was one 206 dp column of full-width rows with a view-once switch on top: it
-     * was taller than the keyboard it replaced and the switch armed a future action nobody could
-     * see. Six tiles in two rows fit under the thumb, and view-once now lives on the photo it
-     * applies to (see [MediaPreviewScreen]).
-     */
-    val tiles = listOf(
-        MediaTile("Camera", Icons.Rounded.PhotoCamera, Color(0xFF0EA5E9), Color(0xFF0369A1)) to onCamera,
-        MediaTile("Photos", Icons.Rounded.Image, Color(0xFFA855F7), Color(0xFF7E22CE)) to {
-            onPick(MessageKind.Photo)
-        },
-        MediaTile("Videos", Icons.Rounded.Videocam, Color(0xFFEC4899), Color(0xFFBE185D)) to {
-            onPick(MessageKind.Video)
-        },
-        MediaTile("Poll", Icons.Rounded.Poll, Color(0xFF8B5CF6), Color(0xFF6D28D9)) to onPoll,
-        MediaTile("Files", Icons.Rounded.Description, Color(0xFF3B82F6), Color(0xFF1D4ED8)) to {
-            onPick(MessageKind.Document)
-        },
-        MediaTile("Location", Icons.Rounded.LocationOn, Color(0xFF10B981), Color(0xFF047857)) to onLocation
-    )
     Column(
         modifier = Modifier
-            .width(292.dp)
-            .shadow(14.dp, RoundedCornerShape(20.dp))
+            .width(180.dp)
+            .shadow(12.dp, RoundedCornerShape(20.dp))
             .clip(RoundedCornerShape(20.dp))
-            .background(extra.surfaceElevated)
-            .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
-            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .background(Color.White)
     ) {
-        tiles.chunked(3).forEach { row ->
-            Row(modifier = Modifier.fillMaxWidth()) {
-                row.forEach { (tile, action) ->
-                    MediaTileButton(tile = tile, modifier = Modifier.weight(1f), onClick = action)
-                }
-            }
-        }
-    }
-}
-
-/** One cell of the attachment grid: a coloured square and its word. */
-private data class MediaTile(
-    val label: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val tint: Color,
-    val deep: Color
-)
-
-@Composable
-private fun MediaTileButton(tile: MediaTile, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val extra = NcTheme.extra
-    val interaction = rememberPressSource()
-    Column(
-        modifier = modifier
-            .pressFeedback(interaction)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(52.dp)
-                .clip(RoundedCornerShape(17.dp))
-                .background(Brush.linearGradient(listOf(tile.tint, tile.deep))),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = tile.icon,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-        Text(
-            text = tile.label,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            color = extra.textSecondary,
-            maxLines = 1
+        MediaOption(
+            label = "Camera",
+            icon = Icons.Rounded.PhotoCamera,
+            tint = Color(0xFF0EA5E9),
+            background = Brush.linearGradient(listOf(Color(0xFFE0F2FE), Color(0xFFBAE6FD))),
+            onClick = onCamera
+        )
+        MediaOption(
+            label = "Photos",
+            icon = Icons.Rounded.Image,
+            tint = Color(0xFF9333EA),
+            background = Brush.linearGradient(listOf(Color(0xFFF3E8FF), Color(0xFFE9D5FF))),
+            onClick = { onPick(MessageKind.Photo) }
+        )
+        MediaOption(
+            label = "Videos",
+            icon = Icons.Rounded.Videocam,
+            tint = Color(0xFFDB2777),
+            background = Brush.linearGradient(listOf(Color(0xFFFCE7F3), Color(0xFFFBCFE8))),
+            onClick = { onPick(MessageKind.Video) }
+        )
+        MediaOption(
+            label = "Files",
+            icon = Icons.Rounded.Description,
+            tint = Color(0xFF2563EB),
+            background = Brush.linearGradient(listOf(Color(0xFFDBEAFE), Color(0xFFBFDBFE))),
+            onClick = { onPick(MessageKind.Document) }
+        )
+        MediaOption(
+            label = "Location",
+            icon = Icons.Rounded.LocationOn,
+            tint = Color(0xFF059669),
+            background = Brush.linearGradient(listOf(Color(0xFFD1FAE5), Color(0xFFA7F3D0))),
+            onClick = onLocation
         )
     }
 }
 
-/**
- * A file the picker returned, waiting for Send.
- *
- * [allowViewOnce] is decided where the chat is known: view-once is a 1:1 photo/video feature and
- * a group has no switch to offer.
- */
-private data class PendingMedia(
-    val uri: Uri,
-    val kind: MessageKind,
-    val allowViewOnce: Boolean
-)
+@Composable
+private fun MediaOption(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    background: Brush,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = NcSpace.lg, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NcSpace.md)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(background),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Text(
+            text = label,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color(0xFF374151)
+        )
+    }
+}
 
 /** Which call surface the header buttons open. */
 private enum class CallKind { Audio, Video }

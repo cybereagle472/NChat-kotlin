@@ -31,7 +31,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +43,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,10 +58,13 @@ import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.designsystem.NcToggle
 import com.nchat.app.core.designsystem.pressFeedback
 import com.nchat.app.core.designsystem.rememberPressSource
+import com.nchat.app.core.diagnostics.CheckRow
+import com.nchat.app.core.diagnostics.SyncCheck
 import com.nchat.app.data.ServiceLocator
 import com.nchat.app.data.local.StorageEntry
 import com.nchat.app.data.model.BlockedContact
 import androidx.compose.foundation.lazy.items
+import com.nchat.app.network.ApiLog
 import com.nchat.app.network.E2eeBackup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -74,37 +79,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import com.nchat.app.data.repository.ActiveSession
-import com.nchat.app.data.repository.AppearanceSettings
-import com.nchat.app.data.repository.AuthResult
-import com.nchat.app.data.repository.DarkStyle
-import com.nchat.app.core.media.ChatSounds
-import com.nchat.app.core.media.TonePreview
-import com.nchat.app.feature.chats.ChatBackdrop
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.PlayCircle
-import androidx.compose.material.icons.rounded.NotificationsActive
 import com.nchat.app.data.repository.NotificationSettings
 import com.nchat.app.data.repository.PrivacySettings
-import com.nchat.app.data.repository.ThemeMode
-import com.nchat.app.data.repository.validatePasswordChange
 import androidx.compose.runtime.collectAsState
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.LightMode
 
-private val PaneTitle: Color
-    @Composable get() = NcTheme.extra.textPrimary
-private val PaneBody: Color
-    @Composable get() = NcTheme.extra.textTertiary
-private val PaneValue: Color
-    @Composable get() = NcTheme.extra.accentText
+private val PaneTitle = Color(0xFF1E293B)
+private val PaneBody = Color(0xFF64748B)
+private val PaneValue = Color(0xFF7C3AED)
 
 /** Shared chrome for the settings sub-pages: gradient header with a back pill + list body. */
 @Composable
@@ -179,20 +162,9 @@ private fun SettingsPaneScaffold(
     }
 }
 
-/** Glass card that groups related rows with a specular vertical rim in Dark Mode. */
+/** White glass card that groups related rows. */
 @Composable
 private fun PaneSection(title: String? = null, content: @Composable () -> Unit) {
-    val extra = NcTheme.extra
-    val shape = RoundedCornerShape(16.dp)
-    val borderMod = if (extra.isDark) {
-        Modifier.border(
-            1.dp,
-            Brush.verticalGradient(listOf(extra.glassSheenTop, extra.glassSheenBottom)),
-            shape
-        )
-    } else {
-        Modifier.border(1.dp, extra.sectionBorder, shape)
-    }
     Column(modifier = Modifier.fillMaxWidth()) {
         if (title != null) {
             Text(
@@ -207,9 +179,9 @@ private fun PaneSection(title: String? = null, content: @Composable () -> Unit) 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(shape)
-                .background(extra.sectionFill)
-                .then(borderMod)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xCCFFFFFF))
+                .border(1.dp, Color(0xCCFFFFFF), RoundedCornerShape(16.dp))
         ) {
             content()
         }
@@ -275,7 +247,7 @@ private fun SettingRow(
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
                     contentDescription = null,
-                    tint = NcTheme.extra.textMuted,
+                    tint = Color(0xFFCBD5E1),
                     modifier = Modifier
                         .padding(start = 6.dp)
                         .size(18.dp)
@@ -286,7 +258,7 @@ private fun SettingRow(
             HorizontalDivider(
                 modifier = Modifier.padding(start = 14.dp),
                 thickness = 1.dp,
-                color = NcTheme.extra.divider
+                color = Color(0xFFF1F5F9)
             )
         }
     }
@@ -333,7 +305,7 @@ private fun SwitchRow(
             HorizontalDivider(
                 modifier = Modifier.padding(start = 14.dp),
                 thickness = 1.dp,
-                color = NcTheme.extra.divider
+                color = Color(0xFFF1F5F9)
             )
         }
     }
@@ -346,11 +318,8 @@ fun PrivacyPane(
     onBack: () -> Unit,
     onLastSeenChange: () -> Unit,
     onProfilePhotoChange: () -> Unit,
-    onAboutChange: () -> Unit,
-    onStatusChange: () -> Unit,
     onReadReceiptsChange: (Boolean) -> Unit,
-    blockedCount: Int = 0,
-    onOpenBlocked: () -> Unit = {}
+    onOnlineStatusChange: (Boolean) -> Unit
 ) {
     SettingsPaneScaffold(
         title = "Privacy",
@@ -360,8 +329,8 @@ fun PrivacyPane(
         item(key = "visibility") {
             PaneSection(title = "Who can see my info") {
                 SettingRow(
-                    title = "Last seen and online",
-                    subtitle = "When you were last online, and whether the green dot shows",
+                    title = "Last seen",
+                    subtitle = "When you were last online",
                     value = settings.lastSeen.label,
                     onClick = onLastSeenChange
                 )
@@ -369,19 +338,7 @@ fun PrivacyPane(
                     title = "Profile photo",
                     subtitle = "Your avatar in search results",
                     value = settings.profilePhoto.label,
-                    onClick = onProfilePhotoChange
-                )
-                SettingRow(
-                    title = "About",
-                    subtitle = "Your bio on your profile",
-                    value = settings.about.label,
-                    onClick = onAboutChange
-                )
-                SettingRow(
-                    title = "Status",
-                    subtitle = "Who can view your status updates",
-                    value = settings.status.label,
-                    onClick = onStatusChange,
+                    onClick = onProfilePhotoChange,
                     last = true
                 )
             }
@@ -395,14 +352,11 @@ fun PrivacyPane(
                     checked = settings.readReceipts,
                     onCheckedChange = onReadReceiptsChange
                 )
-                SettingRow(
-                    title = "Blocked contacts",
-                    subtitle = if (blockedCount == 0) {
-                        "Nobody is blocked"
-                    } else {
-                        "$blockedCount ${if (blockedCount == 1) "person" else "people"} blocked"
-                    },
-                    onClick = onOpenBlocked,
+                SwitchRow(
+                    title = "Online status",
+                    subtitle = "Let friends see when you are active",
+                    checked = settings.onlineStatus,
+                    onCheckedChange = onOnlineStatusChange,
                     last = true
                 )
             }
@@ -433,14 +387,6 @@ fun NotificationsPane(
     onBackgroundChange: (Boolean) -> Unit,
     onBatterySettings: () -> Unit
 ) {
-    // The tones live on this page as well as being played by it — a sound setting that cannot
-    // choose the sound sends the user hunting through another screen (owner, 2026-11-30).
-    val ringtoneRes by ServiceLocator.sounds.ringtone.collectAsState()
-    val notificationRes by ServiceLocator.sounds.notification.collectAsState()
-    val chatSounds by ServiceLocator.sounds.chatSounds.collectAsState()
-    val previewContext = androidx.compose.ui.platform.LocalContext.current
-    DisposableEffect(Unit) { onDispose { TonePreview.stop() } }
-
     SettingsPaneScaffold(
         title = "Notifications",
         subtitle = "Messages, calls, sounds",
@@ -458,45 +404,7 @@ fun NotificationsPane(
                     title = "Show preview",
                     subtitle = "Include the message text in the alert",
                     checked = settings.preview,
-                    onCheckedChange = onPreviewChange
-                )
-                SwitchRow(
-                    title = "Sound",
-                    subtitle = "Play a tone for new messages",
-                    checked = settings.sound,
-                    onCheckedChange = onSoundChange
-                )
-                HorizontalDivider(color = NcTheme.extra.sectionBorder)
-                SoundToneRow(
-                    title = "Message tone",
-                    subtitle = "For a message that arrives while the chat is closed. Tap to hear it.",
-                    options = listOf(
-                        com.nchat.app.R.raw.notification_1 to "Tone 1",
-                        com.nchat.app.R.raw.notification_2 to "Tone 2"
-                    ),
-                    selected = notificationRes,
-                    onPick = { res ->
-                        ServiceLocator.sounds.setNotification(res)
-                        TonePreview.play(previewContext, res)
-                        ServiceLocator.notifications.rebuildSoundChannels()
-                    }
-                )
-                HorizontalDivider(color = NcTheme.extra.sectionBorder)
-                SoundToggleRow(
-                    title = "Sounds in chats",
-                    subtitle = "A soft pop when a message arrives in the open chat, and one for your own message.",
-                    checked = chatSounds,
-                    onChange = { on ->
-                        ServiceLocator.sounds.setChatSounds(on)
-                        ChatSounds.setEnabled(on)
-                    }
-                )
-                HorizontalDivider(color = NcTheme.extra.sectionBorder)
-                SwitchRow(
-                    title = "Vibrate",
-                    subtitle = "Buzz when a message arrives",
-                    checked = settings.vibrate,
-                    onCheckedChange = onVibrateChange,
+                    onCheckedChange = onPreviewChange,
                     last = true
                 )
             }
@@ -508,22 +416,8 @@ fun NotificationsPane(
                     title = "Calls",
                     subtitle = "Ring for incoming voice and video calls",
                     checked = settings.calls,
-                    onCheckedChange = onCallsChange
-                )
-                HorizontalDivider(color = NcTheme.extra.sectionBorder)
-                SoundToneRow(
-                    title = "Ringtone",
-                    subtitle = "NChat's own ring. Tap a tone to hear it.",
-                    options = listOf(
-                        com.nchat.app.R.raw.ringtone_1 to "Ring 1",
-                        com.nchat.app.R.raw.ringtone_2 to "Ring 2"
-                    ),
-                    selected = ringtoneRes,
-                    onPick = { res ->
-                        ServiceLocator.sounds.setRingtone(res)
-                        TonePreview.play(previewContext, res)
-                        ServiceLocator.notifications.rebuildSoundChannels()
-                    }
+                    onCheckedChange = onCallsChange,
+                    last = true
                 )
             }
         }
@@ -545,6 +439,24 @@ fun NotificationsPane(
                     title = "Battery usage",
                     subtitle = "Let NChat stay awake so alerts are not delayed",
                     onClick = onBatterySettings,
+                    last = true
+                )
+            }
+        }
+
+        item(key = "sound") {
+            PaneSection(title = "Sound") {
+                SwitchRow(
+                    title = "Sound",
+                    subtitle = "Play a tone for new messages",
+                    checked = settings.sound,
+                    onCheckedChange = onSoundChange
+                )
+                SwitchRow(
+                    title = "Vibrate",
+                    subtitle = "Buzz when a message arrives",
+                    checked = settings.vibrate,
+                    onCheckedChange = onVibrateChange,
                     last = true
                 )
             }
@@ -741,13 +653,12 @@ fun BlockedUsersPane(
     ) {
         if (blockedPeople.isEmpty()) {
             item(key = "blocked-empty") {
-                val extra = NcTheme.extra
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(extra.sectionFill)
-                        .border(1.dp, extra.sectionBorder, RoundedCornerShape(16.dp))
+                        .background(Color(0x99FFFFFF))
+                        .border(1.dp, Color(0x99FFFFFF), RoundedCornerShape(16.dp))
                         .padding(vertical = 40.dp, horizontal = NcSpace.lg),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -755,13 +666,13 @@ fun BlockedUsersPane(
                         modifier = Modifier
                             .size(56.dp)
                             .clip(CircleShape)
-                            .background(extra.accentSurface),
+                            .background(Color(0xFFF3E8FF)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Block,
                             contentDescription = null,
-                            tint = extra.accentText,
+                            tint = Color(0xFF9333EA),
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -828,7 +739,7 @@ fun BlockedUsersPane(
                             HorizontalDivider(
                                 modifier = Modifier.padding(start = 66.dp),
                                 thickness = 1.dp,
-                                color = NcTheme.extra.divider
+                                color = Color(0xFFF1F5F9)
                             )
                         }
                     }
@@ -848,10 +759,174 @@ fun BlockedUsersPane(
     }
 }
 
-private val PaneColorAccent: Color
-    @Composable get() = NcTheme.extra.accentText
+private val PaneColorAccent = Color(0xFF7C3AED)
 
-/** A small filled pill used for primary actions in settings panes. */
+/**
+ * Settings ▸ Sync check.
+ *
+ * Answers "is my data missing, or is the request failing?" without a cable: every endpoint
+ * the screens depend on is called once and shown with the server's own answer, plus the live
+ * request log and the identity the app is signed in as. One tap copies the lot.
+ */
+@Composable
+fun SyncCheckPane(onBack: () -> Unit) {
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var rows by remember { mutableStateOf<List<CheckRow>>(emptyList()) }
+    var running by remember { mutableStateOf(false) }
+
+    fun runNow() {
+        if (running) return
+        running = true
+        scope.launch {
+            rows = runCatching { SyncCheck.run(ServiceLocator.api) }
+                .getOrElse {
+                    listOf(
+                        CheckRow(
+                            name = "Check crashed",
+                            path = "-",
+                            ok = false,
+                            detail = "${it.javaClass.simpleName}: ${it.message}",
+                            millis = 0
+                        )
+                    )
+                }
+            running = false
+        }
+    }
+
+    LaunchedEffect(Unit) { runNow() }
+
+    val tokens = ServiceLocator.tokens
+    val identity = buildString {
+        appendLine("NChat sync report")
+        appendLine("server:  ${ServiceLocator.serverUrl}")
+        appendLine("account: ${tokens.email ?: "not signed in"}")
+        appendLine("user id: ${tokens.userId ?: "-"}")
+        appendLine("name:    ${tokens.fullName ?: "-"}   @${tokens.username ?: "-"}")
+        appendLine()
+        rows.forEach {
+            appendLine("${if (it.ok) "OK  " else "FAIL"} ${it.name} (${it.path}) ${it.millis} ms")
+            appendLine("      ${it.detail}")
+        }
+        appendLine()
+        appendLine("recent requests")
+        appendLine(ApiLog.dump().ifBlank { "(none)" })
+    }
+
+    SettingsPaneScaffold(
+        title = "Sync check",
+        subtitle = "What the server answers",
+        onBack = onBack
+    ) {
+        item(key = "identity") {
+            PaneSection {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = tokens.email ?: "not signed in",
+                        color = PaneTitle,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "id ${tokens.userId?.take(8) ?: "-"} · " +
+                            ServiceLocator.serverUrl.removePrefix("https://").removePrefix("http://"),
+                        color = PaneBody,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        item(key = "actions") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = NcSpace.md, bottom = NcSpace.sm),
+                horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+            ) {
+                PaneButton(
+                    label = if (running) "Checking…" else "Run check",
+                    modifier = Modifier.weight(1f),
+                    onClick = { runNow() }
+                )
+                PaneButton(
+                    label = "Copy report",
+                    modifier = Modifier.weight(1f),
+                    onClick = { clipboard.setText(AnnotatedString(identity)) }
+                )
+            }
+        }
+
+        item(key = "rows") {
+            PaneSection {
+                rows.forEachIndexed { index, row ->
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (row.ok) "OK" else "FAIL",
+                                color = if (row.ok) Color(0xFF16A34A) else Color(0xFFDC2626),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
+                            Text(
+                                text = row.name,
+                                color = PaneTitle,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(text = "${row.millis} ms", color = PaneBody, fontSize = 10.sp)
+                        }
+                        Text(
+                            text = "${row.path} — ${row.detail}",
+                            color = PaneBody,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    if (index != rows.lastIndex) {
+                        HorizontalDivider(color = Color(0x22000000))
+                    }
+                }
+                if (rows.isEmpty()) {
+                    Text(
+                        text = "Checking…",
+                        color = PaneBody,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        }
+
+        item(key = "log") {
+            Column(modifier = Modifier.padding(top = NcSpace.md)) {
+                Text(
+                    text = "Recent requests",
+                    color = PaneTitle,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = ApiLog.dump().ifBlank { "(none yet)" },
+                    color = PaneBody,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0x99FFFFFF))
+                        .padding(10.dp)
+                )
+            }
+        }
+    }
+}
+
+/** A small filled pill used for the two actions above. */
 @Composable
 private fun PaneButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val interaction = rememberPressSource()
@@ -883,6 +958,7 @@ fun ChatsPane(onBack: () -> Unit) {
     val selected by store.selection.collectAsState()
     val current = com.nchat.app.data.local.Wallpaper.entries
         .firstOrNull { it.id == selected } ?: com.nchat.app.data.local.Wallpaper.Default
+
     SettingsPaneScaffold(
         title = "Chats",
         subtitle = "Wallpaper for every conversation",
@@ -894,9 +970,8 @@ fun ChatsPane(onBack: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(132.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .background(current.brush())
                 ) {
-                    ChatBackdrop(wallpaper = current)
                     // Two sample bubbles, so the choice is judged the way it will be seen: behind
                     // a conversation, not as a colour chip in a list.
                     Column(
@@ -909,13 +984,12 @@ fun ChatsPane(onBack: () -> Unit) {
                             modifier = Modifier
                                 .widthIn(max = 190.dp)
                                 .clip(RoundedCornerShape(14.dp, 14.dp, 14.dp, 4.dp))
-                                .background(NcTheme.extra.bubbleIncoming)
-                                .border(1.dp, NcTheme.extra.bubbleIncomingBorder, RoundedCornerShape(14.dp, 14.dp, 14.dp, 4.dp))
+                                .background(Color.White)
                                 .padding(horizontal = 10.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = "How does this one look?",
-                                color = NcTheme.extra.bubbleIncomingText,
+                                color = Color(0xFF1E293B),
                                 fontSize = 12.sp
                             )
                         }
@@ -1011,107 +1085,6 @@ fun ChatsPane(onBack: () -> Unit) {
     }
 }
 
-/**
- * One tone choice: the two files named so they can be told apart, and a tap that both picks and
- * plays — choosing a ringtone by name alone is choosing blind.
- */
-@Composable
-private fun SoundToneRow(
-    title: String,
-    subtitle: String,
-    options: List<Pair<Int, String>>,
-    selected: Int,
-    onPick: (Int) -> Unit
-) {
-    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) {
-        Text(text = title, color = PaneTitle, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-        Text(
-            text = subtitle,
-            color = PaneBody,
-            fontSize = 11.sp,
-            lineHeight = 16.sp,
-            modifier = Modifier.padding(top = 2.dp)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            options.forEach { (res, label) ->
-                val active = res == selected
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (active) Color(0xFF7C3AED).copy(alpha = 0.12f) else NcTheme.extra.surfaceMuted)
-                        .border(
-                            1.dp,
-                            if (active) Color(0xFF7C3AED) else Color.Transparent,
-                            RoundedCornerShape(12.dp)
-                        )
-                        .clickable { onPick(res) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (active) Icons.Rounded.CheckCircle else Icons.Rounded.PlayCircle,
-                        contentDescription = null,
-                        tint = if (active) Color(0xFF7C3AED) else PaneBody,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = label,
-                        color = if (active) Color(0xFF7C3AED) else PaneTitle,
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.padding(start = 7.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** A plain on/off row, for "Sounds in chats". */
-@Composable
-private fun SoundToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onChange(!checked) }
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, color = PaneTitle, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(
-                text = subtitle,
-                color = PaneBody,
-                fontSize = 11.sp,
-                lineHeight = 16.sp,
-                modifier = Modifier.padding(top = 2.dp, end = 10.dp)
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Color(0xFF7C3AED),
-                uncheckedThumbColor = Color(0xFFF8FAFC),
-                uncheckedTrackColor = Color(0xFFCBD5E1),
-                uncheckedBorderColor = Color.Transparent
-            )
-        )
-    }
-}
-
 /** One wallpaper: the gradient itself, ringed when chosen. */
 @Composable
 private fun WallpaperTile(
@@ -1130,6 +1103,7 @@ private fun WallpaperTile(
                 .fillMaxWidth()
                 .height(58.dp)
                 .clip(shape)
+                .background(wallpaper.brush())
                 .border(
                     width = if (selected) 2.dp else 1.dp,
                     color = if (selected) Color(0xFF7C3AED) else Color(0x1A0F172A),
@@ -1138,11 +1112,6 @@ private fun WallpaperTile(
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
-            // The tile *is* the wallpaper — the mesh, the painting, the gradient — not a swatch of
-            // its average colour. Beating inside the same clip keeps the drift from bleeding out.
-            Box(modifier = Modifier.fillMaxSize().clip(shape)) {
-                ChatBackdrop(wallpaper = wallpaper)
-            }
             if (selected) {
                 Box(
                     modifier = Modifier
@@ -1363,14 +1332,13 @@ private fun PassphraseField(label: String, value: String, shown: Boolean, enable
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(start = 2.dp, bottom = 4.dp)
         )
-        val extra = NcTheme.extra
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(46.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(extra.surfaceMuted)
-                .border(1.dp, extra.inputBorder, RoundedCornerShape(12.dp))
+                .background(Color(0xFFF9FAFB))
+                .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp),
             contentAlignment = Alignment.CenterStart
         ) {
@@ -1397,7 +1365,6 @@ private fun BackupNote(text: String) {
 /** What the last backup or restore came to. */
 @Composable
 private fun BackupNotice(text: String) {
-    val extra = NcTheme.extra
     Text(
         text = text,
         color = PaneTitle,
@@ -1408,689 +1375,7 @@ private fun BackupNotice(text: String) {
             .fillMaxWidth()
             .padding(top = 10.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(extra.accentSurface)
+            .background(Color(0xFFF3E8FF))
             .padding(10.dp)
     )
-}
-
-/**
- * Settings ▸ Account security: password change, active session management, and
- * self-service account deletion.
- */
-@Composable
-fun AccountSecurityPane(onBack: () -> Unit) {
-    val auth = ServiceLocator.authRepository
-    val scope = rememberCoroutineScope()
-
-    var currentPassword by remember { mutableStateOf("") }
-    var newPassword by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var showPasswords by remember { mutableStateOf(false) }
-    var changingPassword by remember { mutableStateOf(false) }
-    var passwordNotice by remember { mutableStateOf<String?>(null) }
-
-    var sessions by remember { mutableStateOf<List<ActiveSession>>(emptyList()) }
-    var loadingSessions by remember { mutableStateOf(true) }
-    var sessionsError by remember { mutableStateOf<String?>(null) }
-    var revokingId by remember { mutableStateOf<String?>(null) }
-    var revokingOthers by remember { mutableStateOf(false) }
-
-    var showDeleteDialog by remember { mutableStateOf(false) }
-    var deletePassword by remember { mutableStateOf("") }
-    var showDeletePassword by remember { mutableStateOf(false) }
-    var deletingAccount by remember { mutableStateOf(false) }
-    var deleteError by remember { mutableStateOf<String?>(null) }
-
-    fun reloadSessions() {
-        scope.launch {
-            loadingSessions = true
-            sessionsError = null
-            val result = auth.activeSessions()
-            result.onSuccess { list ->
-                sessions = list
-            }.onFailure { err ->
-                sessionsError = err.message ?: "Could not load active sessions"
-            }
-            loadingSessions = false
-        }
-    }
-
-    LaunchedEffect(Unit) { reloadSessions() }
-
-    SettingsPaneScaffold(
-        title = "Account security",
-        subtitle = "Password, active sessions, delete account",
-        onBack = onBack
-    ) {
-        item(key = "change-password") {
-            PaneSection(title = "Change password") {
-                Column(modifier = Modifier.padding(NcSpace.md)) {
-                    PassphraseField(
-                        label = "Current password",
-                        value = currentPassword,
-                        shown = showPasswords,
-                        enabled = !changingPassword,
-                        onValueChange = { currentPassword = it; passwordNotice = null }
-                    )
-                    PassphraseField(
-                        label = "New password (min 6 characters)",
-                        value = newPassword,
-                        shown = showPasswords,
-                        enabled = !changingPassword,
-                        onValueChange = { newPassword = it; passwordNotice = null }
-                    )
-                    PassphraseField(
-                        label = "Confirm new password",
-                        value = confirmPassword,
-                        shown = showPasswords,
-                        enabled = !changingPassword,
-                        onValueChange = { confirmPassword = it; passwordNotice = null }
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (showPasswords) "Hide passwords" else "Show passwords",
-                            color = PaneValue,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showPasswords = !showPasswords }
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
-                        )
-                        if (changingPassword) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = PaneValue
-                            )
-                        } else {
-                            PaneButton(
-                                label = "Update password",
-                                modifier = Modifier.widthIn(min = 148.dp)
-                            ) {
-                                val error = validatePasswordChange(currentPassword, newPassword, confirmPassword)
-                                if (error != null) {
-                                    passwordNotice = error
-                                    return@PaneButton
-                                }
-                                scope.launch {
-                                    changingPassword = true
-                                    passwordNotice = null
-                                    when (val res = auth.changePassword(currentPassword, newPassword)) {
-                                        is AuthResult.Success -> {
-                                            currentPassword = ""
-                                            newPassword = ""
-                                            confirmPassword = ""
-                                            passwordNotice = "Password updated. All other sessions were signed out."
-                                            NcToaster.show("Password updated")
-                                            reloadSessions()
-                                        }
-                                        is AuthResult.Failure -> {
-                                            passwordNotice = res.message
-                                        }
-                                    }
-                                    changingPassword = false
-                                }
-                            }
-                        }
-                    }
-
-                    passwordNotice?.let { BackupNotice(it) }
-                }
-            }
-        }
-
-        item(key = "active-sessions") {
-            PaneSection(title = "Active sessions") {
-                Column(modifier = Modifier.padding(NcSpace.md)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = when {
-                                loadingSessions -> "Checking active sessions…"
-                                sessionsError != null -> sessionsError!!
-                                else -> "${sessions.size} active session${if (sessions.size == 1) "" else "s"}"
-                            },
-                            color = if (sessionsError != null) Color(0xFFDC2626) else PaneBody,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "Refresh",
-                            color = PaneValue,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(enabled = !loadingSessions) { reloadSessions() }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-
-                    if (sessions.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        sessions.forEachIndexed { index, session ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = session.deviceLabel,
-                                            color = PaneTitle,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (session.isCurrent) {
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = "This device",
-                                                color = PaneValue,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(NcTheme.extra.accentSurface)
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "Signed in ${formatSessionTimestamp(session.createdAt)}",
-                                        color = PaneBody,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(top = 2.dp)
-                                    )
-                                }
-                                if (!session.isCurrent) {
-                                    Spacer(Modifier.width(8.dp))
-                                    val busy = revokingId == session.id
-                                    Text(
-                                        text = if (busy) "…" else "Sign out",
-                                        color = Color(0xFFDC2626),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable(enabled = !busy && !revokingOthers) {
-                                                scope.launch {
-                                                    revokingId = session.id
-                                                    when (val res = auth.revokeSession(session.id)) {
-                                                        is AuthResult.Success -> {
-                                                            sessions = sessions.filterNot { it.id == session.id }
-                                                            NcToaster.show("Session signed out")
-                                                        }
-                                                        is AuthResult.Failure -> NcToaster.show(res.message)
-                                                    }
-                                                    revokingId = null
-                                                }
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                            if (index < sessions.lastIndex) {
-                                HorizontalDivider(thickness = 1.dp, color = NcTheme.extra.divider)
-                            }
-                        }
-
-                        if (sessions.count { !it.isCurrent } > 0) {
-                            Spacer(Modifier.height(10.dp))
-                            val extra = NcTheme.extra
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(extra.dangerSurface)
-                                    .border(1.dp, extra.dangerBorder, RoundedCornerShape(12.dp))
-                                    .clickable(enabled = !revokingOthers) {
-                                        scope.launch {
-                                            revokingOthers = true
-                                            when (val res = auth.revokeOtherSessions()) {
-                                                is AuthResult.Success -> {
-                                                    NcToaster.show("Other sessions signed out")
-                                                    reloadSessions()
-                                                }
-                                                is AuthResult.Failure -> NcToaster.show(res.message)
-                                            }
-                                            revokingOthers = false
-                                        }
-                                    }
-                                    .padding(vertical = 10.dp),
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = if (revokingOthers) "Signing out other sessions…" else "Sign out all other sessions",
-                                    color = extra.dangerText,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "delete-account") {
-            PaneSection(title = "Danger zone") {
-                Column(modifier = Modifier.padding(NcSpace.md)) {
-                    Text(
-                        text = "Delete account",
-                        color = Color(0xFFDC2626),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Permanently deletes your NChat account, profile, messages, uploaded files, and encryption keys on this phone. This cannot be undone.",
-                        color = PaneBody,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFFDC2626))
-                            .clickable {
-                                deletePassword = ""
-                                deleteError = null
-                                showDeletePassword = false
-                                showDeleteDialog = true
-                            }
-                            .padding(vertical = 11.dp),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = "Delete my account",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (showDeleteDialog) {
-        AlertDialog(
-            onDismissRequest = {
-                if (!deletingAccount) showDeleteDialog = false
-            },
-            title = { Text("Delete account permanently?", color = Color(0xFFDC2626)) },
-            text = {
-                Column {
-                    Text(
-                        text = "Enter your password to confirm. Your account, direct messages, and encryption keys will be erased and cannot be recovered.",
-                        fontSize = 13.sp,
-                        color = PaneBody,
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    )
-                    PassphraseField(
-                        label = "Account password",
-                        value = deletePassword,
-                        shown = showDeletePassword,
-                        enabled = !deletingAccount,
-                        onValueChange = { deletePassword = it; deleteError = null }
-                    )
-                    Text(
-                        text = if (showDeletePassword) "Hide password" else "Show password",
-                        color = PaneValue,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showDeletePassword = !showDeletePassword }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                    deleteError?.let { err ->
-                        Text(
-                            text = err,
-                            color = Color(0xFFDC2626),
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !deletingAccount,
-                    onClick = {
-                        if (deletePassword.isEmpty()) {
-                            deleteError = "Enter your password to confirm"
-                            return@TextButton
-                        }
-                        scope.launch {
-                            deletingAccount = true
-                            deleteError = null
-                            when (val res = auth.deleteAccount(deletePassword)) {
-                                is AuthResult.Success -> {
-                                    showDeleteDialog = false
-                                    NcToaster.show("Account deleted")
-                                }
-                                is AuthResult.Failure -> {
-                                    deleteError = res.message
-                                }
-                            }
-                            deletingAccount = false
-                        }
-                    }
-                ) {
-                    Text(
-                        text = if (deletingAccount) "Deleting…" else "Delete permanently",
-                        color = Color(0xFFDC2626),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !deletingAccount,
-                    onClick = { showDeleteDialog = false }
-                ) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-}
-
-private fun formatSessionTimestamp(raw: String): String {
-    val clean = raw.trim().replace('T', ' ').removeSuffix("Z")
-    return if (clean.length >= 16) clean.substring(0, 16) + " UTC" else clean.ifEmpty { "recently" }
-}
-
-/**
- * Settings ▸ Appearance: System / Light / Dark selector plus Obsidian Aurora vs AMOLED Black
- * glassmorphism styles, with a live mini chat preview card that updates on every tap.
- */
-@Composable
-fun AppearancePane(
-    settings: AppearanceSettings,
-    onThemeModeChange: (ThemeMode) -> Unit,
-    onDarkStyleChange: (DarkStyle) -> Unit,
-    onBack: () -> Unit
-) {
-    val extra = NcTheme.extra
-
-    SettingsPaneScaffold(
-        title = "Appearance",
-        subtitle = "Theme & glassmorphic dark mode",
-        onBack = onBack
-    ) {
-        item(key = "live-preview") {
-            PaneSection(title = "Live preview") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(174.dp)
-                        .background(Brush.linearGradient(extra.bodyGradient))
-                ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        // Mini brand glass header bar
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Brush.linearGradient(extra.brandGradient))
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.24f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("N", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Column(modifier = Modifier.padding(start = 10.dp)) {
-                                Text(
-                                    text = "NChat Preview",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = if (extra.isDark) settings.darkStyle.label else "Light Violet Glass",
-                                    color = Color.White.copy(alpha = 0.8f),
-                                    fontSize = 10.sp
-                                )
-                            }
-                        }
-
-                        // Sample incoming & outgoing bubbles over the active backdrop
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .widthIn(max = 220.dp)
-                                    .clip(RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp))
-                                    .background(extra.bubbleIncoming)
-                                    .border(
-                                        1.dp,
-                                        extra.bubbleIncomingBorder,
-                                        RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp)
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = "This frosted midnight glass looks awesome ✨",
-                                    color = extra.bubbleIncomingText,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.End)
-                                    .widthIn(max = 210.dp)
-                                    .clip(RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp))
-                                    .background(Brush.linearGradient(extra.bubbleMineGradient))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Zero compromise on beauty!",
-                                    color = Color.White,
-                                    fontSize = 12.sp
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.DoneAll,
-                                    contentDescription = "Read",
-                                    tint = Color(0xFFE0F2FE),
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "theme-mode") {
-            PaneSection(title = "Theme mode") {
-                ThemeMode.entries.forEachIndexed { index, mode ->
-                    val selected = settings.themeMode == mode
-                    val icon = when (mode) {
-                        ThemeMode.System -> Icons.Rounded.BrightnessAuto
-                        ThemeMode.Light -> Icons.Rounded.LightMode
-                        ThemeMode.Dark -> Icons.Rounded.DarkMode
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onThemeModeChange(mode)
-                                NcToaster.show("Theme: ${mode.label}")
-                            }
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (selected) extra.accentSurface else extra.surfaceMuted)
-                                .border(
-                                    1.dp,
-                                    if (selected) extra.accentText.copy(alpha = 0.55f) else extra.divider,
-                                    RoundedCornerShape(11.dp)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = if (selected) extra.accentText else extra.textTertiary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 12.dp)
-                        ) {
-                            Text(
-                                text = mode.label,
-                                color = PaneTitle,
-                                fontSize = 14.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                            )
-                            Text(
-                                text = mode.subtitle,
-                                color = PaneBody,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
-                        if (selected) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(Brush.linearGradient(extra.brandGradient)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Selected",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
-                    }
-                    if (index != ThemeMode.entries.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 64.dp),
-                            thickness = 1.dp,
-                            color = extra.divider
-                        )
-                    }
-                }
-            }
-        }
-
-        item(key = "dark-style") {
-            PaneSection(title = "Dark glass style") {
-                Column(
-                    modifier = Modifier.padding(NcSpace.md),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    DarkStyle.entries.forEach { style ->
-                        val selected = settings.darkStyle == style
-                        val swatchColors = when (style) {
-                            DarkStyle.Aurora -> listOf(Color(0xFF070514), Color(0xFF1F1147), Color(0xFF7C3AED))
-                            DarkStyle.Amoled -> listOf(Color(0xFF000000), Color(0xFF090514), Color(0xFFA78BFA))
-                        }
-                        val cardShape = RoundedCornerShape(14.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(cardShape)
-                                .background(if (selected) extra.accentSurface else extra.surfaceMuted)
-                                .border(
-                                    width = if (selected) 1.5.dp else 1.dp,
-                                    color = if (selected) extra.accentText else extra.divider,
-                                    shape = cardShape
-                                )
-                                .clickable {
-                                    onDarkStyleChange(style)
-                                    NcToaster.show("Dark style: ${style.label}")
-                                }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(Brush.linearGradient(swatchColors))
-                                    .border(1.5.dp, Color(0x80DDD6FE), CircleShape)
-                            )
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 12.dp)
-                            ) {
-                                Text(
-                                    text = style.label,
-                                    color = PaneTitle,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = style.subtitle,
-                                    color = PaneBody,
-                                    fontSize = 11.sp,
-                                    lineHeight = 15.sp,
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
-                            }
-                            if (selected) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(Brush.linearGradient(extra.brandGradient)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Selected",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }

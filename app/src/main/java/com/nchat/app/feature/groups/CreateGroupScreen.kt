@@ -65,7 +65,7 @@ fun CreateGroupScreen(
     var selected by remember { mutableStateOf(emptySet<String>()) }
     val canCreate = name.isNotBlank() && selected.isNotEmpty()
 
-    Column(modifier = modifier.fillMaxSize().background(Brush.linearGradient(extra.bodyGradient))) {
+    Column(modifier = modifier.fillMaxSize().background(Color.White)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -119,14 +119,14 @@ fun CreateGroupScreen(
                         modifier = Modifier
                             .size(84.dp)
                             .clip(CircleShape)
-                            .background(extra.accentSurface)
-                            .border(2.dp, extra.accentText.copy(alpha = 0.45f), CircleShape),
+                            .background(Color(0xFFF3E8FF))
+                            .border(2.dp, Color(0xFFE9D5FF), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.CameraAlt,
                             contentDescription = "Add group photo",
-                            tint = extra.accentText,
+                            tint = Color(0xFF9333EA),
                             modifier = Modifier.size(26.dp)
                         )
                     }
@@ -246,8 +246,8 @@ private fun FieldCard(label: String, content: @Composable () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(extra.sectionFill)
-            .border(1.dp, extra.sectionBorder, RoundedCornerShape(16.dp))
+            .background(Color(0xFFF8FAFC))
+            .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(16.dp))
             .padding(horizontal = NcSpace.lg, vertical = NcSpace.md)
     ) {
         Text(

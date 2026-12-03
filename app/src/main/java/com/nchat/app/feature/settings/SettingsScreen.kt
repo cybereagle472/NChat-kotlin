@@ -25,16 +25,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
@@ -95,13 +98,6 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel()
 ) {
     val context = LocalContext.current
-    // Read on every settings open: the flag changes when a call crashes, and when it is reset here.
-    var compatibilityTick by androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf(0)
-    }
-    val callCompatibilityMode = androidx.compose.runtime.remember(compatibilityTick) {
-        com.nchat.app.data.calls.CallSafeMode.enabled(context)
-    }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val profile by ServiceLocator.profileRepository.profile.collectAsStateWithLifecycle()
     val avatar by ServiceLocator.profileRepository.avatar.collectAsStateWithLifecycle()
@@ -115,7 +111,6 @@ fun SettingsScreen(
     val preferences = ServiceLocator.preferencesRepository
     val privacy by preferences.privacy.collectAsStateWithLifecycle()
     val notifications by preferences.notifications.collectAsStateWithLifecycle()
-    val appearance by preferences.appearance.collectAsStateWithLifecycle()
     val blockedPeople by ServiceLocator.friendRepository.blockedPeople.collectAsStateWithLifecycle()
 
     when (section) {
@@ -123,19 +118,10 @@ fun SettingsScreen(
             PrivacyPane(
                 settings = privacy,
                 onBack = { section = SettingsPane.Main },
-                onLastSeenChange = {
-                    val next = privacy.lastSeen.next()
-                    preferences.setLastSeen(next)
-                    // WhatsApp behaviour: "Online" rides with "Last seen". Choosing Nobody hides the
-                    // green dot too, instead of leaving a second switch to contradict it.
-                    preferences.setOnlineStatus(next != com.nchat.app.data.repository.Visibility.Nobody)
-                },
+                onLastSeenChange = { preferences.setLastSeen(privacy.lastSeen.next()) },
                 onProfilePhotoChange = { preferences.setProfilePhoto(privacy.profilePhoto.next()) },
-                onAboutChange = { preferences.setAbout(privacy.about.next()) },
-                onStatusChange = { preferences.setStatus(privacy.status.next()) },
                 onReadReceiptsChange = preferences::setReadReceipts,
-                blockedCount = blockedPeople.size,
-                onOpenBlocked = { section = SettingsPane.Blocked }
+                onOnlineStatusChange = preferences::setOnlineStatus
             )
             return
         }
@@ -177,7 +163,7 @@ fun SettingsScreen(
         SettingsPane.Blocked -> {
             BlockedUsersPane(
                 blockedPeople = blockedPeople,
-                onBack = { section = SettingsPane.Privacy },
+                onBack = { section = SettingsPane.Main },
                 onUnblock = { person ->
                     ServiceLocator.friendRepository.unblock(person.id)
                     NcToaster.show("${person.name} unblocked — your chat is back")
@@ -186,18 +172,8 @@ fun SettingsScreen(
             return
         }
 
-        SettingsPane.AccountSecurity -> {
-            AccountSecurityPane(onBack = { section = SettingsPane.Main })
-            return
-        }
-
-        SettingsPane.Appearance -> {
-            AppearancePane(
-                settings = appearance,
-                onThemeModeChange = preferences::setThemeMode,
-                onDarkStyleChange = preferences::setDarkStyle,
-                onBack = { section = SettingsPane.Main }
-            )
+        SettingsPane.Sync -> {
+            SyncCheckPane(onBack = { section = SettingsPane.Main })
             return
         }
 
@@ -212,8 +188,6 @@ fun SettingsScreen(
             onUpdateName = ServiceLocator.profileRepository::updateName,
             onUpdateAbout = ServiceLocator.profileRepository::updateAbout,
             onAvatarChanged = { ServiceLocator.profileRepository.setAvatar(it) },
-            onChangeUsername = { ServiceLocator.profileRepository.changeUsername(it) },
-            onCheckUsername = { ServiceLocator.profileRepository.isUsernameAvailable(it) },
             modifier = modifier
         )
         return
@@ -235,11 +209,11 @@ fun SettingsScreen(
                 item(key = "account") {
                     SettingsSection {
                         SettingsMenuItem(
-                            tone = MenuTone.Indigo,
-                            icon = Icons.Rounded.Security,
-                            title = "Account security",
-                            subtitle = "Change password, active sessions, delete account",
-                            onClick = { section = SettingsPane.AccountSecurity }
+                            tone = MenuTone.Purple,
+                            icon = Icons.Rounded.Person,
+                            title = "Account",
+                            subtitle = "Profile, username, email",
+                            onClick = { section = SettingsPane.Profile }
                         )
                         SettingsMenuItem(
                             tone = MenuTone.Green,
@@ -254,6 +228,18 @@ fun SettingsScreen(
                             title = "Notifications",
                             subtitle = "Messages, calls, sounds",
                             onClick = { section = SettingsPane.Notifications }
+                        )
+                        SettingsMenuItem(
+                            tone = MenuTone.Red,
+                            icon = Icons.Rounded.Block,
+                            title = "Blocked Users",
+                            subtitle = if (blockedPeople.isEmpty()) {
+                                "Manage blocked contacts"
+                            } else {
+                                "${blockedPeople.size} blocked"
+                            },
+                            onClick = { section = SettingsPane.Blocked },
+                            last = true
                         )
                     }
                 }
@@ -281,50 +267,27 @@ fun SettingsScreen(
                             subtitle = BackupText.SUBTITLE,
                             onClick = { section = SettingsPane.Backup }
                         )
-                        SettingsMenuItem(
-                            tone = MenuTone.Teal,
-                            icon = Icons.Rounded.Palette,
-                            title = "Appearance",
-                            subtitle = "${appearance.themeMode.label} · ${appearance.darkStyle.label}",
-                            onClick = { section = SettingsPane.Appearance },
-                            last = true
-                        )
+                        SettingsMenuItem(MenuTone.Teal, Icons.Rounded.Palette, "Appearance", "Theme, dark mode")
+                        SettingsMenuItem(MenuTone.Indigo, Icons.Rounded.Language, "Language", "English", last = true)
                     }
                 }
 
                 item(key = "support") {
                     SettingsSection {
-                        SettingsMenuItem(
-                            tone = MenuTone.Cyan,
-                            icon = Icons.Rounded.HelpOutline,
-                            title = "Help",
-                            subtitle = "FAQ, contact us, privacy policy",
-                            onClick = { NcToaster.show("Help & FAQ coming soon") }
-                        )
+                        SettingsMenuItem(MenuTone.Cyan, Icons.Rounded.HelpOutline, "Help", "FAQ, contact us, privacy policy")
                         SettingsMenuItem(
                             tone = MenuTone.Gray,
                             icon = Icons.Rounded.Info,
                             title = "About",
                             subtitle = "Version ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}"
                         )
-                        /*
-                         * Only present on a phone whose WebRTC died natively during a call: the app
-                         * switched itself to software video and a delayed camera (CallSafeMode).
-                         * Shown so it is a decision the owner can see and undo, not a hidden mood.
-                         */
-                        if (callCompatibilityMode) {
-                            SettingsMenuItem(
-                                tone = MenuTone.Teal,
-                                icon = Icons.Rounded.Security,
-                                title = "Call compatibility mode",
-                                subtitle = "On — video uses software encoding after a crash. Tap to reset.",
-                                onClick = {
-                                    com.nchat.app.data.calls.CallSafeMode.disable(context)
-                                    compatibilityTick += 1
-                                    NcToaster.show("Calling will try the normal path again")
-                                }
-                            )
-                        }
+                        SettingsMenuItem(
+                            tone = MenuTone.Gray,
+                            icon = Icons.Rounded.Sync,
+                            title = "Sync check",
+                            subtitle = "What the server answers, call by call",
+                            onClick = { section = SettingsPane.Sync }
+                        )
                         SettingsMenuItem(
                             tone = MenuTone.Indigo,
                             icon = Icons.Rounded.Refresh,
@@ -354,7 +317,6 @@ fun SettingsScreen(
                  * phone that goes to somebody else. Each opens a dialog that says what follows.
                  */
                 item(key = "logout") {
-                    val extra = NcTheme.extra
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -365,8 +327,8 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(if (extra.isDark) extra.dangerSurface else extra.sectionFill)
-                                .border(1.dp, extra.dangerBorder, RoundedCornerShape(16.dp))
+                                .background(Color(0xCCFFFFFF))
+                                .border(1.dp, Color(0x99FECACA), RoundedCornerShape(16.dp))
                                 .clickable { leaving = LogOut.Keep }
                                 .padding(vertical = 15.dp),
                             horizontalArrangement = Arrangement.Center,
@@ -375,12 +337,12 @@ fun SettingsScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Logout,
                                 contentDescription = null,
-                                tint = extra.dangerText,
+                                tint = Color(0xFFDC2626),
                                 modifier = Modifier.size(19.dp)
                             )
                             Text(
                                 text = LogOutText.KEEP_ROW,
-                                color = extra.dangerText,
+                                color = Color(0xFFDC2626),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(start = 8.dp)
@@ -388,7 +350,7 @@ fun SettingsScreen(
                         }
                         Text(
                             text = LogOutText.ERASE_ROW,
-                            color = extra.dangerText,
+                            color = Color(0xFFB91C1C),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,
@@ -420,6 +382,14 @@ fun SettingsScreen(
                         Text(
                             text = "NChat v${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}",
                             fontSize = 12.sp,
+                            color = NcTheme.extra.textMuted,
+                            textAlign = TextAlign.Center
+                        )
+                        // Read-only, straight from BuildConfig: this is how you check that the
+                        // build actually received the address it was compiled with.
+                        Text(
+                            text = "Server: ${builtInServer()}",
+                            fontSize = 11.sp,
                             color = NcTheme.extra.textMuted,
                             textAlign = TextAlign.Center
                         )
@@ -693,27 +663,17 @@ private fun SettingsHeader(
     }
 }
 
-/** Glass card group with specular vertical rim in Dark Mode. */
+/** Bright glass group: `rgba(255,255,255,.8)` fill, white hairline border. */
 @Composable
 private fun SettingsSection(content: @Composable () -> Unit) {
     val extra = NcTheme.extra
-    val shape = RoundedCornerShape(16.dp)
-    val borderMod = if (extra.isDark) {
-        Modifier.border(
-            1.dp,
-            Brush.verticalGradient(listOf(extra.glassSheenTop, extra.glassSheenBottom)),
-            shape
-        )
-    } else {
-        Modifier.border(1.dp, extra.sectionBorder, shape)
-    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = NcSpace.md)
-            .clip(shape)
+            .clip(RoundedCornerShape(16.dp))
             .background(extra.sectionFill)
-            .then(borderMod)
+            .border(1.dp, extra.sectionBorder, RoundedCornerShape(16.dp))
     ) {
         content()
     }
@@ -731,8 +691,6 @@ private fun SettingsMenuItem(
 ) {
     val extra = NcTheme.extra
     val interaction = rememberPressSource()
-    val tileBg = if (extra.isDark) tone.darkBackground else tone.background
-    val tileFg = if (extra.isDark) tone.darkForeground else tone.foreground
 
     Column {
         Row(
@@ -752,20 +710,13 @@ private fun SettingsMenuItem(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(tileBg)
-                    .then(
-                        if (extra.isDark) {
-                            Modifier.border(1.dp, tileFg.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
-                        } else {
-                            Modifier
-                        }
-                    ),
+                    .background(tone.background),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = tileFg,
+                    tint = tone.foreground,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -802,29 +753,39 @@ private fun SettingsMenuItem(
             HorizontalDivider(
                 modifier = Modifier.padding(start = 70.dp),
                 thickness = 1.dp,
-                color = extra.divider
+                color = MenuDivider
             )
         }
     }
 }
 
-/** Pastel icon tiles in Light Mode, luminous gemstone glass tiles in Dark Mode. */
-private enum class MenuTone(
-    val background: Color,
-    val foreground: Color,
-    val darkBackground: Color,
-    val darkForeground: Color
-) {
-    Purple(Color(0xFFF3E8FF), Color(0xFF9333EA), Color(0x33A855F7), Color(0xFFD8B4FE)),
-    Green(Color(0xFFDCFCE7), Color(0xFF16A34A), Color(0x2E22C55E), Color(0xFF4ADE80)),
-    Orange(Color(0xFFFFEDD5), Color(0xFFEA580C), Color(0x2EF97316), Color(0xFFFB923C)),
-    Red(Color(0xFFFEE2E2), Color(0xFFDC2626), Color(0x2EEF4444), Color(0xFFF87171)),
-    Blue(Color(0xFFDBEAFE), Color(0xFF2563EB), Color(0x2E3B82F6), Color(0xFF60A5FA)),
-    Teal(Color(0xFFCCFBF1), Color(0xFF0D9488), Color(0x2E14B8A6), Color(0xFF2DD4BF)),
-    Indigo(Color(0xFFE0E7FF), Color(0xFF4F46E5), Color(0x336366F1), Color(0xFFA5B4FC)),
-    Cyan(Color(0xFFCFFAFE), Color(0xFF0891B2), Color(0x2E06B6D4), Color(0xFF22D3EE)),
-    Gray(Color(0xFFF3F4F6), Color(0xFF6B7280), Color(0x29C4B5FD), Color(0xFFC4B5FD))
+private val MenuDivider = Color(0xFFF3F4F6)
+
+/** Pastel icon tiles from the reference `.settings-menu-icon.*` rules. */
+private enum class MenuTone(val background: Color, val foreground: Color) {
+    Purple(Color(0xFFF3E8FF), Color(0xFF9333EA)),
+    Green(Color(0xFFDCFCE7), Color(0xFF16A34A)),
+    Orange(Color(0xFFFFEDD5), Color(0xFFEA580C)),
+    Red(Color(0xFFFEE2E2), Color(0xFFDC2626)),
+    Blue(Color(0xFFDBEAFE), Color(0xFF2563EB)),
+    Teal(Color(0xFFCCFBF1), Color(0xFF0D9488)),
+    Indigo(Color(0xFFE0E7FF), Color(0xFF4F46E5)),
+    Cyan(Color(0xFFCFFAFE), Color(0xFF0891B2)),
+    Gray(Color(0xFFF3F4F6), Color(0xFF6B7280))
 }
 
 /** Which pane of Settings is showing. */
-private enum class SettingsPane { Main, Profile, AccountSecurity, Privacy, Notifications, Blocked, Chats, Storage, Backup, Appearance }
+private enum class SettingsPane { Main, Profile, Privacy, Notifications, Blocked, Chats, Storage, Backup, Sync }
+
+
+/**
+ * The host this APK was compiled against, with the scheme stripped so it reads like a name.
+ *
+ * It is a label, not a setting — there is no way to change it from the UI (the address is
+ * baked in at build time). It exists so "did the build get my address?" has a visual answer.
+ */
+private fun builtInServer(): String =
+    ServiceLocator.serverUrl
+        .removePrefix("https://")
+        .removePrefix("http://")
+        .ifEmpty { "not set in this build" }

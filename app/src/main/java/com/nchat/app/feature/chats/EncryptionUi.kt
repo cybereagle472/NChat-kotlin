@@ -141,7 +141,7 @@ fun SecurityCodeDialog(
         Column(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(extra.surfaceElevated)
+                .background(Color.White)
                 // With the QR code the sheet is taller than a small screen.
                 .verticalScroll(rememberScrollState())
                 .padding(NcSpace.lg)

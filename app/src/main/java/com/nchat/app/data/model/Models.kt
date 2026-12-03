@@ -6,101 +6,11 @@ import kotlinx.serialization.Transient
 
 /** Message payload types, mirroring the icons used in the reference previews. */
 @Serializable
-enum class MessageKind { Text, Photo, Video, Voice, Document, Location, Poll }
+enum class MessageKind { Text, Photo, Video, Voice, Document, Location }
 
-/** Supported disappearing-messages timers synced with `GET/PUT /messages/disappearing/:otherId`. */
-enum class DisappearingTimer(val seconds: Int, val label: String, val shortLabel: String) {
-    Off(0, "Off", "Off"),
-    Hours24(86_400, "24 hours", "24h"),
-    Days7(604_800, "7 days", "7d"),
-    Days30(2_592_000, "30 days", "30d"),
-    Days90(7_776_000, "90 days", "90d");
-
-    companion object {
-        fun fromSeconds(seconds: Int): DisappearingTimer =
-            entries.firstOrNull { it.seconds == seconds } ?: Off
-    }
-}
-
-/** Inline metadata embedded inside a `type = "poll"` message's content JSON. */
-@Immutable
+/** Delivery state: single grey tick when sent, double sky tick when read. */
 @Serializable
-data class PollSummary(
-    val pollId: String,
-    val question: String,
-    val options: List<String>,
-    val allowMultiple: Boolean = false
-)
-
-/** Live poll option with server-authoritative vote count and caller's vote flag. */
-@Immutable
-@Serializable
-data class PollOption(
-    val index: Int,
-    val text: String,
-    val count: Int = 0,
-    val votedByMe: Boolean = false,
-    val voters: List<String> = emptyList()
-)
-
-/** Live poll state returned by `/polls/:id`, `/polls/:id/vote`, and `/polls/:id/close`. */
-@Immutable
-@Serializable
-data class Poll(
-    val id: String,
-    val creatorId: String? = null,
-    val chatType: String = "dm",
-    val chatId: String = "",
-    val question: String,
-    val options: List<PollOption>,
-    val totalVotes: Int = 0,
-    val allowMultiple: Boolean = false,
-    val closedAt: String? = null,
-    val createdAt: String = ""
-) {
-    val isClosed: Boolean get() = !closedAt.isNullOrBlank()
-}
-
-/** Parses the JSON body embedded in a `MessageKind.Poll` message without throwing. */
-fun parsePollSummary(raw: String): PollSummary? = runCatching {
-    val obj = kotlinx.serialization.json.Json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
-        ?: return null
-    val pollId = (obj["poll_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-        ?: return null
-    val question = (obj["question"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-        ?: return null
-    val opts = (obj["options"] as? kotlinx.serialization.json.JsonArray)
-        ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-        .orEmpty()
-    if (opts.size < 2) return null
-    val allowMultiple = (obj["allow_multiple"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
-        ?: false
-    PollSummary(pollId = pollId, question = question, options = opts, allowMultiple = allowMultiple)
-}.getOrNull()
-
-/** Delivery state: clock sending, 1 grey tick sent, 2 grey ticks delivered, 2 sky ticks read. */
-@Serializable
-enum class DeliveryState { Sending, Sent, Delivered, Read }
-
-/**
- * Derives the delivery tick state for a message from the server flags.
- * Incoming messages carry [DeliveryState.Read] (ticks are only rendered on outgoing bubbles).
- */
-fun deliveryStateOf(isMine: Boolean, isRead: Boolean, deliveredAt: String?): DeliveryState = when {
-    !isMine -> DeliveryState.Read
-    isRead -> DeliveryState.Read
-    !deliveredAt.isNullOrBlank() -> DeliveryState.Delivered
-    else -> DeliveryState.Sent
-}
-
-/**
- * Applies a realtime delivery acknowledgement to an outgoing message without ever downgrading
- * [DeliveryState.Read] or prematurely promoting [DeliveryState.Sending].
- */
-fun DeliveryState.afterDelivered(): DeliveryState = when (this) {
-    DeliveryState.Sent -> DeliveryState.Delivered
-    DeliveryState.Sending, DeliveryState.Delivered, DeliveryState.Read -> this
-}
+enum class DeliveryState { Sending, Sent, Read }
 
 @Immutable
 @Serializable
@@ -173,12 +83,6 @@ data class Message(
      * installation. [text] is then a notice in its place, not something anybody wrote.
      */
     val unreadable: Boolean = false,
-    /** ISO-8601 expiry timestamp when sent inside a disappearing-messages chat. */
-    val expiresAt: String? = null,
-    /** True for view-once photos/videos that disappear after the recipient opens them once. */
-    val viewOnce: Boolean = false,
-    /** ISO-8601 timestamp when a view-once photo/video was opened; non-null means wiped. */
-    val viewedAt: String? = null,
     /**
      * How much of this message's file has reached the server, 0f…1f — null when nothing is
      * uploading.
@@ -217,10 +121,6 @@ data class Message(
 
     private fun render(): String = when {
         deleted -> "This message was deleted"
-        viewOnce && !viewedAt.isNullOrBlank() -> "Opened"
-        viewOnce && kind == MessageKind.Video -> "View-once video"
-        viewOnce -> "View-once photo"
-        kind == MessageKind.Poll -> parsePollSummary(text)?.let { "Poll · ${it.question}" } ?: "Poll"
         kind == MessageKind.Voice ->
             durationLabel?.takeIf { it.isNotBlank() }?.let { "Voice message ($it)" } ?: "Voice message"
         kind == MessageKind.Photo -> labelled("Photo")
@@ -293,13 +193,7 @@ data class ActiveCall(
      * running, and the screen says "Reconnecting…" instead of pretending everything is fine.
      * Only after the grace period does it become "Connection lost".
      */
-    val reconnecting: Boolean = false,
-
-    /**
-     * The phone's own bandwidth reading says the line is thin (fair or poor), so the camera has
-     * been given a smaller budget and the screen says so — quietly, under the name.
-     */
-    val weakNetwork: Boolean = false
+    val reconnecting: Boolean = false
 ) {
     val answered: Boolean get() = state == CallState.Connecting || state == CallState.Live
 }
@@ -574,13 +468,7 @@ data class UserProfile(
      * only exists until the process dies, so without this the app fell back to initials on every
      * launch even though the server had the picture all along.
      */
-    val avatarUrl: String? = null,
-    /**
-     * When this account may change its @handle again (ISO, from the server) and when it last did.
-     * A username is unique and changeable once a week — see `UsernamePolicy`.
-     */
-    val usernameChangeAllowedAt: String? = null,
-    val usernameLastChanged: String? = null
+    val avatarUrl: String? = null
 )
 
 /** Newlines and runs of spaces have no place in a one-line snippet. */

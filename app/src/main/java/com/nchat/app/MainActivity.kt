@@ -10,7 +10,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,7 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.nchat.app.core.update.UpdateForeground
 import com.nchat.app.core.util.CrashLog
-import com.nchat.app.core.util.TimeFormat
 import com.nchat.app.data.PendingOpen
 import com.nchat.app.data.ServiceLocator
 import com.nchat.app.data.notifications.NcNotifications
@@ -42,10 +40,6 @@ class MainActivity : ComponentActivity() {
         // Composition root: the backend address comes from BuildConfig (see nchat.properties),
         // so there is nothing to configure here at runtime.
         ServiceLocator.init(applicationContext)
-        // 12-hour or 24-hour is the phone's answer, and every stamp in the app follows it — the
-        // same rule WhatsApp uses. Read again on resume, so flipping the phone's switch shows up
-        // the next time the app comes back rather than only after a restart.
-        TimeFormat.followDeviceSetting(this)
         // Keeps messages arriving while the app is closed — see BackgroundSyncService.
         ServiceLocator.applyBackgroundSync()
         requestNotificationPermission()
@@ -56,22 +50,6 @@ class MainActivity : ComponentActivity() {
             // If the previous launch died, show why before anything else. Reading and
             // deleting one small text file cannot fail in a way that matters.
             var report by remember { mutableStateOf(CrashLog.read(context)) }
-            /*
-             * Put the report on the clipboard the moment it is shown.
-             *
-             * The owner has had to transcribe three crash reports by hand from a phone without a
-             * cable. Copying it costs nothing and turns "please send me the report" into one paste.
-             */
-            LaunchedEffect(Unit) {
-                report?.let { text ->
-                    runCatching {
-                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(
-                            android.content.ClipData.newPlainText("NChat crash report", text)
-                        )
-                    }
-                }
-            }
             val pending = report
             if (pending != null) {
                 CrashReportScreen(
@@ -108,11 +86,8 @@ class MainActivity : ComponentActivity() {
          * the screen (the call may have ended while the notification sat there).
          */
         intent.getStringExtra(NcNotifications.EXTRA_CALL_ID)?.let { callId ->
-            val autoAnswer = intent.getBooleanExtra(NcNotifications.EXTRA_AUTO_ANSWER, false)
-            ServiceLocator.pendingCallAutoAnswer.value = autoAnswer
             ServiceLocator.pendingCall.value = callId
             intent.removeExtra(NcNotifications.EXTRA_CALL_ID)
-            intent.removeExtra(NcNotifications.EXTRA_AUTO_ANSWER)
         }
 
         val chatId = intent.getStringExtra(NcNotifications.EXTRA_CHAT_ID) ?: return
@@ -155,7 +130,5 @@ class MainActivity : ComponentActivity() {
         }
         // The update page looks for a release again, and carries on after "Install unknown apps".
         UpdateForeground.onResume()
-        // 12-hour or 24-hour is the phone's answer, and every stamp follows it (see TimeFormat).
-        TimeFormat.followDeviceSetting(this)
     }
 }

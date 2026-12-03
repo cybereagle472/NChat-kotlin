@@ -126,16 +126,13 @@ fun MessageActionMenu(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val density = LocalDensity.current
             val cardWidth = 248.dp
-            // A ~55 dp reaction strip, full rows (forward and delete always, reply/copy/edit and
-            // reply-privately when they apply), then the pin/star/select/info tiles and two
-            // dividers. The anchor maths below needs an honest total or the card can land
-            // half off-screen on the last message.
-            val rowCount = 2 +
+            // Rows: reply?/forward/copy?/star/select/edit?/delete under a ~50 dp reaction strip.
+            val rowCount = 5 +
                 (if (showReplyPrivately) 1 else 0) +
                 (if (showReply) 1 else 0) +
                 (if (showCopy) 1 else 0) +
                 (if (showEdit) 1 else 0)
-            val estimatedHeight = 55.dp + (rowCount * 38).dp + 76.dp
+            val estimatedHeight = 55.dp + (rowCount * 38).dp
 
             val anchorCenterX = anchor?.let { with(density) { it.center.x.toDp() } } ?: (maxWidth / 2)
             val anchorTop = anchor?.let { with(density) { it.top.toDp() } }
@@ -174,36 +171,29 @@ fun MessageActionMenu(
                     modifier = Modifier
                         .shadow(16.dp, RoundedCornerShape(16.dp))
                         .clip(RoundedCornerShape(16.dp))
-                        .background(extra.surfaceElevated)
-                        .border(1.dp, extra.glassBorder, RoundedCornerShape(16.dp))
+                        .background(Color.White)
+                        .border(1.dp, Color(0x14000000), RoundedCornerShape(16.dp))
                 ) {
                     ReactionStrip(
                         onReact = onReact,
                         reactedEmojis = reactedEmojis,
                         onShowAllReactions = onShowAllReactions
                     )
-                    HorizontalDivider(thickness = 1.dp, color = extra.divider)
-                    /*
-                     * WhatsApp's options, arranged its own way.
-                     *
-                     * The list used to be ten full-width rows one under another, which is taller
-                     * than the card can politely be and gives Star the same weight as Delete.
-                     * The things you do to a message — reply, copy, forward, edit, answer the
-                     * author privately — stay as rows; the things you switch on it — pin, star,
-                     * select, delivery info — are a strip of small tiles under them, so the card
-                     * reads in one glance and the destructive row sits alone at the bottom.
-                     */
+                    HorizontalDivider(thickness = 1.dp, color = Color(0xFFF1F5F9))
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
                         if (showReply) {
                             MenuAction(Icons.Rounded.Reply, "Reply", extra.textSecondary, onClick = onReply)
                         }
+                        MenuAction(Icons.Rounded.Forward, "Forward", extra.textSecondary, onClick = onForward)
                         if (showCopy) {
                             MenuAction(Icons.Rounded.ContentCopy, "Copy", extra.textSecondary, onClick = onCopy)
                         }
-                        MenuAction(Icons.Rounded.Forward, "Forward", extra.textSecondary, onClick = onForward)
-                        if (showEdit) {
-                            MenuAction(Icons.Rounded.Edit, "Edit", extra.textSecondary, onClick = onEdit)
-                        }
+                        MenuAction(
+                            icon = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                            label = if (isStarred) "Unstar" else "Star",
+                            tint = extra.textSecondary,
+                            onClick = onStar
+                        )
                         if (showReplyPrivately) {
                             MenuAction(
                                 icon = Icons.Rounded.Person,
@@ -212,46 +202,27 @@ fun MessageActionMenu(
                                 onClick = onReplyPrivately
                             )
                         }
-
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = extra.divider,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        MenuAction(
+                            icon = Icons.Rounded.PushPin,
+                            label = if (isPinned) "Unpin" else "Pin",
+                            tint = extra.textSecondary,
+                            onClick = onPin
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            MenuTile(
-                                icon = Icons.Rounded.PushPin,
-                                label = if (isPinned) "Unpin" else "Pin",
-                                active = isPinned,
-                                onClick = onPin
-                            )
-                            MenuTile(
-                                icon = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                label = if (isStarred) "Unstar" else "Star",
-                                active = isStarred,
-                                onClick = onStar
-                            )
-                            MenuTile(
-                                icon = Icons.Rounded.Checklist,
-                                label = "Select",
-                                onClick = onSelect
-                            )
-                            MenuTile(
-                                icon = Icons.Rounded.Info,
-                                label = "Info",
-                                onClick = onInfo
-                            )
+                        MenuAction(
+                            icon = Icons.Rounded.Checklist,
+                            label = "Select",
+                            tint = extra.textSecondary,
+                            onClick = onSelect
+                        )
+                        MenuAction(
+                            icon = Icons.Rounded.Info,
+                            label = "Info",
+                            tint = extra.textSecondary,
+                            onClick = onInfo
+                        )
+                        if (showEdit) {
+                            MenuAction(Icons.Rounded.Edit, "Edit", extra.textSecondary, onClick = onEdit)
                         }
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = extra.divider,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
                         MenuAction(
                             icon = Icons.Rounded.Delete,
                             label = "Delete",
@@ -363,7 +334,6 @@ fun ReactionPickerSheet(
                     )
             )
 
-            val extra = NcTheme.extra
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -374,7 +344,7 @@ fun ReactionPickerSheet(
                     }
                     .shadow(18.dp, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(extra.surfaceElevated)
+                    .background(Color.White)
                     .navigationBarsPadding()
             ) {
                 Row(
@@ -387,7 +357,7 @@ fun ReactionPickerSheet(
                         text = "Reactions",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = extra.textSecondary,
+                        color = NcTheme.extra.textSecondary,
                         modifier = Modifier.weight(1f)
                     )
                     Box(
@@ -400,12 +370,12 @@ fun ReactionPickerSheet(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close reactions",
-                            tint = extra.textTertiary,
+                            tint = NcTheme.extra.textTertiary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-                HorizontalDivider(thickness = 1.dp, color = extra.divider)
+                HorizontalDivider(thickness = 1.dp, color = Color(0xFFF1F5F9))
 
                 Column(modifier = Modifier.padding(NcSpace.md)) {
                     AllReactions.chunked(8).forEach { row ->
@@ -418,7 +388,7 @@ fun ReactionPickerSheet(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             if (emoji in reactedEmojis) {
-                                                extra.accentSurface
+                                                Color(0xFFEDE9FE)
                                             } else {
                                                 Color.Transparent
                                             }
@@ -434,45 +404,6 @@ fun ReactionPickerSheet(
                 }
             }
         }
-    }
-}
-
-/**
- * One of the four small actions under the rows: icon over a short label, in a square that is a
- * third of the width it would take as a row. Selected states (a starred or pinned message) keep
- * the accent colour, so the popup still says what is already true.
- */
-@Composable
-private fun MenuTile(
-    icon: ImageVector,
-    label: String,
-    active: Boolean = false,
-    onClick: () -> Unit
-) {
-    val extra = NcTheme.extra
-    val interaction = rememberPressSource()
-    Column(
-        modifier = Modifier
-            .width(54.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (active) extra.accentText else extra.textTertiary,
-            modifier = Modifier.size(17.dp)
-        )
-        Text(
-            text = label,
-            fontSize = 10.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (active) extra.accentText else extra.textSecondary,
-            maxLines = 1
-        )
     }
 }
 
