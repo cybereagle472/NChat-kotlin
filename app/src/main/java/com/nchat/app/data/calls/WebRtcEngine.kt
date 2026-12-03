@@ -358,6 +358,34 @@ class WebRtcEngine private constructor(
         }
     }
 
+    /**
+     * One statistics snapshot, in the neutral form [CallQualityReader] understands.
+     *
+     * Read on demand rather than streamed: the call screen asks twice a second, the numbers stay
+     * cheap, and nothing runs in the background of a call that is already over.
+     */
+    fun readStats(onResult: (List<StatRow>) -> Unit) {
+        val pc = peerConnection
+        if (pc == null) {
+            onResult(emptyList())
+            return
+        }
+        runCatching {
+            pc.getStats { report ->
+                val rows = runCatching {
+                    @Suppress("UNCHECKED_CAST")
+                    report.statsMap.map { (id, stat) ->
+                        StatRow(id, stat.type, stat.members as Map<String, Any?>)
+                    }
+                }.getOrDefault(emptyList())
+                onResult(rows)
+            }
+        }.onFailure { failure ->
+            Log.w(TAG, "statistics unavailable", failure)
+            onResult(emptyList())
+        }
+    }
+
     /** Adds a relayed candidate, or queues it until this side can accept it. */
     fun addRemoteCandidate(candidate: JsonObject) {
         val parsed = runCatching {

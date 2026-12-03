@@ -689,6 +689,51 @@ class NChatApi(private val client: ApiClient) {
         client.post("/calls/$id/answer", body { if (answerSdp != null) put("answer_sdp", answerSdp) })
     }
 
+    /**
+     * One anonymous line about a finished call: what the network did, never what was said.
+     *
+     * Deliberately quiet — the caller ignores the response, so a reporting failure can never
+     * affect a call.
+     */
+    suspend fun reportCallQuality(
+        callId: String?,
+        callType: String,
+        durationSeconds: Long,
+        codec: String,
+        relay: Boolean,
+        outboundKbps: Int,
+        inboundKbps: Int,
+        lossPercent: Double,
+        rttMs: Int,
+        width: Int,
+        height: Int,
+        fps: Int,
+        network: String,
+        device: String,
+        sdkInt: Int
+    ) {
+        client.post(
+            "/calls/quality",
+            body {
+                if (callId != null) put("call_id", callId)
+                put("call_type", callType)
+                put("duration_seconds", durationSeconds)
+                put("codec", codec)
+                put("relay", relay)
+                put("out_kbps", outboundKbps)
+                put("in_kbps", inboundKbps)
+                put("loss_percent", lossPercent)
+                put("rtt_ms", rttMs)
+                put("width", width)
+                put("height", height)
+                put("fps", fps)
+                put("network", network)
+                put("device", device)
+                put("sdk_int", sdkInt)
+            }
+        )
+    }
+
     suspend fun endCall(id: String, status: String = "ended", duration: Long? = null) {
         client.post(
             "/calls/$id/end",

@@ -3667,3 +3667,27 @@ Every one stops at `engine: start`, i.e. **inside `WebRtcFactory.ensure` / `WebR
 **1.0.89:** the library is pinned to **125.6422.07**, the generation that was current while Android 10 was, instead of the newest (150.x, current NDK toolchain, 16 KB alignment). Everything else is unchanged: audio-only initialisation for voice calls, per-step tracing, the video fallback, no foreground service, wake lock, notification, clipboard/breadcrumb reports. The trace also now records whether the library came from the APK or from disk.
 
 **Open risk stated plainly:** if 150.x was not the cause, 125.x will not fix it either, and the next report will show it dying on the same line — but with the load source now recorded. The alternative lever (running the media library in its own process so an abort cannot close the app) is a much larger change and has not been attempted.
+
+## Calls plan, stage 1 — measurement (2026-12-01)
+
+Owner's decisions: stages **one at a time, merged only at the end**; background calls **reintroduced with no
+setting**; group calls **need an SFU**; video **WhatsApp-style adaptive**; quality data **uploaded**.
+
+**Stage 1 (this commit, unmerged).** A call is now measured while it runs and reported when it ends:
+
+- `data/calls/CallQuality.kt` — `StatRow` (an Android-free row of a WebRTC snapshot), `CallQuality` (bitrates,
+  loss, round trip, resolution, fps, codec, relay, bars, one-line summary) and `CallQualityReader`, a pure
+  parser + delta calculator. Pure so it can be tested in the JVM job — see `calls/CallQualityReaderTest`.
+- `WebRtcEngine.readStats` — one `getStats` snapshot on demand, converted to `StatRow`s. Nothing streams in
+  the background; the call screen asks.
+- `RemoteCallRepository.quality` — a `StateFlow` sampled every 2 s while the line is live, plus
+  `stopQualityWatch()` which averages the samples and posts them to `/calls/quality` when the call ends.
+  Reports only calls with at least two samples; the request runs on the app scope and its failure is a log line.
+- `CallOverlay` — a three-bar chip with the one-line summary, tappable for loss/rtt/codec/fps. Colour never
+  shouts: a poor line is short bars, not red text.
+- Worker — `POST /calls/quality` (declared before the `/:id` routes, auth-required, participant-checked,
+  every number clamped) and `migrations/0012_call_quality.sql`.
+
+**Why it comes first:** every earlier "quality" decision in this project was made without a single number from
+the line, which is exactly how four releases were spent guessing. Nothing in this stage changes call behaviour;
+it only observes it.

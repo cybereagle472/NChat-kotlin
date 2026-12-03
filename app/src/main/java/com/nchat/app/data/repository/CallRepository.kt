@@ -29,6 +29,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -113,6 +116,9 @@ data class GroupCallUi(
 }
 
 interface CallRepository {
+    /** What the live call is doing right now — null when no call is connected. */
+    val quality: StateFlow<com.nchat.app.data.calls.CallQuality?>
+
     val history: StateFlow<List<CallRecord>>
 
     /** The group call in progress, or null. Drives [com.nchat.app.feature.chats.GroupCallOverlay]. */
@@ -224,6 +230,41 @@ class RemoteCallRepository(
 
     override val eglContext: EglBase.Context? get() = engine?.eglContext
 
+    /*
+     * Live call quality.
+     *
+     * Twice a second the engine is asked for one statistics snapshot; [CallQualityReader] turns two
+     * snapshots into a bitrate and one into loss/jitter/round-trip. When the call ends the averages
+     * go to the server with the device and network — numbers, never content — so a bad network can
+     * be recognised afterwards instead of guessed at.
+     */
+    private val _quality = MutableStateFlow<com.nchat.app.data.calls.CallQuality?>(null)
+    override val quality: StateFlow<com.nchat.app.data.calls.CallQuality?> = _quality.asStateFlow()
+
+    @Volatile
+    private var statsJob: Job? = null
+
+    @Volatile
+    private var lastSnapshot: com.nchat.app.data.calls.CallQualityReader.Snapshot? = null
+
+    @Volatile
+    private var statsStartedAt = 0L
+
+    @Volatile
+    private var qualitySamples = 0
+
+    @Volatile
+    private var qualitySumOut = 0L
+
+    @Volatile
+    private var qualitySumIn = 0L
+
+    @Volatile
+    private var qualityWorstRtt = 0
+
+    @Volatile
+    private var qualityLast: com.nchat.app.data.calls.CallQuality? = null
+
     private val myId: String get() = tokens.userId.orEmpty()
 
     // --------------------------------------------------------------- call state
@@ -323,6 +364,107 @@ class RemoteCallRepository(
             callWakeLock = lock
         }.onFailure { CrashLog.note("call wake lock", it) }
     }
+
+    /**
+     * Starts reading the line's numbers. One coroutine per call, twice a second, on the background
+     * dispatcher; it stops with [stopQualityWatch].
+     */
+    private fun startQualityWatch() {
+        statsJob?.cancel()
+        lastSnapshot = null
+        qualityLast = null
+        qualitySamples = 0
+        qualitySumOut = 0
+        qualitySumIn = 0
+        qualityWorstRtt = 0
+        statsStartedAt = System.currentTimeMillis()
+        statsJob = scope.launch {
+            while (isActive) {
+                delay(QUALITY_INTERVAL_MS)
+                val active = engine ?: break
+                val rows = suspendCancellableCoroutine { continuation ->
+                    active.readStats { snapshot -> if (continuation.isActive) continuation.resume(snapshot) }
+                }
+                if (rows.isEmpty()) continue
+                val now = System.currentTimeMillis()
+                val parsed = com.nchat.app.data.calls.CallQualityReader.parse(rows, now)
+                val previous = lastSnapshot
+                val quality = com.nchat.app.data.calls.CallQualityReader.quality(
+                    previous = previous,
+                    current = parsed,
+                    elapsedMs = if (previous == null) 0 else now - previous.at,
+                    audioOnly = _active.value?.isVideo != true
+                )
+                lastSnapshot = parsed
+                qualityLast = quality
+                qualitySamples += 1
+                qualitySumOut += quality.outboundKbps
+                qualitySumIn += quality.inboundKbps
+                if (quality.rttMs > qualityWorstRtt) qualityWorstRtt = quality.rttMs
+                _quality.value = quality
+            }
+        }
+    }
+
+    /**
+     * Stops the watch and hands the averages to the server.
+     *
+     * Reports only calls that lasted long enough for the numbers to mean anything, and never blocks
+     * the call from ending: the request runs on the app scope and its failure is a log line.
+     */
+    private fun stopQualityWatch() {
+        statsJob?.cancel()
+        statsJob = null
+        val samples = qualitySamples
+        val last = qualityLast
+        val id = callId
+        val callType = if (_active.value?.isVideo == true) "video" else "audio"
+        val started = statsStartedAt
+        _quality.value = null
+        lastSnapshot = null
+        qualityLast = null
+        qualitySamples = 0
+        if (samples < 2 || last == null) return
+        val seconds = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(0)
+        val out = (qualitySumOut / samples).toInt()
+        val into = (qualitySumIn / samples).toInt()
+        val loss = last.lossPercent
+        val rtt = qualityWorstRtt
+        scope.launch {
+            runCatching {
+                api.reportCallQuality(
+                    callId = id,
+                    callType = callType,
+                    durationSeconds = seconds,
+                    codec = last.codec,
+                    relay = last.relay,
+                    outboundKbps = out,
+                    inboundKbps = into,
+                    lossPercent = loss,
+                    rttMs = rtt,
+                    width = last.width,
+                    height = last.height,
+                    fps = last.fps,
+                    network = networkKind(),
+                    device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+                    sdkInt = android.os.Build.VERSION.SDK_INT
+                )
+            }.onFailure { Log.w(TAG, "call quality report did not reach the server", it) }
+        }
+    }
+
+    /** Wi-Fi, cellular, or something else — the first thing to look at when a call was poor. */
+    private fun networkKind(): String = runCatching {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val caps = manager?.activeNetwork?.let { manager.getNetworkCapabilities(it) }
+        when {
+            caps == null -> "offline"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            else -> "other"
+        }
+    }.getOrDefault("unknown")
 
     private fun releaseCallWakeLock() {
         val lock = callWakeLock ?: return
@@ -1168,6 +1310,7 @@ class RemoteCallRepository(
             val video = _active.value?.isVideo == true
             applyAudioRoute(_active.value?.speakerOn ?: video)
             holdCallWakeLock()
+            startQualityWatch()
             current?.let { live ->
                 runCatching {
                     notifications?.showOngoingCall(live.peerName, live.isVideo, live.id)
@@ -1293,6 +1436,7 @@ class RemoteCallRepository(
         com.nchat.app.core.diagnostics.CallTrace.callEnded()
         releaseCallWakeLock()
         runCatching { notifications?.cancelOngoingCall() }
+        stopQualityWatch()
         val dying = engine
         engine = null
         // Compose removes the video sinks when these become null; give it a frame or two before
@@ -1618,6 +1762,9 @@ class RemoteCallRepository(
 
     private companion object {
         const val TAG = "NChatCalls"
+
+        /** Twice a second is enough for a bitrate to be stable and cheap enough to ignore. */
+        const val QUALITY_INTERVAL_MS = 2_000L
 
         /** The reference's own numbers (`CallModal.tsx:18`, `:26`, `:33`). */
         const val RING_TIMEOUT_MS = 45_000L

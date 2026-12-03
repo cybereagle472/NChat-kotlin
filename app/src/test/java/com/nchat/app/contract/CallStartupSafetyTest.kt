@@ -159,6 +159,39 @@ class CallStartupSafetyTest {
     }
 
     @Test
+    fun aCallIsMeasuredWhileItRunsAndAfterwards() {
+        // Stage 1 of the calls plan: no quality work is possible on top of "it felt bad".
+        assertTrue("the engine can read its own statistics", engine.contains("fun readStats(onResult: (List<StatRow>) -> Unit)"))
+        assertTrue(engine.contains("pc.getStats {"))
+        assertTrue("the repository samples the line twice a second", repo.contains("QUALITY_INTERVAL_MS"))
+        assertTrue(repo.contains("startQualityWatch()"))
+        assertTrue("and reports the averages when the call ends", repo.contains("stopQualityWatch()"))
+        assertTrue(repo.contains("api.reportCallQuality("))
+        assertTrue(
+            "the call screen shows it, quietly",
+            read("app/src/main/java/com/nchat/app/feature/chats/CallOverlay.kt").contains("CallQualityChip(")
+        )
+    }
+
+    @Test
+    fun theServerHasSomewhereToPutThoseNumbers() {
+        val route = read("worker/src/routes/calls.ts")
+        assertTrue("a dedicated endpoint, declared before the /:id routes", route.contains("calls.post('/quality'"))
+        assertTrue(
+            "it only accepts calls the sender took part in",
+            route.contains("if (!call || !isParticipant(call, userId))")
+        )
+        assertTrue(
+            "and its table exists",
+            exists("worker/migrations/0012_call_quality.sql")
+        )
+        assertTrue(
+            "the row is numbers and labels, never content",
+            read("worker/migrations/0012_call_quality.sql").contains("loss_percent")
+        )
+    }
+
+    @Test
     fun theNextReportIsOnePasteAway() {
         assertTrue(
             "the report is copied to the clipboard when it is shown",
