@@ -174,6 +174,25 @@ class CallStartupSafetyTest {
     }
 
     @Test
+    fun videoAndVoiceAreTunedWithoutTouchingNativeInit() {
+        // Stage 2. Both halves are deliberately text-only: the phone was closed four times by native
+        // initialisation, so nothing here may run before the engine is already up.
+        assertTrue("the ladder is applied through the encoder", engine.contains("fun applyVideoProfile("))
+        assertTrue(engine.contains("encoding.maxFramerate = profile.fps"))
+        assertTrue(engine.contains("encoding.scaleResolutionDownBy = profile.scale"))
+        assertTrue("and the repository walks it from the measurements", repo.contains("CallQualityGovernor.decide("))
+        assertTrue(
+            "Opus FEC and DTX are requested in the description we apply",
+            engine.contains("SessionDescription.tuned()")
+        )
+        assertTrue(
+            "FEC and DTX are what the tuning sets",
+            read("app/src/main/java/com/nchat/app/data/calls/OpusTuning.kt")
+                .contains("useinbandfec=1")
+        )
+    }
+
+    @Test
     fun theServerHasSomewhereToPutThoseNumbers() {
         val route = read("worker/src/routes/calls.ts")
         assertTrue("a dedicated endpoint, declared before the /:id routes", route.contains("calls.post('/quality'"))

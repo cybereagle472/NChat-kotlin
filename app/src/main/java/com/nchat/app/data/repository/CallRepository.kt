@@ -265,6 +265,14 @@ class RemoteCallRepository(
     @Volatile
     private var qualityLast: com.nchat.app.data.calls.CallQuality? = null
 
+    /** The rung the video is on, and how many good samples in a row the line has produced. */
+    @Volatile
+    private var videoProfile: com.nchat.app.data.calls.VideoProfile =
+        com.nchat.app.data.calls.VideoProfile.HD
+
+    @Volatile
+    private var goodStreak = 0
+
     private val myId: String get() = tokens.userId.orEmpty()
 
     // --------------------------------------------------------------- call state
@@ -377,6 +385,8 @@ class RemoteCallRepository(
         qualitySumOut = 0
         qualitySumIn = 0
         qualityWorstRtt = 0
+        videoProfile = com.nchat.app.data.calls.VideoProfile.HD
+        goodStreak = 0
         statsStartedAt = System.currentTimeMillis()
         statsJob = scope.launch {
             while (isActive) {
@@ -402,6 +412,32 @@ class RemoteCallRepository(
                 qualitySumIn += quality.inboundKbps
                 if (quality.rttMs > qualityWorstRtt) qualityWorstRtt = quality.rttMs
                 _quality.value = quality
+                /*
+                 * The ladder, walked from the measurements rather than from a guess.
+                 *
+                 * A video call drops a rung the moment the numbers say the line cannot carry the
+                 * current one, and climbs only after several good samples — see
+                 * [com.nchat.app.data.calls.CallQualityGovernor]. Audio calls are untouched.
+                 */
+                if (!quality.audioOnly) {
+                    goodStreak = if (com.nchat.app.data.calls.CallQualityGovernor.isGood(quality)) {
+                        goodStreak + 1
+                    } else {
+                        0
+                    }
+                    val next = com.nchat.app.data.calls.CallQualityGovernor.decide(
+                        current = videoProfile,
+                        quality = quality,
+                        goodStreak = goodStreak
+                    )
+                    if (next != videoProfile) {
+                        videoProfile = next
+                        active.applyVideoProfile(next)
+                        _active.update { call ->
+                            call?.copy(weakNetwork = next != com.nchat.app.data.calls.VideoProfile.HD)
+                        }
+                    }
+                }
             }
         }
     }

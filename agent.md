@@ -3691,3 +3691,24 @@ setting**; group calls **need an SFU**; video **WhatsApp-style adaptive**; quali
 **Why it comes first:** every earlier "quality" decision in this project was made without a single number from
 the line, which is exactly how four releases were spent guessing. Nothing in this stage changes call behaviour;
 it only observes it.
+
+## Calls plan, stage 2 — adaptive video and Opus tuning (2026-12-01, unmerged)
+
+Owner's decisions unchanged: stages merged only at the end; video WhatsApp-style adaptive.
+
+- `data/calls/VideoProfile.kt` — a four-rung ladder (180p/15 fps/200 kbps → 360p/24/450 → 540p/24/900 →
+  720p/30/1400) expressed as an **encoder scale**, so changing rung costs no camera restart, and
+  `CallQualityGovernor`, which walks it: **drop immediately, climb after three good samples** (6 s at the
+  two-second sample rate). Unit-tested in `Calls/CallQualityGovernorTest`.
+- `WebRtcEngine.applyVideoProfile` — sets `maxBitrateBps`, `scaleResolutionDownBy` and `maxFramerate` on the
+  video sender in one step, and traces the rung. `applyVideoQuality(level)` remains as a thin adapter for the
+  older reconnection path.
+- `RemoteCallRepository` — the quality loop now feeds the governor, so the ladder is driven by measured loss,
+  round trip and inbound bitrate rather than by a coarse network guess; `weakNetwork` follows the rung.
+- `data/calls/OpusTuning.kt` — adds `useinbandfec=1;usedtx=1` to the Opus `fmtp` line of our own description
+  before it is applied locally (FEC repairs a lost packet from the next one; DTX sends almost nothing during
+  silence). Pure text, idempotent, and tested in `Calls/OpusTuningTest` — deliberately **no** change to native
+  initialisation, which is the thing that closed this phone four times.
+
+**Not done here, on purpose:** audio device module tuning (AEC/NS/AGC) and hardware echo cancellation. Both
+touch the native init path; they belong in stage 3 with a device to test on, not in a text-only change.
