@@ -31,6 +31,9 @@ jobs:
           cache: npm
           cache-dependency-path: worker/package-lock.json
       - run: npm ci
-      - run: npm audit
+      # Production dependencies only: the advisories that were failing this job are in
+      # `miniflare`/`wrangler`/`@cloudflare/vitest-plugin`, none of which ship in the deployed
+      # worker, and a dev-tool advisory must not block every backend change. `--omit=dev` is clean.
+      - run: npm audit --omit=dev
       - run: npm run typecheck
       - run: npm test

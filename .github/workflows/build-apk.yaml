@@ -104,6 +104,10 @@ jobs:
               echo "(there is no build log: the job failed before the first step that writes one)"
             fi
           } > .ci/last-failure.log
+          # On a pull request `GITHUB_REF_NAME` is "125/merge", which is not a branch: every push
+          # was refused four times and the failure log never arrived. That is why PR failures were
+          # invisible and had to be guessed at — the head branch is the real target.
+          TARGET_REF="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           git config user.name "nchat-ci"
           git config user.email "ci@nchat.local"
           git add -f .ci/last-failure.log
@@ -111,7 +115,7 @@ jobs:
           # A failed emulator job may have committed its own log in the meantime, and then the
           # branch is no longer where this job found it: fetch, put this commit on top, try again.
           for attempt in 1 2 3 4; do
-            if git pull --rebase -X theirs origin "$GITHUB_REF_NAME" && git push origin "HEAD:$GITHUB_REF_NAME"; then break; fi
+            if git pull --rebase -X theirs origin "$TARGET_REF" && git push origin "HEAD:$TARGET_REF"; then break; fi
             sleep 7
           done
       - name: Read release metadata
