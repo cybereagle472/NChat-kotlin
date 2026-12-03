@@ -24,6 +24,16 @@ class CallStartupSafetyTest {
     private fun exists(path: String) = File(root, path).exists()
 
     private val repo get() = read("app/src/main/java/com/nchat/app/data/repository/CallRepository.kt")
+
+    /**
+     * Source with comments removed.
+     *
+     * Assertions about "this call must not appear" have to look at code: the history of the crash
+     * these tests defend against is written in the Kdoc of the very file that must not repeat it.
+     */
+    private fun code(text: String): String = text
+        .replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), "")
+        .replace(Regex("//[^\\n]*"), "")
     private val engine get() = read("app/src/main/java/com/nchat/app/data/calls/WebRtcEngine.kt")
     private val manifest get() = read("app/src/main/AndroidManifest.xml")
 
@@ -33,9 +43,9 @@ class CallStartupSafetyTest {
         //   RemoteServiceException: startForegroundService() did not then call startForeground().
         // The service is back, but the obligation that killed the app is not: it is requested only
         // once the line is live, and never through startForegroundService.
-        val service = read("app/src/main/java/com/nchat/app/data/calls/CallService.kt")
+        val service = code(read("app/src/main/java/com/nchat/app/data/calls/CallService.kt"))
         assertFalse("the obligation must not exist", service.contains("startForegroundService"))
-        assertFalse("and it is not requested from anywhere else", repo.contains("startForegroundService"))
+        assertFalse("and it is not requested from anywhere else", code(repo).contains("startForegroundService"))
         assertTrue("a killed service is not resurrected", service.contains("START_NOT_STICKY"))
         assertTrue("the claim happens before anything can fail", service.contains("foregroundClaimed = claimForeground()"))
         assertTrue("a refusal is a trace line, never a stop", service.contains("call service claim ("))

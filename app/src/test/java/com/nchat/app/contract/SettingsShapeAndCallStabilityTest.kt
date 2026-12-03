@@ -58,15 +58,18 @@ class SettingsShapeAndCallStabilityTest {
     private val manifest get() = read("app/src/main/AndroidManifest.xml")
 
     @Test
-    fun aCallOwnsTheMicrophoneWithoutAService() {
-        // 1.0.82–1.0.85 died in the foreground service on a TECNO KD7; 1.0.76–1.0.81 had none and
-        // called fine. The call now holds a wake lock and posts a plain notification instead.
-        assertFalse(manifest.contains("data.calls.CallService"))
-        assertFalse(manifest.contains("FOREGROUND_SERVICE_MICROPHONE"))
+    fun aCallOwnsTheMicrophoneWithoutOwingAnything() {
+        // 1.0.82/1.0.83 died in a foreground service started at the tap. 1.0.86 removed the service
+        // and calling worked. Stage 3 brings it back — requested only once the line is live, and
+        // never through startForegroundService, so the five-second obligation cannot exist.
+        assertTrue("the service is declared", manifest.contains("data.calls.CallService"))
+        assertTrue("with the types it needs", manifest.contains("foregroundServiceType=\"microphone|camera\""))
+        assertTrue("and the permissions that go with them", manifest.contains("FOREGROUND_SERVICE_MICROPHONE"))
         assertTrue(manifest.contains("android.permission.WAKE_LOCK"))
-        assertTrue(
-            read("app/src/main/java/com/nchat/app/data/notifications/NcNotifications.kt")
-                .contains("fun showOngoingCall(")
+        assertFalse(
+            "nothing in the app creates the obligation",
+            read("app/src/main/java/com/nchat/app/data/repository/CallRepository.kt")
+                .contains(".startForegroundService(")
         )
     }
 
