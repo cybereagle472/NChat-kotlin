@@ -3758,3 +3758,37 @@ traces which path the call took.
 cannot be written blind — the previous month is what happens when a native handshake is guessed at — so the
 next step is: add the two worker secrets, run a three-person group call, and build the handshake against a
 session that actually exists.
+
+## SFU: the protocol, verified (2026-12-01)
+
+Read from `cloudflare/cloudflare-docs` (`src/content/docs/realtime/sfu/`) via the GitHub API rather than from
+memory — base `https://rtc.live.cloudflare.com/v1`, `Authorization: Bearer <app secret>`.
+
+**Publish:** local `RTCPeerConnection`, `addTransceiver(track, {direction:'sendonly'})`, `createOffer`,
+`setLocalDescription`, wait for candidates, note each transceiver's `mid` →
+`POST /apps/{appId}/sessions/new` (no body) → `{sessionId, …}` →
+`POST /sessions/{sessionId}/tracks/new` `{sessionDescription:{type:'offer',sdp}, tracks:[{location:'local', mid, trackName}]}`
+→ apply the returned answer with `setRemoteDescription`. No `/renegotiate` for that answer.
+
+**Subscribe:** second connection, `POST /sessions/new` → `POST /sessions/{sub}/tracks/new`
+`{tracks:[{location:'remote', sessionId:<publisher>, trackName}]}` (no offer) → the response carries the SFU's
+**offer** → `setRemoteDescription`, `createAnswer`, `setLocalDescription`, wait candidates →
+`PUT /sessions/{sub}/renegotiate` `{sessionDescription:{type:'answer',sdp}}`.
+
+Other operations: `PUT /tracks/update`, `PUT /tracks/close`, `GET /sessions/{id}`; `requiresImmediateRenegotiation`
+must be turned around at once. Design choice: **two sessions per phone** (publisher sendonly + subscriber recvonly)
+instead of one multi-directional session — one extra PeerConnection, and camera on/off never forces a renegotiation
+of the whole call.
+
+**Deployment reality:** no workflow deploys the worker and nothing applies migrations automatically, so the new
+routes are inert until a manual `npx wrangler deploy` and `npx wrangler d1 migrations apply nchat-db --remote`
+(from `worker/`) after this branch merges.
+
+## Stage 4b — proxy and directory (unmerged)
+
+`POST /group-calls/:id/sfu/tracks|renegotiate|close` relay SDP to Cloudflare with the secret added server-side;
+`POST …/sfu/publish` records `(call_id, user_id, session_id, tracks)` in `group_call_sfu` (migration 0013) and
+broadcasts `group-call:published`; `GET …/sfu/publications` is the directory a subscriber reads. Every route
+re-checks membership and that the call is live; bodies are capped at 256 KB.
+Ceiling: `GroupCallPolicy.SFU_PARTICIPANTS = 15`, `MESH_PARTICIPANTS = 8`, gated by `SFU_MEDIA_READY = false`
+(mirrored as `GROUP_CALL_CEILING` in the worker) — flip both when the phone's publish/subscribe loop is tested.

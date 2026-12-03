@@ -275,6 +275,170 @@ groupCalls.post('/:id/sfu', async (c) => {
   return c.json({ provider: 'cloudflare', appId, sessionId: body.sessionId });
 });
 
+// ---------------------------------------------------------------------------------------------
+// SFU, part two: the calls the phone cannot make itself.
+//
+// Publishing, subscribing and renegotiating all need `Authorization: Bearer <app secret>`, and that
+// secret may never enter an APK. So the phone posts its SDP here, this worker adds the credential
+// and forwards it, and the SFU's answer comes back untouched. Every route below re-checks that the
+// caller is in the group and that a call is live: a proxy that trusts its caller is an open relay.
+//
+// The shapes are Cloudflare's, not ours — see the Connection API reference. Body fields:
+//   tracks/new   { sessionDescription?, tracks: [{ location, mid?, sessionId?, trackName }] }
+//   renegotiate  { sessionDescription: { type: 'answer', sdp } }
+//   tracks/close { tracks: [{ location, mid?, sessionId?, trackName }] }
+// ---------------------------------------------------------------------------------------------
+
+const SFU_BASE = 'https://rtc.live.cloudflare.com/v1';
+
+/**
+ * The ceiling, in one place and mirrored by the app (`GroupCallPolicy.SFU_MEDIA_READY`).
+ *
+ * Fifteen is where this is going — an SFU forwards media, so a phone uploads once however many
+ * people are listening. It is not fifteen yet because the phone's publish/subscribe loop is not
+ * written, and a fifteen-way mesh would freeze every handset in the call. Flip both, together.
+ */
+const SFU_MEDIA_READY = false;
+const GROUP_CALL_CEILING = SFU_MEDIA_READY ? 15 : 8;
+
+/** Largest SDP we will forward. A 15-person offer is a few tens of kilobytes; 256 KB is generous. */
+const SFU_MAX_BODY = 256 * 1024;
+
+async function sfuContext(c: any) {
+  const userId = c.get('userId') as string;
+  const id = c.req.param('id') as string;
+  const call = await getCallOr404(c.env, id);
+  if (!call) return { error: c.json({ error: 'Call not found' }, 404) };
+  if (call.status !== 'active') return { error: c.json({ error: 'This call has ended' }, 409) };
+  const membership = await getMembership(c.env, call.group_id, userId);
+  if (!membership) return { error: c.json({ error: 'Not a member of this group' }, 403) };
+  const appId = c.env.CF_REALTIME_APP_ID;
+  const secret = c.env.CF_REALTIME_APP_SECRET;
+  if (!appId || !secret) return { error: c.json({ provider: 'mesh', reason: 'not configured' }, 409) };
+  return { userId, id, appId, secret };
+}
+
+async function sfuForward(
+  c: any,
+  method: 'POST' | 'PUT',
+  path: string,
+  body: unknown
+): Promise<Response> {
+  const response = await fetch(`${SFU_BASE}/apps/${encodeURIComponent(path)}`, {
+    method,
+    headers: { Authorization: `Bearer ${c.env.CF_REALTIME_APP_SECRET}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  }).catch(() => null);
+  if (!response) return c.json({ error: 'The media server could not be reached' }, 502);
+  const text = await response.text();
+  // Pass the status through: the phone decides what to do with `requiresImmediateRenegotiation`
+  // and with a 4xx, and hiding the reason would make a live call impossible to debug.
+  return new Response(text, {
+    status: response.status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+groupCalls.post('/:id/sfu/tracks', limitSignal, async (c) => {
+  const ctx = await sfuContext(c);
+  if ('error' in ctx) return ctx.error;
+  const raw = await c.req.text().catch(() => '');
+  if (raw.length > SFU_MAX_BODY) return c.json({ error: 'That session description is too large' }, 413);
+  const body = safeJson(raw);
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+  if (!sessionId) return c.json({ error: 'sessionId is required' }, 400);
+  return sfuForward(c, 'POST', `${ctx.appId}/sessions/${encodeURIComponent(sessionId)}/tracks/new`, {
+    sessionDescription: body.sessionDescription,
+    tracks: Array.isArray(body.tracks) ? body.tracks : [],
+  });
+});
+
+groupCalls.put('/:id/sfu/renegotiate', limitSignal, async (c) => {
+  const ctx = await sfuContext(c);
+  if ('error' in ctx) return ctx.error;
+  const body = safeJson(await c.req.text().catch(() => ''));
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+  if (!sessionId) return c.json({ error: 'sessionId is required' }, 400);
+  return sfuForward(c, 'PUT', `${ctx.appId}/sessions/${encodeURIComponent(sessionId)}/renegotiate`, {
+    sessionDescription: body.sessionDescription,
+  });
+});
+
+groupCalls.put('/:id/sfu/close', limitSignal, async (c) => {
+  const ctx = await sfuContext(c);
+  if ('error' in ctx) return ctx.error;
+  const body = safeJson(await c.req.text().catch(() => ''));
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+  if (!sessionId) return c.json({ error: 'sessionId is required' }, 400);
+  return sfuForward(c, 'PUT', `${ctx.appId}/sessions/${encodeURIComponent(sessionId)}/tracks/close`, {
+    tracks: Array.isArray(body.tracks) ? body.tracks : [],
+  });
+});
+
+// The directory: who is publishing what, so the others can ask for it.
+groupCalls.post('/:id/sfu/publish', async (c) => {
+  const ctx = await sfuContext(c);
+  if ('error' in ctx) return ctx.error;
+  const body = safeJson(await c.req.text().catch(() => ''));
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.slice(0, 128) : '';
+  if (!sessionId) return c.json({ error: 'sessionId is required' }, 400);
+  const tracks = (Array.isArray(body?.tracks) ? body.tracks : [])
+    .filter((t: unknown): t is string => typeof t === 'string' && t.length > 0 && t.length < 32)
+    .slice(0, 4)
+    .join(',');
+
+  await c.env.DB.prepare(
+    `INSERT INTO group_call_sfu (call_id, user_id, session_id, tracks, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT(call_id, user_id) DO UPDATE SET session_id = excluded.session_id,
+       tracks = excluded.tracks, updated_at = excluded.updated_at`
+  )
+    .bind(ctx.id, ctx.userId, sessionId, tracks, nowIso())
+    .run();
+
+  const others = (await memberIdsOf(c.env, (await getCallOr404(c.env, ctx.id))!.group_id)).filter(
+    (m) => m !== ctx.userId
+  );
+  await Promise.all(
+    others.map((m) =>
+      broadcastToUser(c.env, m, {
+        type: 'group-call:published',
+        call_id: ctx.id,
+        user_id: ctx.userId,
+        session_id: sessionId,
+        tracks,
+      })
+    )
+  );
+  return c.json({ ok: true });
+});
+
+groupCalls.get('/:id/sfu/publications', async (c) => {
+  const ctx = await sfuContext(c);
+  if ('error' in ctx) return ctx.error;
+  const rows = await c.env.DB.prepare(
+    `SELECT user_id, session_id, tracks FROM group_call_sfu WHERE call_id = ? AND user_id != ?`
+  )
+    .bind(ctx.id, ctx.userId)
+    .all<{ user_id: string; session_id: string; tracks: string }>();
+  return c.json({
+    provider: 'cloudflare',
+    publications: (rows.results ?? []).map((r) => ({
+      user_id: r.user_id,
+      session_id: r.session_id,
+      tracks: (r.tracks ?? '').split(',').filter(Boolean),
+    })),
+  });
+});
+
+function safeJson(raw: string): any {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
 groupCalls.post('/:id/join', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
@@ -301,7 +465,9 @@ groupCalls.post('/:id/join', async (c) => {
     )
       .bind(id)
       .first<{ n: number }>();
-    if ((joined?.n ?? 0) >= 8) return c.json({ error: 'This call is full', code: 'full' }, 409);
+    if ((joined?.n ?? 0) >= GROUP_CALL_CEILING) {
+      return c.json({ error: 'This call is full', code: 'full' }, 409);
+    }
   }
 
   const result = await joinCall(c.env, call, userId);

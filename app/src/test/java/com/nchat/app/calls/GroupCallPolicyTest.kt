@@ -48,6 +48,20 @@ class GroupCallPolicyTest {
     }
 
     @Test
+    fun fifteenIsTheGoalAndEightIsWhatIsHonestToday() {
+        // The owner's number is 15, WhatsApp-style. What a mesh can carry is 8, and that is what is
+        // enforced until the phone's SFU publish/subscribe loop exists — the gate is declarative so
+        // there is exactly one place to flip when it does.
+        assertEquals(15, GroupCallPolicy.SFU_PARTICIPANTS)
+        assertEquals(8, GroupCallPolicy.MESH_PARTICIPANTS)
+        assertEquals(
+            "the enforced ceiling follows the gate",
+            if (GroupCallPolicy.SFU_MEDIA_READY) 15 else 8,
+            GroupCallPolicy.MAX_PARTICIPANTS
+        )
+    }
+
+    @Test
     fun eightIsTheCeilingAndNineIsNotAllowed() {
         assertTrue(GroupCallPolicy.canJoin(7))
         assertFalse(GroupCallPolicy.canJoin(8))

@@ -18,8 +18,28 @@ package com.nchat.app.data.calls
  */
 object GroupCallPolicy {
 
-    /** Eight handsets, eight uploads, one mesh: the most that stays a conversation. */
-    const val MAX_PARTICIPANTS = 8
+    /**
+     * The ceiling once an SFU carries the media: every phone then uploads one stream instead of one
+     * per participant, so the limit is no longer the phone's uplink. Fifteen is the owner's number —
+     * WhatsApp's thirty, halved for what a handset can decode and a small app will ever use.
+     */
+    const val SFU_PARTICIPANTS = 15
+
+    /** Eight handsets, eight uploads, one mesh: the most direct connections stay a conversation. */
+    const val MESH_PARTICIPANTS = 8
+
+    /**
+     * Whether the app can actually carry a group call over the SFU yet.
+     *
+     * The server side exists (sessions, tracks, publications) but the phone's publish/subscribe
+     * loop is not written, so the honest ceiling is the mesh's. When that loop ships and has been
+     * tested on a real call, this becomes `true` and the ceiling becomes [SFU_PARTICIPANTS] — in one
+     * place, so the app and the worker cannot disagree about how many people fit.
+     */
+    const val SFU_MEDIA_READY = false
+
+    /** How many people this build will honestly carry. */
+    val MAX_PARTICIPANTS: Int get() = if (SFU_MEDIA_READY) SFU_PARTICIPANTS else MESH_PARTICIPANTS
 
     /** Cameras are the scarce thing, not microphones. */
     const val MAX_VIDEO_SENDERS = 3

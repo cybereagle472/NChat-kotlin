@@ -705,6 +705,41 @@ class NChatApi(private val client: ApiClient) {
     suspend fun groupSfu(callId: String): GroupSfuEnvelope =
         decode(client.post("/group-calls/$callId/sfu"))
 
+    // --- the SFU, relayed through the worker because the app secret must never be in an APK ------
+
+    /** Publish or subscribe: `{sessionId, sessionDescription?, tracks:[…]}` (Cloudflare's shape). */
+    suspend fun sfuTracks(callId: String, body: kotlinx.serialization.json.JsonObject): SfuTracksEnvelope =
+        decode(client.post("/group-calls/$callId/sfu/tracks", body))
+
+    /** Hand the SFU the answer to an offer it made. */
+    suspend fun sfuRenegotiate(callId: String, body: kotlinx.serialization.json.JsonObject): SfuTracksEnvelope =
+        decode(client.put("/group-calls/$callId/sfu/renegotiate", body))
+
+    /** Tell the SFU to stop carrying these tracks. */
+    suspend fun sfuClose(callId: String, body: kotlinx.serialization.json.JsonObject): Unit =
+        decode(client.put("/group-calls/$callId/sfu/close", body))
+
+    /** Announce "this is my session, these are my tracks" so the others can subscribe. */
+    suspend fun sfuPublish(callId: String, sessionId: String, tracks: List<String>) = run {
+        client.post(
+            "/group-calls/$callId/sfu/publish",
+            kotlinx.serialization.json.buildJsonObject {
+                put("sessionId", kotlinx.serialization.json.JsonPrimitive(sessionId))
+                put(
+                    "tracks",
+                    kotlinx.serialization.json.JsonArray(
+                        tracks.map { kotlinx.serialization.json.JsonPrimitive(it) }
+                    )
+                )
+            }
+        )
+        Unit
+    }
+
+    /** Everybody else's session ids — the directory a subscriber needs. */
+    suspend fun sfuPublications(callId: String): SfuPublicationsEnvelope =
+        decode(client.get("/group-calls/$callId/sfu/publications"))
+
     suspend fun reportCallQuality(
         callId: String?,
         callType: String,

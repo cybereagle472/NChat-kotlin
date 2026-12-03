@@ -276,6 +276,30 @@ class CallStartupSafetyTest {
     }
 
     @Test
+    fun theSfuIsProxiedAndTheDirectoryIsServerSide() {
+        val route = read("worker/src/routes/groupCalls.ts")
+        // The phone cannot hold the app secret, so every SFU call goes through the worker...
+        listOf("/sfu/tracks", "/sfu/renegotiate", "/sfu/close", "/sfu/publish", "/sfu/publications")
+            .forEach { path -> assertTrue("relay missing: $path", route.contains(path)) }
+        // ...which re-checks the caller every time rather than trusting an authenticated session.
+        assertTrue("membership is re-checked on the proxy", route.contains("async function sfuContext"))
+        assertTrue("a call that has ended cannot publish", route.contains("This call has ended"))
+        assertTrue("bodies are bounded", route.contains("SFU_MAX_BODY"))
+        // Subscribers need to know where a stream lives; that is a table, never media.
+        assertTrue(
+            "publication directory",
+            read("worker/migrations/0013_group_call_sfu.sql").contains("CREATE TABLE IF NOT EXISTS group_call_sfu")
+        )
+        // And the two ends agree about how many people fit.
+        assertTrue("one ceiling in the worker", route.contains("const GROUP_CALL_CEILING"))
+        assertTrue(
+            "mirrored by the app's gate",
+            read("app/src/main/java/com/nchat/app/data/calls/GroupCallPolicy.kt")
+                .contains("const val SFU_MEDIA_READY = false")
+        )
+    }
+
+    @Test
     fun theNextReportIsOnePasteAway() {
         assertTrue(
             "the report is copied to the clipboard when it is shown",
