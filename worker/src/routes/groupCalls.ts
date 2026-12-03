@@ -376,6 +376,13 @@ groupCalls.put('/:id/sfu/close', limitSignal, async (c) => {
 });
 
 // The directory: who is publishing what, so the others can ask for it.
+//
+// Kept in the call's Durable Object (already deployed, already warm with this call's signalling)
+// rather than a table, so there is no schema change to apply and nothing to clean up afterwards.
+function sfuRoom(env: Env, callId: string) {
+  return env.REALTIME.get(env.REALTIME.idFromName(`sfu:${callId}`));
+}
+
 groupCalls.post('/:id/sfu/publish', async (c) => {
   const ctx = await sfuContext(c);
   if ('error' in ctx) return ctx.error;
@@ -384,52 +391,53 @@ groupCalls.post('/:id/sfu/publish', async (c) => {
   if (!sessionId) return c.json({ error: 'sessionId is required' }, 400);
   const tracks = (Array.isArray(body?.tracks) ? body.tracks : [])
     .filter((t: unknown): t is string => typeof t === 'string' && t.length > 0 && t.length < 32)
-    .slice(0, 4)
-    .join(',');
+    .slice(0, 4);
 
-  await c.env.DB.prepare(
-    `INSERT INTO group_call_sfu (call_id, user_id, session_id, tracks, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5)
-     ON CONFLICT(call_id, user_id) DO UPDATE SET session_id = excluded.session_id,
-       tracks = excluded.tracks, updated_at = excluded.updated_at`
-  )
-    .bind(ctx.id, ctx.userId, sessionId, tracks, nowIso())
-    .run();
+  await sfuRoom(c.env, ctx.id).fetch('https://sfu.internal/sfu/publish', {
+    method: 'POST',
+    body: JSON.stringify({ user_id: ctx.userId, session_id: sessionId, tracks: tracks.join(',') }),
+  });
 
-  const others = (await memberIdsOf(c.env, (await getCallOr404(c.env, ctx.id))!.group_id)).filter(
-    (m) => m !== ctx.userId
-  );
-  await Promise.all(
-    others.map((m) =>
-      broadcastToUser(c.env, m, {
-        type: 'group-call:published',
-        call_id: ctx.id,
-        user_id: ctx.userId,
-        session_id: sessionId,
-        tracks,
-      })
-    )
-  );
+  const call = await getCallOr404(c.env, ctx.id);
+  if (call) {
+    const others = (await memberIdsOf(c.env, call.group_id)).filter((m) => m !== ctx.userId);
+    await Promise.all(
+      others.map((m) =>
+        broadcastToUser(c.env, m, {
+          type: 'group-call:published',
+          call_id: ctx.id,
+          user_id: ctx.userId,
+          session_id: sessionId,
+          tracks: tracks.join(','),
+        })
+      )
+    );
+  }
   return c.json({ ok: true });
 });
 
 groupCalls.get('/:id/sfu/publications', async (c) => {
   const ctx = await sfuContext(c);
   if ('error' in ctx) return ctx.error;
-  const rows = await c.env.DB.prepare(
-    `SELECT user_id, session_id, tracks FROM group_call_sfu WHERE call_id = ? AND user_id != ?`
-  )
-    .bind(ctx.id, ctx.userId)
-    .all<{ user_id: string; session_id: string; tracks: string }>();
-  return c.json({
-    provider: 'cloudflare',
-    publications: (rows.results ?? []).map((r) => ({
-      user_id: r.user_id,
-      session_id: r.session_id,
-      tracks: (r.tracks ?? '').split(',').filter(Boolean),
-    })),
+  const response = await sfuRoom(c.env, ctx.id).fetch('https://sfu.internal/sfu/publications', {
+    method: 'POST',
+    body: JSON.stringify({ exclude: ctx.userId }),
   });
+  const body = (await response.json().catch(() => ({ publications: [] }))) as {
+    publications?: unknown[];
+  };
+  return c.json({ provider: 'cloudflare', publications: body.publications ?? [] });
 });
+
+async function runCatchingForget(c: any): Promise<void> {
+  const userId = c.get('userId') as string;
+  const id = c.req.param('id') as string;
+  if (!id || !userId) return;
+  await sfuRoom(c.env, id).fetch('https://sfu.internal/sfu/forget', {
+    method: 'POST',
+    body: JSON.stringify({ user_id: userId }),
+  });
+}
 
 function safeJson(raw: string): any {
   try {
@@ -545,6 +553,8 @@ groupCalls.post('/:id/decline', async (c) => {
 // call itself ends — and anyone still ringing (never answered either
 // way) is told to stop, since there's nothing left to join.
 groupCalls.post('/:id/leave', async (c) => {
+  // Best effort: a stale entry expires on its own, but the others should stop asking immediately.
+  runCatchingForget(c).catch(() => undefined);
   const userId = c.get('userId');
   const id = c.req.param('id');
   const call = await getCallOr404(c.env, id);
