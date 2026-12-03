@@ -248,7 +248,9 @@ class CallStartupSafetyTest {
         // Stage 4. A mesh costs one upload per participant, so video is rationed by a rule every
         // phone computes identically, and the server refuses a ninth person rather than melting.
         val policy = read("app/src/main/java/com/nchat/app/data/calls/GroupCallPolicy.kt")
-        assertTrue(policy.contains("const val MAX_PARTICIPANTS = 8"))
+        assertTrue("the mesh ceiling", policy.contains("const val MESH_PARTICIPANTS = 8"))
+        assertTrue("the number the owner asked for", policy.contains("const val SFU_PARTICIPANTS = 15"))
+        assertTrue("and one gate between them", policy.contains("val MAX_PARTICIPANTS: Int get()"))
         assertTrue(policy.contains("const val MAX_VIDEO_SENDERS = 3"))
         assertTrue("the cap is enforced where people join", repo.contains("GroupCallPolicy.canJoin("))
         assertTrue("and video is rationed, not negotiated", repo.contains("GroupCallPolicy.mayPublishVideo("))
