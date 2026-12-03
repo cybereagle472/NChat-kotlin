@@ -28,18 +28,6 @@ object GroupCallPolicy {
     /** Eight handsets, eight uploads, one mesh: the most direct connections stay a conversation. */
     const val MESH_PARTICIPANTS = 8
 
-    /**
-     * Whether the app can actually carry a group call over the SFU yet.
-     *
-     * The server side exists (sessions, tracks, publications) but the phone's publish/subscribe
-     * loop is not written, so the honest ceiling is the mesh's. When that loop ships and has been
-     * tested on a real call, this becomes `true` and the ceiling becomes [SFU_PARTICIPANTS] — in one
-     * place, so the app and the worker cannot disagree about how many people fit.
-     */
-    const val SFU_MEDIA_READY = false
-
-    /** How many people this build will honestly carry. */
-    val MAX_PARTICIPANTS: Int get() = if (SFU_MEDIA_READY) SFU_PARTICIPANTS else MESH_PARTICIPANTS
 
     /** Cameras are the scarce thing, not microphones. */
     const val MAX_VIDEO_SENDERS = 3
@@ -51,7 +39,14 @@ object GroupCallPolicy {
     fun mayPublishVideo(participantIds: List<String>, selfId: String): Boolean =
         selfId.isNotBlank() && videoSenders(participantIds).contains(selfId)
 
-    fun canJoin(currentParticipants: Int): Boolean = currentParticipants < MAX_PARTICIPANTS
+    /**
+     * How many people fit, given the transport this call actually got.
+     *
+     * `viaSfu` is not a hope: it is the server having handed this phone a real SFU session. Without
+     * one the mesh ceiling is the honest answer, whatever the roster hopes for.
+     */
+    fun canJoin(currentParticipants: Int, viaSfu: Boolean = false): Boolean =
+        currentParticipants < if (viaSfu) SFU_PARTICIPANTS else MESH_PARTICIPANTS
 
     /** One quiet sentence for the screen, or null when nothing needs saying. */
     fun videoNote(participantIds: List<String>, selfId: String, askedForVideo: Boolean): String? =

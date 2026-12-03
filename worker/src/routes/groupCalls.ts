@@ -292,14 +292,14 @@ groupCalls.post('/:id/sfu', async (c) => {
 const SFU_BASE = 'https://rtc.live.cloudflare.com/v1';
 
 /**
- * The ceiling, in one place and mirrored by the app (`GroupCallPolicy.SFU_MEDIA_READY`).
+ * The two ceilings, mirroring the app's `GroupCallPolicy`.
  *
- * Fifteen is where this is going — an SFU forwards media, so a phone uploads once however many
- * people are listening. It is not fifteen yet because the phone's publish/subscribe loop is not
- * written, and a fifteen-way mesh would freeze every handset in the call. Flip both, together.
+ * Fifteen is real only when an SFU is configured — that is what lets every phone upload once however
+ * many people are listening. Without it the honest number is the mesh's eight, and the app never
+ * asks for more because it only takes the SFU path when the server hands it a session.
  */
-const SFU_MEDIA_READY = false;
-const GROUP_CALL_CEILING = SFU_MEDIA_READY ? 15 : 8;
+const SFU_CEILING = 15;
+const MESH_CEILING = 8;
 
 /** Largest SDP we will forward. A 15-person offer is a few tens of kilobytes; 256 KB is generous. */
 const SFU_MAX_BODY = 256 * 1024;
@@ -458,6 +458,8 @@ groupCalls.post('/:id/join', async (c) => {
   )
     .bind(id, userId)
     .first<{ present: number }>();
+  const ceiling =
+    c.env.CF_REALTIME_APP_ID && c.env.CF_REALTIME_APP_SECRET ? SFU_CEILING : MESH_CEILING;
   if (!already) {
     const joined = await c.env.DB.prepare(
       `SELECT COUNT(*) AS n FROM group_call_participants
@@ -465,7 +467,7 @@ groupCalls.post('/:id/join', async (c) => {
     )
       .bind(id)
       .first<{ n: number }>();
-    if ((joined?.n ?? 0) >= GROUP_CALL_CEILING) {
+    if ((joined?.n ?? 0) >= ceiling) {
       return c.json({ error: 'This call is full', code: 'full' }, 409);
     }
   }

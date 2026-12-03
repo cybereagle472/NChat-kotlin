@@ -715,9 +715,9 @@ class NChatApi(private val client: ApiClient) {
     suspend fun sfuRenegotiate(callId: String, body: kotlinx.serialization.json.JsonObject): SfuTracksEnvelope =
         decode(client.put("/group-calls/$callId/sfu/renegotiate", body))
 
-    /** Tell the SFU to stop carrying these tracks. */
-    suspend fun sfuClose(callId: String, body: kotlinx.serialization.json.JsonObject): Unit =
-        decode(client.put("/group-calls/$callId/sfu/close", body))
+    /** Tell the SFU to stop carrying these tracks. The answer is not needed, only that it landed. */
+    suspend fun sfuClose(callId: String, body: kotlinx.serialization.json.JsonObject): String =
+        client.put("/group-calls/$callId/sfu/close", body)
 
     /** Announce "this is my session, these are my tracks" so the others can subscribe. */
     suspend fun sfuPublish(callId: String, sessionId: String, tracks: List<String>) = run {

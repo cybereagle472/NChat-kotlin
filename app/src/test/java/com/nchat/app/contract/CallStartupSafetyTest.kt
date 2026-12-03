@@ -250,7 +250,7 @@ class CallStartupSafetyTest {
         val policy = read("app/src/main/java/com/nchat/app/data/calls/GroupCallPolicy.kt")
         assertTrue("the mesh ceiling", policy.contains("const val MESH_PARTICIPANTS = 8"))
         assertTrue("the number the owner asked for", policy.contains("const val SFU_PARTICIPANTS = 15"))
-        assertTrue("and one gate between them", policy.contains("val MAX_PARTICIPANTS: Int get()"))
+        assertTrue("and one rule between them", policy.contains("fun canJoin(currentParticipants: Int, viaSfu: Boolean = false)"))
         assertTrue(policy.contains("const val MAX_VIDEO_SENDERS = 3"))
         assertTrue("the cap is enforced where people join", repo.contains("GroupCallPolicy.canJoin("))
         assertTrue("and video is rationed, not negotiated", repo.contains("GroupCallPolicy.mayPublishVideo("))
@@ -258,7 +258,9 @@ class CallStartupSafetyTest {
         val route = read("worker/src/routes/groupCalls.ts")
         assertTrue(
             "the server enforces the same ceiling",
-            route.contains("if ((joined?.n ?? 0) >= GROUP_CALL_CEILING)")
+            route.contains("if ((joined?.n ?? 0) >= ceiling)") &&
+                route.contains("const SFU_CEILING = 15") &&
+                route.contains("const MESH_CEILING = 8")
         )
         assertTrue("and re-joining your own call is not blocked", route.contains("SELECT 1 AS present"))
     }
@@ -296,11 +298,11 @@ class CallStartupSafetyTest {
             read("worker/migrations/0013_group_call_sfu.sql").contains("CREATE TABLE IF NOT EXISTS group_call_sfu")
         )
         // And the two ends agree about how many people fit.
-        assertTrue("one ceiling in the worker", route.contains("const GROUP_CALL_CEILING"))
+        assertTrue("two ceilings in the worker", route.contains("const SFU_CEILING = 15"))
         assertTrue(
-            "mirrored by the app's gate",
+            "and the app decides by the transport it actually got",
             read("app/src/main/java/com/nchat/app/data/calls/GroupCallPolicy.kt")
-                .contains("const val SFU_MEDIA_READY = false")
+                .contains("viaSfu")
         )
     }
 

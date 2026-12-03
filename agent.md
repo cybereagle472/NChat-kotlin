@@ -3792,3 +3792,25 @@ broadcasts `group-call:published`; `GET …/sfu/publications` is the directory a
 re-checks membership and that the call is live; bodies are capped at 256 KB.
 Ceiling: `GroupCallPolicy.SFU_PARTICIPANTS = 15`, `MESH_PARTICIPANTS = 8`, gated by `SFU_MEDIA_READY = false`
 (mirrored as `GROUP_CALL_CEILING` in the worker) — flip both when the phone's publish/subscribe loop is tested.
+
+## Stage 4c — the phone speaks to the SFU (unmerged)
+
+`data/calls/SfuGroupSession.kt`: two connections to one server — publish (`sendonly` transceiver, one offer,
+`tracks/new`, apply the answer, announce) and receive (a second session, `tracks/new` with `{location:'remote',
+sessionId, trackName}`, answer the SFU's offer, `PUT renegotiate`). Mids from the subscribe response map arriving
+tracks to their owner by matching `sessionId` against the publications list, so `onTrack` can say *whose* audio
+arrived. Negotiation is non-trickle (`GATHER_ONCE`, candidates inside the SDP) because there is no second channel
+to trickle down; a 5 s gathering wait and 4 s SDP waits bound every step.
+
+**Transport choice, in `joinGroupSession`:** at or below `MESH_PARTICIPANTS` nothing changes (mesh, video, all of
+stage 2/3). Above it the repository asks `POST /sfu` once; a real session means the SFU path, `mesh` means the
+call is genuinely full and the user is told so. SFU calls are **audio only** and say so once ("Voice only in a
+call this size"): fifteen decoded cameras do not fit in a handset, and pretending otherwise is the kind of
+promise this project already paid for.
+
+Subscriptions are refreshed on a 3 s tick while the call is live (`SFU_REFRESH_MS`) — one small request, no new
+event plumbing, and a missed `group-call:published` cannot leave somebody silent. Tear-down closes both sessions in
+`leaveGroupCall` and on `group-call:ended`. `toggleGroupMic` mutes the SFU track as well as the mesh one.
+
+Ceilings now follow the transport: worker `SFU_CEILING = 15` when both SFU secrets exist, `MESH_CEILING = 8`
+otherwise; app `canJoin(n, viaSfu)` mirrors it.

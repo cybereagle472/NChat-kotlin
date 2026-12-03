@@ -52,6 +52,9 @@ import java.util.Locale
 /** How long a group-call invite stays on screen before it gives up on its own. */
 private const val GROUP_INVITE_TTL_MS = 45_000L
 
+/** How often the SFU path asks who is publishing. Cheap enough to be a tick, robust as a tick. */
+private const val SFU_REFRESH_MS = 3_000L
+
 /**
  * Calls, both directions, against the Cloudflare worker — signalling **and** media.
  *
@@ -309,6 +312,10 @@ class RemoteCallRepository(
     override val groupCall: StateFlow<GroupCallUi?> = _groupCall.asStateFlow()
 
     private var groupSession: GroupCallSession? = null
+
+    /** The SFU path, when a call is too large for direct connections. Never both. */
+    private var sfuSession: com.nchat.app.data.calls.SfuGroupSession? = null
+    private var sfuPollJob: Job? = null
     private var groupMicMuted = false
     private var groupCallId: String? = null
     /** Signals that arrived before the session existed (the join response races the socket). */
@@ -1009,6 +1016,44 @@ class RemoteCallRepository(
         participants: List<GroupCallParticipantDto>,
         video: Boolean
     ) {
+        val others = participants.filter { it.userId.isNotBlank() && it.userId != myId }
+        val roster = (participants.map { it.userId } + myId).filter { it.isNotBlank() }.distinct()
+
+        /*
+         * Which transport this call can honestly use.
+         *
+         * At the mesh's ceiling there is nothing to decide: direct connections carry the call with
+         * video, exactly as before. Above it only an SFU can — each phone sends one stream instead
+         * of one per person — so ask the server once. If it answers `mesh`, the call is genuinely
+         * full, and saying so is kinder than letting somebody in to hear nobody.
+         */
+        val sfu = if (roster.size > com.nchat.app.data.calls.GroupCallPolicy.MESH_PARTICIPANTS) {
+            runCatching { api.groupSfu(callId) }.getOrNull()
+        } else null
+        val viaSfu = sfu?.provider == "cloudflare" && !sfu.sessionId.isNullOrBlank()
+        com.nchat.app.core.diagnostics.CallTrace.step(
+            "group: ${roster.size} on the roster, transport=${if (viaSfu) "sfu" else "mesh"}"
+        )
+        if (!com.nchat.app.data.calls.GroupCallPolicy.canJoin(roster.size, viaSfu)) {
+            NcToaster.show("This call is full")
+            return
+        }
+        if (viaSfu) {
+            joinViaSfu(callId, groupId, groupName, others, sfu!!.sessionId!!, video)
+            return
+        }
+        /*
+         * Video is rationed by a rule every phone computes for itself from the same roster, so no
+         * negotiation is needed and nobody disagrees about who is on camera. Audio is never
+         * rationed: eight microphones in a mesh is a conversation, eight cameras is not.
+         */
+        val publishVideo = video && com.nchat.app.data.calls.GroupCallPolicy.mayPublishVideo(roster, myId)
+        com.nchat.app.data.calls.GroupCallPolicy
+            .videoNote(roster, myId, video)
+            ?.let { note -> NcToaster.show(note) }
+        com.nchat.app.core.diagnostics.CallTrace.step(
+            "group: joining ${roster.size} participants, video=${if (publishVideo) "on" else "off"}"
+        )
         if (!WebRtcFactory.ensure(
             context,
             softwareVideo = com.nchat.app.data.calls.CallSafeMode.enabled(context),
@@ -1017,24 +1062,6 @@ class RemoteCallRepository(
             NcToaster.show("This device can't make calls")
             return
         }
-        val others = participants.filter { it.userId.isNotBlank() && it.userId != myId }
-        if (!com.nchat.app.data.calls.GroupCallPolicy.canJoin(participants.size + 1)) {
-            NcToaster.show("This call is full")
-            return
-        }
-        /*
-         * Video is rationed by a rule every phone computes for itself from the same roster, so no
-         * negotiation is needed and nobody disagrees about who is on camera. Audio is never
-         * rationed: eight microphones in a mesh is a conversation, eight cameras is not.
-         */
-        val roster = (participants.map { it.userId } + myId).filter { it.isNotBlank() }
-        val publishVideo = video && com.nchat.app.data.calls.GroupCallPolicy.mayPublishVideo(roster, myId)
-        com.nchat.app.data.calls.GroupCallPolicy
-            .videoNote(roster, myId, video)
-            ?.let { note -> NcToaster.show(note) }
-        com.nchat.app.core.diagnostics.CallTrace.step(
-            "group: joining ${roster.size} participants, video=${if (publishVideo) "on" else "off"}"
-        )
         val session = withContext(Dispatchers.Default) {
             GroupCallSession(
                 appContext = context.applicationContext,
@@ -1048,25 +1075,6 @@ class RemoteCallRepository(
         }
         groupSession = session
         groupCallId = callId
-        /*
-         * Beyond four people a mesh is no longer the right transport, so ask the server what it
-         * has. Today that answers `mesh` (no SFU configured) and the call continues exactly as it
-         * does now; once the SFU secrets exist it answers with a session the phones can join. The
-         * answer is traced so a real call tells us which path it took.
-         */
-        if (roster.size > 4) {
-            scope.launch {
-                runCatching { api.groupSfu(callId) }
-                    .onSuccess { sfu ->
-                        com.nchat.app.core.diagnostics.CallTrace.step(
-                            "group: transport ${sfu.provider}${sfu.reason?.let { " ($it)" } ?: ""}"
-                        )
-                    }
-                    .onFailure {
-                        com.nchat.app.core.diagnostics.CallTrace.step("group: transport probe failed")
-                    }
-            }
-        }
         groupMicMuted = false
         _groupCall.value = GroupCallUi(
             id = callId,
@@ -1113,15 +1121,20 @@ class RemoteCallRepository(
     override fun leaveGroupCall() {
         val current = _groupCall.value ?: return
         val session = groupSession
+        val sfu = sfuSession
         val id = groupCallId
         groupSession = null
+        sfuSession = null
+        sfuPollJob?.cancel()
+        sfuPollJob = null
         groupCallId = null
         _groupLocalVideo.value = null
         _groupCall.value = null
         applyAudioRoute(null)
         abandonAudioFocus()
         scope.launch {
-            session?.close()
+            runCatching { session?.close() }
+            runCatching { sfu?.close() }
             if (id != null) runCatching { api.leaveGroupCall(id) }
         }
     }
@@ -1134,7 +1147,192 @@ class RemoteCallRepository(
     override fun toggleGroupMic() {
         groupMicMuted = !groupMicMuted
         groupSession?.setMicMuted(groupMicMuted)
+        sfuSession?.setMuted(groupMicMuted)
         _groupCall.update { it?.copy(micMuted = groupMicMuted) }
+    }
+
+    // ------------------------------------------------------------------ the SFU transport
+
+    /**
+     * A call above the mesh's ceiling: every phone publishes one audio stream and subscribes to the
+     * rest. Video is not attempted — fifteen decoders do not fit in a handset — so the screen says
+     * "voice only" once instead of leaving people waiting for a picture that will never come.
+     */
+    private fun joinViaSfu(
+        callId: String,
+        groupId: String,
+        groupName: String,
+        others: List<GroupCallParticipantDto>,
+        publisherSessionId: String,
+        videoAsked: Boolean
+    ) {
+        if (!WebRtcFactory.ensure(context, softwareVideo = false, video = false)) {
+            NcToaster.show("This device can't make calls")
+            return
+        }
+        groupSession = null
+        groupCallId = callId
+        groupMicMuted = false
+        val session = com.nchat.app.data.calls.SfuGroupSession(
+            appContext = context.applicationContext,
+            myId = myId,
+            iceServers = iceServers(),
+            server = sfuServer,
+            listener = sfuListener
+        )
+        sfuSession = session
+        _groupCall.value = GroupCallUi(
+            id = callId,
+            groupId = groupId,
+            groupName = groupName,
+            video = false,
+            peers = others.map { participant ->
+                GroupCallPeer(
+                    id = participant.userId,
+                    name = participant.profile?.fullName
+                        ?: participant.fullName
+                        ?: participant.profile?.username
+                        ?: "Participant"
+                )
+            },
+            speakerOn = true,
+            note = if (videoAsked) "Voice only in a call this size" else null
+        )
+        applyAudioRoute(true)
+        requestAudioFocus()
+        scope.launch {
+            if (!session.start(publisherSessionId)) {
+                if (sfuSession === session) {
+                    NcToaster.show("Couldn't join this call")
+                    leaveGroupCall()
+                }
+                return@launch
+            }
+            startSfuPolling(session)
+        }
+    }
+
+    /**
+     * A slow tick, not an event: every three seconds ask who is publishing and subscribe to anyone
+     * new. It costs one small request, it survives a missed event, and it is the same code whether
+     * somebody joined, re-joined, or came back after a dead spot.
+     */
+    private fun startSfuPolling(session: com.nchat.app.data.calls.SfuGroupSession) {
+        sfuPollJob?.cancel()
+        sfuPollJob = scope.launch {
+            while (isActive && sfuSession === session) {
+                runCatching { session.refreshSubscriptions() }
+                delay(SFU_REFRESH_MS)
+            }
+        }
+    }
+
+    private val sfuListener = object : com.nchat.app.data.calls.SfuGroupSession.Listener {
+        override fun onReady() {
+            _groupCall.update { it?.copy(state = GroupCallState.Live, startedAt = System.currentTimeMillis()) }
+        }
+
+        override fun onPeerAudio(peerId: String) {
+            _groupCall.update { ui ->
+                ui?.copy(
+                    state = GroupCallState.Live,
+                    peers = ui.peers.map { peer ->
+                        if (peer.id == peerId) peer.copy(connected = true) else peer
+                    }
+                )
+            }
+        }
+
+        override fun onPeerGone(peerId: String) {
+            _groupCall.update { ui -> ui?.copy(peers = ui.peers.filterNot { it.id == peerId }) }
+        }
+
+        override fun onError(message: String) {
+            com.nchat.app.core.diagnostics.CallTrace.step("sfu: $message")
+        }
+    }
+
+    /** The phone's half of the SFU conversation; every call here needs the secret, so it is ours. */
+    private val sfuServer = object : com.nchat.app.data.calls.SfuGroupSession.Server {
+        private fun callId(): String? = groupCallId
+
+        override suspend fun newSession(): String? {
+            val id = callId() ?: return null
+            return runCatching { api.groupSfu(id) }.getOrNull()?.sessionId
+        }
+
+        override suspend fun tracks(
+            sessionId: String,
+            offer: String?,
+            local: List<com.nchat.app.data.calls.SfuGroupSession.LocalTrack>,
+            remote: List<com.nchat.app.data.calls.SfuGroupSession.RemoteTrack>
+        ): com.nchat.app.network.SfuTracksEnvelope? {
+            val id = callId() ?: return null
+            val body = kotlinx.serialization.json.buildJsonObject {
+                put("sessionId", kotlinx.serialization.json.JsonPrimitive(sessionId))
+                if (offer != null) {
+                    put(
+                        "sessionDescription",
+                        kotlinx.serialization.json.buildJsonObject {
+                            put("type", kotlinx.serialization.json.JsonPrimitive("offer"))
+                            put("sdp", kotlinx.serialization.json.JsonPrimitive(offer))
+                        }
+                    )
+                }
+                put(
+                    "tracks",
+                    kotlinx.serialization.json.JsonArray(
+                        local.map { track ->
+                            kotlinx.serialization.json.buildJsonObject {
+                                put("location", kotlinx.serialization.json.JsonPrimitive("local"))
+                                track.mid?.let { put("mid", kotlinx.serialization.json.JsonPrimitive(it)) }
+                                put("trackName", kotlinx.serialization.json.JsonPrimitive(track.name))
+                            }
+                        } + remote.map { track ->
+                            kotlinx.serialization.json.buildJsonObject {
+                                put("location", kotlinx.serialization.json.JsonPrimitive("remote"))
+                                put("sessionId", kotlinx.serialization.json.JsonPrimitive(track.sessionId))
+                                put("trackName", kotlinx.serialization.json.JsonPrimitive(track.name))
+                            }
+                        }
+                    )
+                )
+            }
+            return runCatching { api.sfuTracks(id, body) }.getOrNull()
+        }
+
+        override suspend fun renegotiate(sessionId: String, answer: String): Boolean {
+            val id = callId() ?: return false
+            val body = kotlinx.serialization.json.buildJsonObject {
+                put("sessionId", kotlinx.serialization.json.JsonPrimitive(sessionId))
+                put(
+                    "sessionDescription",
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("type", kotlinx.serialization.json.JsonPrimitive("answer"))
+                        put("sdp", kotlinx.serialization.json.JsonPrimitive(answer))
+                    }
+                )
+            }
+            return runCatching { api.sfuRenegotiate(id, body) }.isSuccess
+        }
+
+        override suspend fun publish(sessionId: String, tracks: List<String>) {
+            val id = callId() ?: return
+            runCatching { api.sfuPublish(id, sessionId, tracks) }
+        }
+
+        override suspend fun publications(): List<com.nchat.app.network.SfuPublicationDto> {
+            val id = callId() ?: return emptyList()
+            return runCatching { api.sfuPublications(id) }.getOrNull()?.publications ?: emptyList()
+        }
+
+        override suspend fun close(sessionId: String) {
+            val id = callId() ?: return
+            val body = kotlinx.serialization.json.buildJsonObject {
+                put("sessionId", kotlinx.serialization.json.JsonPrimitive(sessionId))
+            }
+            runCatching { api.sfuClose(id, body) }
+        }
     }
 
     private val groupListener = object : GroupCallSession.Listener {
@@ -1242,9 +1440,16 @@ class RemoteCallRepository(
             GroupCallEventKind.Ended -> {
                 _groupCall.update { it?.copy(state = GroupCallState.Ended, note = "Call ended") }
                 val session = groupSession
+                val sfu = sfuSession
                 groupSession = null
+                sfuSession = null
+                sfuPollJob?.cancel()
+                sfuPollJob = null
                 groupCallId = null
-                scope.launch { session?.close() }
+                scope.launch {
+                    runCatching { session?.close() }
+                    runCatching { sfu?.close() }
+                }
                 applyAudioRoute(null)
             }
 
