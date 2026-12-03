@@ -9,6 +9,9 @@
  * are answered at the edge without waking the object; only real broadcasts
  * wake it for a few milliseconds.
  */
+/** A publication older than this belongs to a call that has ended, however the process died. */
+const SFU_PUBLICATION_TTL_MS = 15 * 60 * 1000;
+
 export class RealtimeRoom {
   constructor(private state: DurableObjectState) {
     // Answer text keepalive pings at the edge without waking the Durable Object.
@@ -27,6 +30,55 @@ export class RealtimeRoom {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+
+    // --- the SFU publication directory ---------------------------------------------------------
+    //
+    // Who is publishing what, for the length of one call. It lives here rather than in D1 for two
+    // reasons: this object is already deployed and already warm while the call's signalling flows
+    // through it, and a call's directory is exactly as temporary as the call.
+    //
+    // No media and no content: a session id the SFU issued, a user id, and the track names that are
+    // always "audio" or "video".
+    if (url.pathname === '/sfu/publish' && request.method === 'POST') {
+      const data = (await request.json().catch(() => ({}))) as {
+        user_id?: string;
+        session_id?: string;
+        tracks?: string;
+      };
+      if (!data.user_id || !data.session_id) return new Response('bad publication', { status: 400 });
+      await this.state.storage.put(`sfu:${data.user_id}`, {
+        user_id: data.user_id,
+        session_id: data.session_id,
+        tracks: data.tracks ?? '',
+        at: Date.now(),
+      });
+      return new Response('ok');
+    }
+
+    if (url.pathname === '/sfu/publications' && request.method === 'POST') {
+      const data = (await request.json().catch(() => ({}))) as { exclude?: string };
+      const stored = await this.state.storage.list<{
+        user_id: string;
+        session_id: string;
+        tracks: string;
+        at: number;
+      }>({ prefix: 'sfu:' });
+      const now = Date.now();
+      const publications = [...stored.values()]
+        .filter((entry) => entry.user_id !== data.exclude && now - entry.at < SFU_PUBLICATION_TTL_MS)
+        .map((entry) => ({
+          user_id: entry.user_id,
+          session_id: entry.session_id,
+          tracks: entry.tracks.split(',').filter(Boolean),
+        }));
+      return Response.json({ publications });
+    }
+
+    if (url.pathname === '/sfu/forget' && request.method === 'POST') {
+      const data = (await request.json().catch(() => ({}))) as { user_id?: string };
+      if (data.user_id) await this.state.storage.delete(`sfu:${data.user_id}`);
+      return new Response('ok');
+    }
 
     if (url.pathname === '/limit' && request.method === 'POST') {
       const data = await request.json() as { limit: number; window: number; cost?: number };

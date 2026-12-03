@@ -292,11 +292,18 @@ class CallStartupSafetyTest {
         assertTrue("membership is re-checked on the proxy", route.contains("async function sfuContext"))
         assertTrue("a call that has ended cannot publish", route.contains("This call has ended"))
         assertTrue("bodies are bounded", route.contains("SFU_MAX_BODY"))
-        // Subscribers need to know where a stream lives; that is a table, never media.
+        // Subscribers need to know where a stream lives. That is a directory, never media, and it
+        // lives in the Durable Object the call's signalling already uses — so deploying the worker
+        // is the only step, with no schema change to apply by hand.
         assertTrue(
-            "publication directory",
-            read("worker/migrations/0013_group_call_sfu.sql").contains("CREATE TABLE IF NOT EXISTS group_call_sfu")
+            "the directory is in the Durable Object",
+            read("worker/src/durable-objects/RealtimeRoom.ts").contains("/sfu/publications")
         )
+        assertTrue(
+            "and it expires on its own",
+            read("worker/src/durable-objects/RealtimeRoom.ts").contains("SFU_PUBLICATION_TTL_MS")
+        )
+        assertTrue("the worker deploys itself", java.io.File(root, ".github/workflows/deploy-worker.yml").exists())
         // And the two ends agree about how many people fit.
         assertTrue("two ceilings in the worker", route.contains("const SFU_CEILING = 15"))
         assertTrue(

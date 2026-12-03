@@ -3780,9 +3780,11 @@ must be turned around at once. Design choice: **two sessions per phone** (publis
 instead of one multi-directional session — one extra PeerConnection, and camera on/off never forces a renegotiation
 of the whole call.
 
-**Deployment reality:** no workflow deploys the worker and nothing applies migrations automatically, so the new
-routes are inert until a manual `npx wrangler deploy` and `npx wrangler d1 migrations apply nchat-db --remote`
-(from `worker/`) after this branch merges.
+**Deployment reality:** the owner has no PC, so the worker now deploys itself — `.github/workflows/deploy-worker.yml`
+runs `npm ci && npm run typecheck && wrangler deploy` on any push to `main` that touches `worker/**`, using the
+`CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` repository secrets, and skips politely (a notice, not a red build)
+until they exist. The publication directory was moved out of D1 into the call's Durable Object for the same reason:
+there is no migration to apply by hand anywhere in stage 4.
 
 ## Stage 4b — proxy and directory (unmerged)
 
