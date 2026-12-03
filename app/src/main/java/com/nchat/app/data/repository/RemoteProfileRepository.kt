@@ -40,6 +40,8 @@ class RemoteProfileRepository(
             handle = tokens.username?.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty(),
             about = "",
             phoneNumber = "",
+            usernameChangeAllowedAt = null,
+            usernameLastChanged = null,
             // Straight from the last known identity, so the header/avatar shows the real photo
             // on the very first frame after a cold start instead of waiting for the network.
             avatarUrl = tokens.avatarUrl
@@ -88,6 +90,41 @@ class RemoteProfileRepository(
         if (sanitized.length < 3) return
         _profile.update { it.copy(handle = "@$sanitized") }
         push(username = sanitized)
+    }
+
+    override suspend fun changeUsername(username: String): UsernameChange {
+        val clean = com.nchat.app.core.util.UsernamePolicy.sanitize(username)
+        if (!com.nchat.app.core.util.UsernamePolicy.isValid(clean)) return UsernameChange.NotAllowed
+        if (clean == _profile.value.handle.removePrefix("@")) return UsernameChange.Changed
+        return try {
+            val remote = api.updateMe(username = clean).profile
+            when {
+                remote == null -> UsernameChange.Failed
+                remote.username?.lowercase() != clean -> UsernameChange.Failed
+                else -> {
+                    apply(remote)
+                    UsernameChange.Changed
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (refused: com.nchat.app.network.ApiException) {
+            when (refused.status) {
+                409 -> UsernameChange.Taken
+                429 -> UsernameChange.TooSoon(
+                    com.nchat.app.core.util.UsernamePolicy.allowedAt(
+                        _profile.value.usernameChangeAllowedAt,
+                        _profile.value.usernameLastChanged
+                    )
+                )
+                400 -> UsernameChange.NotAllowed
+                else -> UsernameChange.Failed
+            }
+        } catch (_: IOException) {
+            UsernameChange.Failed
+        } catch (_: Exception) {
+            UsernameChange.Failed
+        }
     }
 
     override fun update(fullName: String, username: String, about: String) {
@@ -182,7 +219,9 @@ class RemoteProfileRepository(
             handle = remote.username?.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty(),
             about = remote.bio.orEmpty(),
             phoneNumber = "",
-            avatarUrl = remote.avatarUrl
+            avatarUrl = remote.avatarUrl,
+            usernameChangeAllowedAt = remote.usernameChangeAllowedAt,
+            usernameLastChanged = remote.usernameLastChanged
         )
         tokens.saveIdentity(
             id = remote.id,

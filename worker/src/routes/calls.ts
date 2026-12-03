@@ -162,6 +162,68 @@ calls.post('/:id/answer', async (c) => {
   return c.json({ success: true });
 });
 
+// What the media did on a finished call.
+//
+// Deliberately first among the `/calls/...` POSTs and registered before any `/:id/...` route, so a
+// request for `/calls/quality` can never be read as a call whose id is the word "quality".
+//
+// The body comes from the phone's own WebRTC statistics: bitrates, loss, round trip, resolution,
+// codec, whether TURN had to relay, plus the device label and network kind. Nothing identifying
+// about the other person is stored, and every number is clamped to a sane range so a broken client
+// cannot write nonsense. A failure here must never disturb a call, so even a malformed body is
+// answered with success.
+calls.post('/quality', limitSignal, async (c) => {
+  const userId = c.get('userId');
+  const body = await c.req.json().catch(() => ({}));
+  const clamp = (value: unknown, min: number, max: number) => {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return min;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  };
+  const text = (value: unknown, max: number) =>
+    typeof value === 'string' ? value.slice(0, max) : null;
+
+  const callType = body.call_type === 'video' ? 'video' : 'audio';
+  const callId = text(body.call_id, 64);
+  // Only accept a call id this user actually took part in, when one is given.
+  if (callId) {
+    const call = await getCallOr404(c.env, callId);
+    if (!call || !isParticipant(call, userId)) {
+      return c.json({ success: true });
+    }
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO call_quality (
+       id, user_id, call_id, call_type, duration_seconds, codec, relay,
+       out_kbps, in_kbps, loss_percent, rtt_ms, width, height, fps,
+       network, device, sdk_int, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+  )
+    .bind(
+      newId(),
+      userId,
+      callId,
+      callType,
+      clamp(body.duration_seconds, 0, 24 * 60 * 60),
+      text(body.codec, 32),
+      body.relay === true ? 1 : 0,
+      clamp(body.out_kbps, 0, 100_000),
+      clamp(body.in_kbps, 0, 100_000),
+      clamp(body.loss_percent, 0, 100),
+      clamp(body.rtt_ms, 0, 60_000),
+      clamp(body.width, 0, 8_192),
+      clamp(body.height, 0, 8_192),
+      clamp(body.fps, 0, 240),
+      text(body.network, 32),
+      text(body.device, 64),
+      clamp(body.sdk_int, 0, 100)
+    )
+    .run();
+
+  return c.json({ success: true });
+});
+
 calls.post('/:id/end', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');

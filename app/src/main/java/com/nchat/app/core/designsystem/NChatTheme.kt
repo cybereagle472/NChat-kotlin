@@ -3,6 +3,7 @@ package com.nchat.app.core.designsystem
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -12,11 +13,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
 /**
- * NChat theme. The reference client is a single light "glassmorphism violet" theme,
- * so there is no dark variant to mirror yet.
+ * NChat theme supporting bright violet glassmorphism (Light) as well as Obsidian Aurora
+ * and AMOLED Pure Black glassmorphism (Dark).
  */
 @Composable
-fun NChatTheme(content: @Composable () -> Unit) {
+fun NChatTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    amoled: Boolean = false,
+    content: @Composable () -> Unit
+) {
     val view = LocalView.current
     if (!view.isInEditMode) {
         val activity = view.context.findActivity()
@@ -24,14 +29,15 @@ fun NChatTheme(content: @Composable () -> Unit) {
             SideEffect {
                 val controller = WindowCompat.getInsetsController(activity.window, view)
                 controller.isAppearanceLightStatusBars = false
-                controller.isAppearanceLightNavigationBars = true
+                controller.isAppearanceLightNavigationBars = !darkTheme
             }
         }
     }
 
-    CompositionLocalProvider(LocalNcColors provides extraColors()) {
+    val extras = extraColors(darkTheme = darkTheme, amoled = amoled)
+    CompositionLocalProvider(LocalNcColors provides extras) {
         MaterialTheme(
-            colorScheme = NcColorScheme,
+            colorScheme = colorSchemeFor(darkTheme = darkTheme, amoled = amoled),
             typography = NcTypography,
             shapes = NcShapes,
             content = content
@@ -44,6 +50,11 @@ object NcTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalNcColors.current
+
+    val isDark: Boolean
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalNcColors.current.isDark
 }
 
 private fun Context.findActivity(): Activity? {

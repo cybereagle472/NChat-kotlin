@@ -352,7 +352,10 @@ fun HomeScreen(
                             profileTarget = ProfileTarget(
                                 id = call.personId,
                                 name = call.name,
-                                handle = "@${call.personId}",
+                                // A call row only knows an id; the friend graph may know the real handle. Nothing
+                                // is invented: an empty handle is simply not shown.
+                                handle = ServiceLocator.friendRepository.friends.value
+                                    .firstOrNull { it.id == call.personId }?.handle.orEmpty(),
                                 isOnline = false
                             )
                         }

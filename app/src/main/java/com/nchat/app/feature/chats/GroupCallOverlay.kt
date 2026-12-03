@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.FlipCameraAndroid
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -56,11 +57,11 @@ import com.nchat.app.data.repository.GroupCallUi
 import kotlinx.coroutines.delay
 
 /**
- * A group **voice** call in progress.
+ * A group call in progress — a voice call with names, or a video call with tiles.
  *
- * Deliberately not a grid of video tiles: group video needs one camera feeding several encoders,
- * which is a different problem from the mesh itself, so this screen is honest about what it is —
- * a call with people, their names, who is connected and who is muted, plus the controls.
+ * Group video sends **one small camera** (320×240@15) to every peer connection, so four people
+ * cost four light encoders instead of four full-size streams. When nobody's camera has arrived
+ * yet the screen is exactly the voice call it used to be: names, who is connected, who is muted.
  *
  * The state lives in `CallRepository` (the overlay is drawn once by `HomeRoot`), so the call
  * survives navigating away from the chat, exactly like a 1:1 call does.
@@ -70,8 +71,23 @@ fun GroupCallOverlay(
     call: GroupCallUi,
     onHangUp: () -> Unit,
     onToggleMic: () -> Unit,
-    onToggleSpeaker: () -> Unit
+    onToggleSpeaker: () -> Unit,
+    localTrack: org.webrtc.VideoTrack? = null,
+    egl: org.webrtc.EglBase.Context? = null,
+    onFlipCamera: () -> Unit = {}
 ) {
+    // Tiles appear as soon as there is a picture to show — including for someone who joined a
+    // video call from a voice-only session and is only receiving.
+    val showTiles = call.video || call.videos.isNotEmpty()
+
+    // A call screen that lets the phone sleep is not a call screen (same rule as 1:1).
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(hostView) {
+        val previous = hostView.keepScreenOn
+        hostView.keepScreenOn = true
+        onDispose { hostView.keepScreenOn = previous }
+    }
+
     var elapsed by remember(call.startedAt) { mutableStateOf(0L) }
     LaunchedEffect(call.startedAt, call.state) {
         if (call.state != GroupCallState.Live) return@LaunchedEffect
@@ -139,7 +155,40 @@ fun GroupCallOverlay(
                     )
                 }
 
-                if (call.peers.isEmpty()) {
+                if (showTiles) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = NcSpace.md)
+                    ) {
+                        GroupVideoGrid(
+                            peers = call.peers,
+                            videos = call.videos,
+                            egl = egl,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (localTrack != null && egl != null) {
+                            // Our own camera, mirrored, in the corner — the same convention as
+                            // every phone's video call.
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(NcSpace.sm)
+                                    .size(width = 92.dp, height = 124.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF111827))
+                            ) {
+                                VideoSurface(
+                                    track = localTrack,
+                                    egl = egl,
+                                    mirror = true,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+                } else if (call.peers.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -191,6 +240,15 @@ fun GroupCallOverlay(
                         tint = Color.White,
                         onClick = onToggleSpeaker
                     )
+                    if (showTiles) {
+                        GroupControl(
+                            icon = Icons.Rounded.FlipCameraAndroid,
+                            label = "Camera",
+                            background = Color(0x33FFFFFF),
+                            tint = Color.White,
+                            onClick = onFlipCamera
+                        )
+                    }
                     GroupControl(
                         icon = Icons.Rounded.CallEnd,
                         label = "Leave",
@@ -199,6 +257,81 @@ fun GroupCallOverlay(
                         onClick = onHangUp
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Two tiles per row, as many rows as there are people.
+ *
+ * A plain Column rather than a lazy grid: a call has a handful of participants, and a
+ * `SurfaceView` inside a lazy container is a renderer that gets recycled mid-picture.
+ */
+@Composable
+private fun GroupVideoGrid(
+    peers: List<GroupCallPeer>,
+    videos: Map<String, org.webrtc.VideoTrack>,
+    egl: org.webrtc.EglBase.Context?,
+    modifier: Modifier = Modifier
+) {
+    val rows = peers.chunked(2)
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(NcSpace.sm)
+    ) {
+        rows.forEach { pair ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+            ) {
+                pair.forEach { peer ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF111827))
+                    ) {
+                        val track = videos[peer.id]
+                        if (track != null && egl != null) {
+                            VideoSurface(
+                                track = track,
+                                egl = egl,
+                                mirror = false,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                NcAvatar(
+                                    name = peer.name,
+                                    size = 64.dp
+                                )
+                            }
+                        }
+                        Text(
+                            text = peer.name,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(8.dp)
+                                .background(
+                                    Color(0x99000000),
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
             }
         }
     }

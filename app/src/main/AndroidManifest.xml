@@ -13,10 +13,18 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- New-message notifications (`NcNotifications`). Android 13+ asks the user at runtime. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Full-screen ringing screen over the lock screen for incoming voice/video calls. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Background delivery without Firebase: `BackgroundSyncService` holds the realtime socket
          so messages arrive while the app is closed. `dataSync` is the type that matches "keeping
          the user's own data up to date". -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- The call screen's proximity lock (screen off at the ear) — see CallOverlay. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- The call's claim on the microphone while the line is live. Requested only after media
+         connects, and only through plain startService(), so no five-second obligation exists. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Optional, asked for through the system dialog only when the user taps the row in
          Settings ▸ Notifications. Nothing works differently if it is refused, it just gets
@@ -74,6 +82,16 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".feature.calls.IncomingCallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.NChat" />
+
         <!-- Inline "Reply" from the notification shade. Not exported: only the PendingIntent the
              app itself builds can start it. -->
         <receiver
@@ -93,6 +111,13 @@
             android:name=".data.push.BackgroundSyncService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+
+        <!-- The live call's foreground service — see CallService for why it starts so late. -->
+        <service
+            android:name=".data.calls.CallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|camera" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

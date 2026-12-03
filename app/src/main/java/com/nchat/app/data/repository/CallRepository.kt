@@ -2,7 +2,11 @@ package com.nchat.app.data.repository
 
 import android.content.Context
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
+import com.nchat.app.core.util.IsoTime
 import com.nchat.app.core.designsystem.NcToaster
 import androidx.compose.runtime.Immutable
 import com.nchat.app.data.calls.GroupCallSession
@@ -19,10 +23,15 @@ import com.nchat.app.network.NChatSocket
 import com.nchat.app.network.NcJson
 import com.nchat.app.network.RealtimeEvent
 import com.nchat.app.network.TokenStore
+import com.nchat.app.core.util.CrashLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,12 +47,13 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonPrimitive
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
-import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.TimeZone
 
 /** How long a group-call invite stays on screen before it gives up on its own. */
 private const val GROUP_INVITE_TTL_MS = 45_000L
+
+/** How often the SFU path asks who is publishing. Cheap enough to be a tick, robust as a tick. */
+private const val SFU_REFRESH_MS = 3_000L
 
 /**
  * Calls, both directions, against the Cloudflare worker — signalling **and** media.
@@ -94,6 +104,10 @@ data class GroupCallUi(
     val id: String,
     val groupId: String,
     val groupName: String,
+    /** This is a video call: tiles are shown and our camera is publishing. */
+    val video: Boolean = false,
+    /** Participant id → their camera, as it arrives. Empty tiles fall back to the avatar. */
+    val videos: Map<String, VideoTrack> = emptyMap(),
     val peers: List<GroupCallPeer> = emptyList(),
     val state: GroupCallState = GroupCallState.Connecting,
     val micMuted: Boolean = false,
@@ -105,6 +119,9 @@ data class GroupCallUi(
 }
 
 interface CallRepository {
+    /** What the live call is doing right now — null when no call is connected. */
+    val quality: StateFlow<com.nchat.app.data.calls.CallQuality?>
+
     val history: StateFlow<List<CallRecord>>
 
     /** The group call in progress, or null. Drives [com.nchat.app.feature.chats.GroupCallOverlay]. */
@@ -135,6 +152,15 @@ interface CallRepository {
     fun leaveGroupCall()
 
     fun toggleGroupMic()
+
+    /** Our camera in a group video call, for the small self-view tile. Null on a voice call. */
+    val groupLocalVideoTrack: StateFlow<VideoTrack?>
+
+    /** The EGL context the group tiles must render with. */
+    val groupEglContext: EglBase.Context?
+
+    /** Front/back swap during a group video call. */
+    fun flipGroupCamera()
 
     /** The call this app is ringing/connected in, or null. Drives the call screen. */
     val active: StateFlow<ActiveCall?>
@@ -189,7 +215,8 @@ class RemoteCallRepository(
     private val tokens: TokenStore,
     private val socket: NChatSocket,
     private val scope: CoroutineScope,
-    private val context: Context
+    private val context: Context,
+    private val notifications: com.nchat.app.data.notifications.NcNotifications? = null
 ) : CallRepository {
 
     private val _history = MutableStateFlow<List<CallRecord>>(emptyList())
@@ -205,6 +232,49 @@ class RemoteCallRepository(
     override val remoteVideoTrack: StateFlow<VideoTrack?> = _remoteVideoTrack.asStateFlow()
 
     override val eglContext: EglBase.Context? get() = engine?.eglContext
+
+    /*
+     * Live call quality.
+     *
+     * Twice a second the engine is asked for one statistics snapshot; [CallQualityReader] turns two
+     * snapshots into a bitrate and one into loss/jitter/round-trip. When the call ends the averages
+     * go to the server with the device and network — numbers, never content — so a bad network can
+     * be recognised afterwards instead of guessed at.
+     */
+    private val _quality = MutableStateFlow<com.nchat.app.data.calls.CallQuality?>(null)
+    override val quality: StateFlow<com.nchat.app.data.calls.CallQuality?> = _quality.asStateFlow()
+
+    @Volatile
+    private var statsJob: Job? = null
+
+    @Volatile
+    private var lastSnapshot: com.nchat.app.data.calls.CallQualityReader.Snapshot? = null
+
+    @Volatile
+    private var statsStartedAt = 0L
+
+    @Volatile
+    private var qualitySamples = 0
+
+    @Volatile
+    private var qualitySumOut = 0L
+
+    @Volatile
+    private var qualitySumIn = 0L
+
+    @Volatile
+    private var qualityWorstRtt = 0
+
+    @Volatile
+    private var qualityLast: com.nchat.app.data.calls.CallQuality? = null
+
+    /** The rung the video is on, and how many good samples in a row the line has produced. */
+    @Volatile
+    private var videoProfile: com.nchat.app.data.calls.VideoProfile =
+        com.nchat.app.data.calls.VideoProfile.HD
+
+    @Volatile
+    private var goodStreak = 0
 
     private val myId: String get() = tokens.userId.orEmpty()
 
@@ -235,10 +305,17 @@ class RemoteCallRepository(
 
     private val _groupCall = MutableStateFlow<GroupCallUi?>(null)
     private val _groupInvite = MutableStateFlow<GroupCallInvite?>(null)
+    private val _groupLocalVideo = MutableStateFlow<VideoTrack?>(null)
+    override val groupLocalVideoTrack: StateFlow<VideoTrack?> = _groupLocalVideo.asStateFlow()
+    override val groupEglContext: EglBase.Context? get() = groupSession?.renderContext
     override val groupInvite: StateFlow<GroupCallInvite?> = _groupInvite.asStateFlow()
     override val groupCall: StateFlow<GroupCallUi?> = _groupCall.asStateFlow()
 
     private var groupSession: GroupCallSession? = null
+
+    /** The SFU path, when a call is too large for direct connections. Never both. */
+    private var sfuSession: com.nchat.app.data.calls.SfuGroupSession? = null
+    private var sfuPollJob: Job? = null
     private var groupMicMuted = false
     private var groupCallId: String? = null
     /** Signals that arrived before the session existed (the join response races the socket). */
@@ -259,8 +336,183 @@ class RemoteCallRepository(
     private var turnCache: JsonElement? = null
     private var turnFetchedAt = 0L
 
+    /*
+     * Recovery, handover and line quality — the parts of a call that have nothing to do with the
+     * person on the other end and everything to do with the phone being carried around.
+     */
+    private var restartJob: Job? = null
+
+    /** True when this side made the original offer; only it may originate an ICE restart (no glare). */
+    @Volatile
+    private var isOfferer = false
+
+    /** Last reading of the phone's own idea of how much bandwidth it has. */
+    @Volatile
+    private var linkKbps = 0
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     private val audioManager by lazy {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    /**
+     * What used to be a foreground service, without the platform contract that closed the app.
+     *
+     * A live call needs two things from the system: the CPU must not be suspended, and the call must
+     * be visible in the shade. A partial wake lock asks for the first; a plain notification provides
+     * the second. Neither can raise `RemoteServiceException`, which is what 1.0.82–1.0.85 died of on
+     * a TECNO KD7 while 1.0.76–1.0.81 — no service at all — called fine.
+     */
+    private var callWakeLock: android.os.PowerManager.WakeLock? = null
+
+    private fun holdCallWakeLock() {
+        if (callWakeLock != null) return
+        runCatching {
+            val power = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val lock = power?.newWakeLock(
+                android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                "nchat:call"
+            )
+            lock?.setReferenceCounted(false)
+            lock?.acquire(2 * 60 * 60 * 1000L)
+            callWakeLock = lock
+        }.onFailure { CrashLog.note("call wake lock", it) }
+    }
+
+    /**
+     * Starts reading the line's numbers. One coroutine per call, twice a second, on the background
+     * dispatcher; it stops with [stopQualityWatch].
+     */
+    private fun startQualityWatch() {
+        statsJob?.cancel()
+        lastSnapshot = null
+        qualityLast = null
+        qualitySamples = 0
+        qualitySumOut = 0
+        qualitySumIn = 0
+        qualityWorstRtt = 0
+        videoProfile = com.nchat.app.data.calls.VideoProfile.HD
+        goodStreak = 0
+        statsStartedAt = System.currentTimeMillis()
+        statsJob = scope.launch {
+            while (isActive) {
+                delay(QUALITY_INTERVAL_MS)
+                val active = engine ?: break
+                val rows = suspendCancellableCoroutine { continuation ->
+                    active.readStats { snapshot -> if (continuation.isActive) continuation.resume(snapshot) }
+                }
+                if (rows.isEmpty()) continue
+                val now = System.currentTimeMillis()
+                val parsed = com.nchat.app.data.calls.CallQualityReader.parse(rows, now)
+                val previous = lastSnapshot
+                val quality = com.nchat.app.data.calls.CallQualityReader.quality(
+                    previous = previous,
+                    current = parsed,
+                    elapsedMs = if (previous == null) 0 else now - previous.at,
+                    audioOnly = _active.value?.isVideo != true
+                )
+                lastSnapshot = parsed
+                qualityLast = quality
+                qualitySamples += 1
+                qualitySumOut += quality.outboundKbps
+                qualitySumIn += quality.inboundKbps
+                if (quality.rttMs > qualityWorstRtt) qualityWorstRtt = quality.rttMs
+                _quality.value = quality
+                /*
+                 * The ladder, walked from the measurements rather than from a guess.
+                 *
+                 * A video call drops a rung the moment the numbers say the line cannot carry the
+                 * current one, and climbs only after several good samples — see
+                 * [com.nchat.app.data.calls.CallQualityGovernor]. Audio calls are untouched.
+                 */
+                if (!quality.audioOnly) {
+                    goodStreak = if (com.nchat.app.data.calls.CallQualityGovernor.isGood(quality)) {
+                        goodStreak + 1
+                    } else {
+                        0
+                    }
+                    val next = com.nchat.app.data.calls.CallQualityGovernor.decide(
+                        current = videoProfile,
+                        quality = quality,
+                        goodStreak = goodStreak
+                    )
+                    if (next != videoProfile) {
+                        videoProfile = next
+                        active.applyVideoProfile(next)
+                        _active.update { call ->
+                            call?.copy(weakNetwork = next != com.nchat.app.data.calls.VideoProfile.HD)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Stops the watch and hands the averages to the server.
+     *
+     * Reports only calls that lasted long enough for the numbers to mean anything, and never blocks
+     * the call from ending: the request runs on the app scope and its failure is a log line.
+     */
+    private fun stopQualityWatch() {
+        statsJob?.cancel()
+        statsJob = null
+        val samples = qualitySamples
+        val last = qualityLast
+        val id = callId
+        val callType = if (_active.value?.isVideo == true) "video" else "audio"
+        val started = statsStartedAt
+        _quality.value = null
+        lastSnapshot = null
+        qualityLast = null
+        qualitySamples = 0
+        if (samples < 2 || last == null) return
+        val seconds = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(0)
+        val out = (qualitySumOut / samples).toInt()
+        val into = (qualitySumIn / samples).toInt()
+        val loss = last.lossPercent
+        val rtt = qualityWorstRtt
+        scope.launch {
+            runCatching {
+                api.reportCallQuality(
+                    callId = id,
+                    callType = callType,
+                    durationSeconds = seconds,
+                    codec = last.codec,
+                    relay = last.relay,
+                    outboundKbps = out,
+                    inboundKbps = into,
+                    lossPercent = loss,
+                    rttMs = rtt,
+                    width = last.width,
+                    height = last.height,
+                    fps = last.fps,
+                    network = networkKind(),
+                    device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+                    sdkInt = android.os.Build.VERSION.SDK_INT
+                )
+            }.onFailure { Log.w(TAG, "call quality report did not reach the server", it) }
+        }
+    }
+
+    /** Wi-Fi, cellular, or something else — the first thing to look at when a call was poor. */
+    private fun networkKind(): String = runCatching {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val caps = manager?.activeNetwork?.let { manager.getNetworkCapabilities(it) }
+        when {
+            caps == null -> "offline"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            else -> "other"
+        }
+    }.getOrDefault("unknown")
+
+    private fun releaseCallWakeLock() {
+        val lock = callWakeLock ?: return
+        callWakeLock = null
+        runCatching { if (lock.isHeld) lock.release() }
     }
 
     /** Takes the audio route for the duration of a call and hands it back afterwards. */
@@ -272,7 +524,8 @@ class RemoteCallRepository(
             audioManager?.requestAudioFocus(
                 focusListener,
                 AudioManager.STREAM_VOICE_CALL,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                // A call does not play *over* the music — WhatsApp stops it, and so do we.
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
             )
         }
     }
@@ -286,49 +539,299 @@ class RemoteCallRepository(
         scope.launch {
             socket.events.collect { event -> handleCallEvent(event.type, event) }
         }
+        startNetworkWatch()
         refresh()
     }
 
+    /**
+     * The phone's own bandwidth figures, and every handover as it happens.
+     *
+     * A call that walks from wifi into cellular does not "fail" — the socket stays up, the UI still
+     * says Live, and the voice turns to confetti until ICE notices. Listening to the platform's
+     * network callback means we know at the moment of the handover, so we can restart ICE first and
+     * lower the camera's appetite before the user has to say "hello? hello?".
+     */
+    private fun startNetworkWatch() {
+        if (networkCallback != null) return
+        val manager = runCatching {
+            context.getSystemService(ConnectivityManager::class.java)
+        }.getOrNull() ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(
+                network: Network,
+                capabilities: NetworkCapabilities
+            ) {
+                val upstream = capabilities.linkUpstreamBandwidthKbps
+                val downstream = capabilities.linkDownstreamBandwidthKbps
+                val known = listOf(upstream, downstream).filter { it > 0 }
+                linkKbps = if (known.isEmpty()) 0 else known.min()
+                applyLineQuality()
+            }
+
+            override fun onLost(network: Network) {
+                linkKbps = 0
+                applyLineQuality()
+                restartMedia("network lost")
+            }
+
+            override fun onAvailable(network: Network) {
+                restartMedia("network available")
+            }
+        }
+        networkCallback = runCatching {
+            manager.registerDefaultNetworkCallback(callback)
+            callback
+        }.getOrNull()
+    }
+
+    /** 0 = good, 1 = fair, 2 = poor — one scale for the camera and for the on-screen note. */
+    private fun linkLevel(): Int {
+        val kbps = linkKbps
+        return when {
+            kbps <= 0 -> 0          // unknown: assume usable, do not punish a phone that says nothing
+            kbps < 260 -> 2
+            kbps < 700 -> 1
+            else -> 0
+        }
+    }
+
+    private fun applyLineQuality() {
+        val level = linkLevel()
+        engine?.applyVideoQuality(level)
+        _active.update { call ->
+            if (call == null) call
+            else if (call.weakNetwork == (level > 0)) call
+            else call.copy(weakNetwork = level > 0)
+        }
+    }
+
+    /**
+     * Something about the path changed: ask for a new one, without touching the call.
+     *
+     * The screen is deliberately left alone here — "Reconnecting…" belongs to ICE saying it is
+     * disconnected, which it will do a second later if this restart was actually needed. Setting it
+     * on every wifi blip would leave a live call labelled reconnecting for no reason.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    private fun restartMedia(reason: String) {
+        val call = _active.value ?: return
+        if (call.state == CallState.Ended || call.state == CallState.Ringing) return
+        beginRecovery()
+    }
+
+    /**
+     * ICE restarts, spaced out.
+     *
+     * The first attempt is immediate (a handover usually heals in one), then 2, 4, 8 and 15
+     * seconds — which lands just inside the 30 second grace the call screen already gives a blip.
+     * Only the original offerer originates; the other side asks for one, so the two never
+     * renegotiate over each other.
+     */
+    private fun beginRecovery() {
+        if (restartJob?.isActive == true) return
+        restartJob = scope.launch {
+            val waits = longArrayOf(0L, 2_000L, 4_000L, 8_000L, 15_000L)
+            for ((index, wait) in waits.withIndex()) {
+                if (wait > 0) delay(wait)
+                if (terminated) return@launch
+                val current = _active.value ?: return@launch
+                if (current.reconnecting != true && index > 0) return@launch
+                val id = callId ?: return@launch
+                val media = engine ?: return@launch
+                if (isOfferer) {
+                    val offer = withContext(Dispatchers.Default) { media.createRestartOffer() }
+                    if (offer != null) {
+                        runCatching {
+                            api.signalCall(
+                                id,
+                                buildJsonObject {
+                                    put("sdp", offer)
+                                    put("restart", JsonPrimitive(true))
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    // Not ours to offer: ask the offerer to restart, and it will.
+                    runCatching {
+                        api.signalCall(
+                            id,
+                            buildJsonObject { put("restart_request", JsonPrimitive(true)) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopRecovery() {
+        restartJob?.cancel()
+        restartJob = null
+    }
+
+    private fun granted(permission: String): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
     /** True while a call is on screen *or* being prepared (before the server returns an id). */
     private fun busy(): Boolean =
-        _active.value != null || dialJob?.isActive == true || answerJob?.isActive == true
+        _active.value != null || _groupCall.value != null ||
+            dialJob?.isActive == true || answerJob?.isActive == true
+
+    /**
+     * Starts a call-side coroutine that cannot take the app down.
+     *
+     * The owner, 2026-11-30: tapping the call button *"the app is lagging or crashing or closing
+     * itself"*, with no crash report afterwards. Whatever the cause turns out to be — a missing
+     * codec, a native library that will not load on this phone, a dead socket — the tap must never
+     * be able to end the process. A failure now closes the half-built media, records itself and
+     * says one calm sentence instead.
+     */
+    private fun CoroutineScope.safeCallLaunch(where: String, block: suspend CoroutineScope.() -> Unit): Job =
+        launch {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                runCatching { closeMedia() }
+                CrashLog.note("call: $where", failure)
+                _active.value = null
+                NcToaster.show("That call could not start on this phone")
+            }
+        }
 
     // -------------------------------------------------------------- dial / answer
 
     override fun dial(personId: String, name: String, avatarUrl: String?, video: Boolean) {
         if (personId.isBlank()) return
+        // Ask before building anything: a call without a microphone is not a call, and the honest
+        // answer is one sentence, not a half-built engine and a generic failure later.
+        if (!granted(android.Manifest.permission.RECORD_AUDIO)) {
+            NcToaster.show("Allow the microphone to make calls")
+            return
+        }
+        if (video && !granted(android.Manifest.permission.CAMERA)) {
+            NcToaster.show("Allow the camera for video calls")
+            return
+        }
         if (busy()) {
             NcToaster.show("You're already on a call")
             return
         }
-        dialJob = scope.launch {
+        var wantsVideo = video
+        if (wantsVideo && com.nchat.app.data.calls.CallSafeMode.videoDisabled(context)) {
+            // This phone ended the app inside media setup on a video call. A call that connects
+            // without a picture is a phone call; a call that closes the app is not.
+            wantsVideo = false
+            NcToaster.show("Video isn't available on this phone — calling with voice")
+        }
+        val requestedVideo = wantsVideo
+        dialJob = scope.safeCallLaunch("dial") {
+            var video = requestedVideo
+            /*
+             * The screen goes up before the engine does.
+             *
+             * The first WebRTC initialisation of a session loads a native library and builds audio
+             * and video factories — seconds on a mid-range phone. Waiting for it before showing
+             * anything is what made the call button feel like a freeze (owner, 2026-11-30). Now the
+             * tap immediately shows the person and "Ringing…", and the real offer is attached when
+             * it is ready. [ActiveCall.id] is blank until the server answers, and nothing is sent
+             * to the server about a call that has no id yet.
+             */
+            com.nchat.app.core.diagnostics.CallTrace.callStarted()
+            com.nchat.app.core.diagnostics.CallTrace.step("dial: preparing $name (video=$video)")
+
+            fun abort(message: String) {
+                closeMedia()
+                _active.value = null
+                NcToaster.show(message)
+            }
+
             val ice = iceServers()
+            var effectiveVideo = video
             val callEngine = withContext(Dispatchers.Default) {
                 WebRtcEngine.create(context, video, listener)
+            } ?: if (video) {
+                /*
+                 * The camera path is the fragile one. If a video call cannot be built but the voice
+                 * one can, the honest behaviour is a voice call with one quiet sentence — not a dead
+                 * end on a phone that can clearly make calls.
+                 */
+                val voiceOnly = withContext(Dispatchers.Default) {
+                    WebRtcEngine.create(context, false, listener)
+                }
+                if (voiceOnly != null) {
+                    effectiveVideo = false
+                    NcToaster.show("Video isn't available on this phone — calling with voice")
+                }
+                voiceOnly
+            } else {
+                null
+            }
+            if (callEngine != null) {
+                /*
+                 * The screen goes up **after** the engine exists — this is the 1.0.81 order, and it
+                 * is deliberate. 1.0.82 began composing the call overlay before the media engine was
+                 * built, which put a video surface, an EGL context read and a proximity lock on
+                 * screen while the native factories were still being constructed. Nothing in Kotlin
+                 * reported a fault, because there was no Kotlin fault: the process simply ended.
+                 * Building first and publishing second is the sequence that worked on this phone,
+                 * and the tap still feels immediate — the heavy work is on a worker thread, and the
+                 * overlay appears as soon as it is done.
+                 */
+                engine = callEngine
+                com.nchat.app.core.diagnostics.CallTrace.step("dial: engine ready, opening the screen")
+                _active.value = ActiveCall(
+                    id = "",
+                    peerId = personId,
+                    peerName = name,
+                    peerAvatarUrl = avatarUrl,
+                    isVideo = effectiveVideo,
+                    incoming = false,
+                    state = CallState.Ringing,
+                    speakerOn = effectiveVideo
+                )
+                applyAudioRoute(effectiveVideo)
+                requestAudioFocus()
             }
             if (callEngine == null) {
-                NcToaster.show("This device can't make calls")
-                return@launch
+                com.nchat.app.core.util.CrashLog.noteText(
+                    "dial: no media engine",
+                    "android: ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT}) · " +
+                        "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · " +
+                        "abis ${android.os.Build.SUPPORTED_ABIS.joinToString()}"
+                )
+                abort("This device can't make calls")
+                return@safeCallLaunch
             }
+            // Everything below describes the call we actually opened, not the one we hoped to.
+            video = effectiveVideo
             engine = callEngine
+            com.nchat.app.core.diagnostics.CallTrace.step("dial: engine ready, creating offer")
             val offer = callEngine.createOffer(ice)
             if (offer == null) {
-                closeMedia()
-                NcToaster.show("Couldn't start the call — check microphone/camera access")
-                return@launch
+                abort("Couldn't start the call — check microphone/camera access")
+                return@safeCallLaunch
             }
             val id = runCatching {
                 api.startCall(personId, if (video) "video" else "audio", offer).call?.id
             }.getOrNull()
             if (id == null) {
-                closeMedia()
-                NcToaster.show("Couldn't start the call — check your connection")
-                return@launch
+                abort("Couldn't start the call — check your connection")
+                return@safeCallLaunch
             }
+            com.nchat.app.core.diagnostics.CallTrace.step("dial: call created on server")
             callId = id
+            isOfferer = true
             terminated = false
             drainPendingCandidates()
-            _active.value = ActiveCall(
+            // Hung up while the offer was being built: nothing to show, tell the server we gave up.
+            if (_active.value == null) {
+                runCatching { api.endCall(id, "missed", 0L) }
+                return@safeCallLaunch
+            }
+            _active.value = (_active.value ?: ActiveCall(
                 id = id,
                 peerId = personId,
                 peerName = name,
@@ -337,9 +840,7 @@ class RemoteCallRepository(
                 incoming = false,
                 state = CallState.Ringing,
                 speakerOn = video
-            )
-            applyAudioRoute(video)
-            requestAudioFocus()
+            )).copy(id = id, state = CallState.Ringing)
             // No voicemail: nobody picked up within the ring window, so record it as missed.
             ringJob = scope.launch {
                 delay(RING_TIMEOUT_MS)
@@ -355,23 +856,34 @@ class RemoteCallRepository(
         val call = _active.value ?: return
         if (call.state != CallState.Ringing || !call.incoming) return
         if (answerJob?.isActive == true) return
-        answerJob = scope.launch {
+        answerJob = scope.safeCallLaunch("answer") {
             val offer = pendingOffer
             if (offer == null) {
                 NcToaster.show("This call's setup didn't arrive — ask them to call again")
                 decline()
-                return@launch
+                return@safeCallLaunch
+            }
+            val answerVideo = call.isVideo &&
+                !com.nchat.app.data.calls.CallSafeMode.videoDisabled(context)
+            if (call.isVideo && !answerVideo) {
+                NcToaster.show("Video isn't available on this phone — answering with voice")
             }
             val callEngine = withContext(Dispatchers.Default) {
-                WebRtcEngine.create(context, call.isVideo, listener)
+                WebRtcEngine.create(context, answerVideo, listener)
             }
             if (callEngine == null) {
                 NcToaster.show("This device can't make calls")
                 decline()
-                return@launch
+                return@safeCallLaunch
             }
             engine = callEngine
-            _active.value = call.copy(state = CallState.Connecting, startedAt = 0L)
+            com.nchat.app.core.diagnostics.CallTrace.callStarted()
+            com.nchat.app.core.diagnostics.CallTrace.step("answer: joining the call")
+            _active.value = call.copy(
+                isVideo = answerVideo,
+                state = CallState.Connecting,
+                startedAt = 0L
+            )
             val answer = callEngine.acceptOffer(offer, iceServers())
             if (answer == null) {
                 // We never managed to join: that is a dropped call, not a declined one
@@ -380,7 +892,7 @@ class RemoteCallRepository(
                 _active.value = call.copy(state = CallState.Ended, note = "Couldn't connect")
                 runCatching { api.endCall(call.id, "ended", 0L) }
                 scheduleDismiss()
-                return@launch
+                return@safeCallLaunch
             }
             val ok = runCatching { api.answerCall(call.id, answer) }.isSuccess
             if (!ok) {
@@ -388,9 +900,10 @@ class RemoteCallRepository(
                 closeMedia()
                 _active.value = null
                 refresh()
-                return@launch
+                return@safeCallLaunch
             }
             callId = call.id
+            isOfferer = false
             terminated = false
             drainPendingCandidates()
             requestAudioFocus()
@@ -404,7 +917,7 @@ class RemoteCallRepository(
         _active.value = call.copy(state = CallState.Ended, note = "Declined")
         closeMedia()
         scope.launch {
-            runCatching { api.endCall(call.id, "declined", 0L) }
+            if (call.id.isNotBlank()) runCatching { api.endCall(call.id, "declined", 0L) }
             refresh()
         }
         scheduleDismiss()
@@ -418,6 +931,8 @@ class RemoteCallRepository(
             0L
         }
         stopTimeouts()
+        // "Cancel" before the server even had an id: stop building the call, do not wait for it.
+        if (call.id.isBlank()) dialJob?.cancel()
         _active.value = if (call.state == CallState.Ringing) {
             call.copy(state = CallState.Ended, note = "Cancelled")
         } else {
@@ -431,7 +946,7 @@ class RemoteCallRepository(
                 call.state == CallState.Ringing -> "missed"
                 else -> "ended"
             }
-            runCatching { api.endCall(call.id, status, seconds) }
+            if (call.id.isNotBlank()) runCatching { api.endCall(call.id, status, seconds) }
             refresh()
         }
         scheduleDismiss()
@@ -501,17 +1016,60 @@ class RemoteCallRepository(
         participants: List<GroupCallParticipantDto>,
         video: Boolean
     ) {
-        if (!WebRtcFactory.ensure(context)) {
+        val others = participants.filter { it.userId.isNotBlank() && it.userId != myId }
+        val roster = (participants.map { it.userId } + myId).filter { it.isNotBlank() }.distinct()
+
+        /*
+         * Which transport this call can honestly use.
+         *
+         * At the mesh's ceiling there is nothing to decide: direct connections carry the call with
+         * video, exactly as before. Above it only an SFU can — each phone sends one stream instead
+         * of one per person — so ask the server once. If it answers `mesh`, the call is genuinely
+         * full, and saying so is kinder than letting somebody in to hear nobody.
+         */
+        val sfu = if (roster.size > com.nchat.app.data.calls.GroupCallPolicy.MESH_PARTICIPANTS) {
+            runCatching { api.groupSfu(callId) }.getOrNull()
+        } else null
+        val viaSfu = sfu?.provider == "cloudflare" && !sfu.sessionId.isNullOrBlank()
+        com.nchat.app.core.diagnostics.CallTrace.step(
+            "group: ${roster.size} on the roster, transport=${if (viaSfu) "sfu" else "mesh"}"
+        )
+        if (!com.nchat.app.data.calls.GroupCallPolicy.canJoin(roster.size, viaSfu)) {
+            NcToaster.show("This call is full")
+            return
+        }
+        if (viaSfu) {
+            joinViaSfu(callId, groupId, groupName, others, sfu!!.sessionId!!, video)
+            return
+        }
+        /*
+         * Video is rationed by a rule every phone computes for itself from the same roster, so no
+         * negotiation is needed and nobody disagrees about who is on camera. Audio is never
+         * rationed: eight microphones in a mesh is a conversation, eight cameras is not.
+         */
+        val publishVideo = video && com.nchat.app.data.calls.GroupCallPolicy.mayPublishVideo(roster, myId)
+        com.nchat.app.data.calls.GroupCallPolicy
+            .videoNote(roster, myId, video)
+            ?.let { note -> NcToaster.show(note) }
+        com.nchat.app.core.diagnostics.CallTrace.step(
+            "group: joining ${roster.size} participants, video=${if (publishVideo) "on" else "off"}"
+        )
+        if (!WebRtcFactory.ensure(
+            context,
+            softwareVideo = com.nchat.app.data.calls.CallSafeMode.enabled(context),
+            video = video
+        )) {
             NcToaster.show("This device can't make calls")
             return
         }
-        val others = participants.filter { it.userId.isNotBlank() && it.userId != myId }
         val session = withContext(Dispatchers.Default) {
             GroupCallSession(
                 appContext = context.applicationContext,
                 callId = callId,
                 myId = myId,
                 iceServers = iceServers(),
+                video = publishVideo,
+                deferCapture = com.nchat.app.data.calls.CallSafeMode.enabled(context),
                 listener = groupListener
             )
         }
@@ -522,6 +1080,7 @@ class RemoteCallRepository(
             id = callId,
             groupId = groupId,
             groupName = groupName,
+            video = video,
             peers = others.map { participant ->
                 GroupCallPeer(
                     id = participant.userId,
@@ -537,6 +1096,19 @@ class RemoteCallRepository(
         requestAudioFocus()
         // We just joined, so we are the new side in this mesh: offer to everybody already here.
         others.forEach { participant -> session.addPeer(participant.userId, offer = true) }
+        // The camera starts with the first peer; expose it for the self-view once it exists.
+        if (video) {
+            scope.launch {
+                repeat(20) {
+                    val track = session.localVideoTrack
+                    if (track != null) {
+                        _groupLocalVideo.value = track
+                        return@launch
+                    }
+                    delay(250)
+                }
+            }
+        }
         // Anything that raced the join response is replayed now that a session exists.
         val early = synchronized(earlyGroupSignals) {
             val copy = earlyGroupSignals.toList()
@@ -549,22 +1121,218 @@ class RemoteCallRepository(
     override fun leaveGroupCall() {
         val current = _groupCall.value ?: return
         val session = groupSession
+        val sfu = sfuSession
         val id = groupCallId
         groupSession = null
+        sfuSession = null
+        sfuPollJob?.cancel()
+        sfuPollJob = null
         groupCallId = null
+        _groupLocalVideo.value = null
         _groupCall.value = null
         applyAudioRoute(null)
         abandonAudioFocus()
         scope.launch {
-            session?.close()
+            runCatching { session?.close() }
+            runCatching { sfu?.close() }
             if (id != null) runCatching { api.leaveGroupCall(id) }
         }
+    }
+
+    override fun flipGroupCamera() {
+        groupSession?.flipCamera()
+        _groupLocalVideo.value = groupSession?.localVideoTrack
     }
 
     override fun toggleGroupMic() {
         groupMicMuted = !groupMicMuted
         groupSession?.setMicMuted(groupMicMuted)
+        sfuSession?.setMuted(groupMicMuted)
         _groupCall.update { it?.copy(micMuted = groupMicMuted) }
+    }
+
+    // ------------------------------------------------------------------ the SFU transport
+
+    /**
+     * A call above the mesh's ceiling: every phone publishes one audio stream and subscribes to the
+     * rest. Video is not attempted — fifteen decoders do not fit in a handset — so the screen says
+     * "voice only" once instead of leaving people waiting for a picture that will never come.
+     */
+    private suspend fun joinViaSfu(
+        callId: String,
+        groupId: String,
+        groupName: String,
+        others: List<GroupCallParticipantDto>,
+        publisherSessionId: String,
+        videoAsked: Boolean
+    ) {
+        if (!WebRtcFactory.ensure(context, softwareVideo = false, video = false)) {
+            NcToaster.show("This device can't make calls")
+            return
+        }
+        groupSession = null
+        groupCallId = callId
+        groupMicMuted = false
+        val session = com.nchat.app.data.calls.SfuGroupSession(
+            appContext = context.applicationContext,
+            myId = myId,
+            iceServers = iceServers(),
+            server = sfuServer,
+            listener = sfuListener
+        )
+        sfuSession = session
+        _groupCall.value = GroupCallUi(
+            id = callId,
+            groupId = groupId,
+            groupName = groupName,
+            video = false,
+            peers = others.map { participant ->
+                GroupCallPeer(
+                    id = participant.userId,
+                    name = participant.profile?.fullName
+                        ?: participant.fullName
+                        ?: participant.profile?.username
+                        ?: "Participant"
+                )
+            },
+            speakerOn = true,
+            note = if (videoAsked) "Voice only in a call this size" else null
+        )
+        applyAudioRoute(true)
+        requestAudioFocus()
+        scope.launch {
+            if (!session.start(publisherSessionId)) {
+                if (sfuSession === session) {
+                    NcToaster.show("Couldn't join this call")
+                    leaveGroupCall()
+                }
+                return@launch
+            }
+            startSfuPolling(session)
+        }
+    }
+
+    /**
+     * A slow tick, not an event: every three seconds ask who is publishing and subscribe to anyone
+     * new. It costs one small request, it survives a missed event, and it is the same code whether
+     * somebody joined, re-joined, or came back after a dead spot.
+     */
+    private fun startSfuPolling(session: com.nchat.app.data.calls.SfuGroupSession) {
+        sfuPollJob?.cancel()
+        sfuPollJob = scope.launch {
+            while (isActive && sfuSession === session) {
+                runCatching { session.refreshSubscriptions() }
+                delay(SFU_REFRESH_MS)
+            }
+        }
+    }
+
+    private val sfuListener = object : com.nchat.app.data.calls.SfuGroupSession.Listener {
+        override fun onReady() {
+            _groupCall.update { it?.copy(state = GroupCallState.Live, startedAt = System.currentTimeMillis()) }
+        }
+
+        override fun onPeerAudio(peerId: String) {
+            _groupCall.update { ui ->
+                ui?.copy(
+                    state = GroupCallState.Live,
+                    peers = ui.peers.map { peer ->
+                        if (peer.id == peerId) peer.copy(connected = true) else peer
+                    }
+                )
+            }
+        }
+
+        override fun onPeerGone(peerId: String) {
+            _groupCall.update { ui -> ui?.copy(peers = ui.peers.filterNot { it.id == peerId }) }
+        }
+
+        override fun onError(message: String) {
+            com.nchat.app.core.diagnostics.CallTrace.step("sfu: $message")
+        }
+    }
+
+    /** The phone's half of the SFU conversation; every call here needs the secret, so it is ours. */
+    private val sfuServer = object : com.nchat.app.data.calls.SfuGroupSession.Server {
+        private fun callId(): String? = groupCallId
+
+        override suspend fun newSession(): String? {
+            val id = callId() ?: return null
+            return runCatching { api.groupSfu(id) }.getOrNull()?.sessionId
+        }
+
+        override suspend fun tracks(
+            sessionId: String,
+            offer: String?,
+            local: List<com.nchat.app.data.calls.SfuGroupSession.LocalTrack>,
+            remote: List<com.nchat.app.data.calls.SfuGroupSession.RemoteTrack>
+        ): com.nchat.app.network.SfuTracksEnvelope? {
+            val id = callId() ?: return null
+            val body = kotlinx.serialization.json.buildJsonObject {
+                put("sessionId", kotlinx.serialization.json.JsonPrimitive(sessionId))
+                if (offer != null) {
+                    put(
+                        "sessionDescription",
+                        kotlinx.serialization.json.buildJsonObject {
+                            put("type", kotlinx.serialization.json.JsonPrimitive("offer"))
+                            put("sdp", kotlinx.serialization.json.JsonPrimitive(offer))
+                        }
+                    )
+                }
+                put(
+                    "tracks",
+                    kotlinx.serialization.json.JsonArray(
+                        local.map { track ->
+                            kotlinx.serialization.json.buildJsonObject {
+                                put("location", kotlinx.serialization.json.JsonPrimitive("local"))
+                                track.mid?.let { put("mid", kotlinx.serialization.json.JsonPrimitive(it)) }
+                                put("trackName", kotlinx.serialization.json.JsonPrimitive(track.name))
+                            }
+                        } + remote.map { track ->
+                            kotlinx.serialization.json.buildJsonObject {
+                                put("location", kotlinx.serialization.json.JsonPrimitive("remote"))
+                                put("sessionId", kotlinx.serialization.json.JsonPrimitive(track.sessionId))
+                                put("trackName", kotlinx.serialization.json.JsonPrimitive(track.name))
+                            }
+                        }
+                    )
+                )
+            }
+            return runCatching { api.sfuTracks(id, body) }.getOrNull()
+        }
+
+        override suspend fun renegotiate(sessionId: String, answer: String): Boolean {
+            val id = callId() ?: return false
+            val body = kotlinx.serialization.json.buildJsonObject {
+                put("sessionId", kotlinx.serialization.json.JsonPrimitive(sessionId))
+                put(
+                    "sessionDescription",
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("type", kotlinx.serialization.json.JsonPrimitive("answer"))
+                        put("sdp", kotlinx.serialization.json.JsonPrimitive(answer))
+                    }
+                )
+            }
+            return runCatching { api.sfuRenegotiate(id, body) }.isSuccess
+        }
+
+        override suspend fun publish(sessionId: String, tracks: List<String>) {
+            val id = callId() ?: return
+            runCatching { api.sfuPublish(id, sessionId, tracks) }
+        }
+
+        override suspend fun publications(): List<com.nchat.app.network.SfuPublicationDto> {
+            val id = callId() ?: return emptyList()
+            return runCatching { api.sfuPublications(id) }.getOrNull()?.publications ?: emptyList()
+        }
+
+        override suspend fun close(sessionId: String) {
+            val id = callId() ?: return
+            val body = kotlinx.serialization.json.buildJsonObject {
+                put("sessionId", kotlinx.serialization.json.JsonPrimitive(sessionId))
+            }
+            runCatching { api.sfuClose(id, body) }
+        }
     }
 
     private val groupListener = object : GroupCallSession.Listener {
@@ -595,6 +1363,18 @@ class RemoteCallRepository(
             )
         }
 
+        override fun onPeerVideo(peerId: String, track: VideoTrack) {
+            _groupCall.update { current ->
+                current?.copy(videos = current.videos + (peerId to track))
+            }
+        }
+
+        override fun onPeerVideoGone(peerId: String) {
+            _groupCall.update { current ->
+                current?.copy(videos = current.videos - peerId)
+            }
+        }
+
         override fun onError(message: String) {
             NcToaster.show(message)
         }
@@ -603,21 +1383,27 @@ class RemoteCallRepository(
     /**
      * A socket event that belongs to the group call.
      *
-     * The worker's group-call event names are not part of the collected contract, so they are
-     * matched by *shape* rather than by an exact string: any `…signal…` event that carries our
-     * call id and a sender is treated as signalling, and `…join…` / `…leave…` events add or drop a
-     * participant. Nothing here ever throws — an unrecognised event is ignored.
+     * Matched via [classifyGroupCallEvent] so the worker's `group-call:incoming`,
+     * `group-call:signal`, `group-call:participant-joined`, `group-call:participant-left`,
+     * and `group-call:ended` events are all routed accurately without throwing on unknown names.
      */
     private fun handleGroupEvent(event: RealtimeEvent) {
-        if (event.type.lowercase().let { it.contains("incoming") && it.contains("group") }) {
+        val kind = classifyGroupCallEvent(event.type)
+        if (kind == GroupCallEventKind.Ignored) return
+        if (kind == GroupCallEventKind.Incoming) {
             ringGroupCall(event)
             return
         }
-        val callId = groupCallId ?: return
         val eventCall = event.string("callId")
             ?: event.string("call_id")
             ?: event.string("groupCallId")
             ?: event.string("group_call_id")
+
+        if (kind == GroupCallEventKind.Ended && shouldDismissGroupInvite(_groupInvite.value, eventCall)) {
+            _groupInvite.value = null
+        }
+
+        val callId = groupCallId ?: return
         if (eventCall != null && eventCall != callId) return
         /*
          * The worker names the sender three different ways depending on the event: signals carry
@@ -629,11 +1415,10 @@ class RemoteCallRepository(
             ?: event.string("senderId")
             ?: event.string("sender_id")
             ?: event.string("user_id")
-        val type = event.type.lowercase()
         val payload = event.objectOrNull("payload") ?: event.objectOrNull("data") ?: event.json
 
-        when {
-            type.contains("signal") -> if (from != null && payload != null) {
+        when (kind) {
+            GroupCallEventKind.Signal -> if (from != null && payload != null) {
                 val session = groupSession
                 if (session == null) {
                     synchronized(earlyGroupSignals) { earlyGroupSignals.add(from to payload) }
@@ -642,24 +1427,33 @@ class RemoteCallRepository(
                 }
             }
 
-            type.contains("join") && type.contains("group") -> if (from != null && from != myId) {
+            GroupCallEventKind.ParticipantJoined -> if (from != null && from != myId) {
                 addGroupPeer(from, event.string("name") ?: "Participant")
             }
 
-            type.contains("leave") && type.contains("group") -> if (from != null) {
+            GroupCallEventKind.ParticipantLeft -> if (from != null) {
                 val current = _groupCall.value ?: return
                 _groupCall.value = current.copy(peers = current.peers.filterNot { it.id == from })
                 groupSession?.removePeer(from)
             }
 
-            type.contains("end") && type.contains("group") -> {
+            GroupCallEventKind.Ended -> {
                 _groupCall.update { it?.copy(state = GroupCallState.Ended, note = "Call ended") }
                 val session = groupSession
+                val sfu = sfuSession
                 groupSession = null
+                sfuSession = null
+                sfuPollJob?.cancel()
+                sfuPollJob = null
                 groupCallId = null
-                scope.launch { session?.close() }
+                scope.launch {
+                    runCatching { session?.close() }
+                    runCatching { sfu?.close() }
+                }
                 applyAudioRoute(null)
             }
+
+            GroupCallEventKind.Incoming, GroupCallEventKind.Ignored -> Unit
         }
     }
 
@@ -711,7 +1505,10 @@ class RemoteCallRepository(
     }
 
     override fun dismissGroupInvite() {
+        val invite = _groupInvite.value ?: return
         _groupInvite.value = null
+        // Tell the server best-effort so the caller knows we declined, without blocking local dismissal.
+        scope.launch { runCatching { api.declineGroupCall(invite.callId) } }
     }
 
     private fun JsonObject.stringOrNull(key: String): String? =
@@ -771,6 +1568,8 @@ class RemoteCallRepository(
              */
             disconnectJob?.cancel()
             disconnectJob = null
+            stopRecovery()
+            applyLineQuality()
             _active.update { call ->
                 if (call?.reconnecting == true) call.copy(reconnecting = false) else call
             }
@@ -778,6 +1577,7 @@ class RemoteCallRepository(
             val current = _active.value ?: return
             if (current.state == CallState.Ended) return
             everConnected = true
+            com.nchat.app.core.diagnostics.CallTrace.step("media connected")
             disconnectJob?.cancel()
             connectingJob?.cancel()
             ringJob?.cancel()
@@ -786,6 +1586,25 @@ class RemoteCallRepository(
             }
             val video = _active.value?.isVideo == true
             applyAudioRoute(_active.value?.speakerOn ?: video)
+            holdCallWakeLock()
+            /*
+             * The call survives leaving the app from this point on, and not one moment earlier.
+             *
+             * The service is requested when the line is live and the app is on screen — never at the
+             * tap, which is what created the five-second obligation that closed 1.0.82 and 1.0.83 —
+             * and it is requested with plain `startService()`, which imposes no obligation at all.
+             */
+            val serviceUp = current?.let { live ->
+                com.nchat.app.data.calls.CallService.start(context, live.peerName, live.isVideo)
+            } == true
+            startQualityWatch()
+            if (!serviceUp) {
+                // The service is what normally owns this notification. When Android refused it (a
+                // background start), the call still deserves a line in the shade.
+                current?.let { live ->
+                    runCatching { notifications?.showOngoingCall(live.peerName, live.isVideo, live.id) }
+                }
+            }
         }
 
         override fun onDisconnected() {
@@ -802,6 +1621,7 @@ class RemoteCallRepository(
              * was about to recover.
              */
             _active.update { it?.copy(reconnecting = true) }
+            beginRecovery()
             disconnectJob = scope.launch {
                 delay(RECONNECT_GRACE_MS)
                 if (_active.value?.state == CallState.Live) {
@@ -816,7 +1636,34 @@ class RemoteCallRepository(
         override fun onFailed() {
             if (terminated) return
             val id = callId
-            val note = if (everConnected) "Connection lost" else "Couldn't connect"
+            /*
+             * A failed transport is not always the end of a call.
+             *
+             * If media had already been flowing, the honest reading is "the path we were using is
+             * gone", not "the call is over": a restart offer on a fresh path very often brings the
+             * same conversation back. So the grace timer decides, exactly as it does for a plain
+             * disconnect — and only a call that never connected is over at once.
+             */
+            if (everConnected) {
+                _active.update { it?.copy(reconnecting = true) }
+                beginRecovery()
+                disconnectJob?.cancel()
+                disconnectJob = scope.launch {
+                    delay(RECONNECT_GRACE_MS)
+                    if (_active.value?.state == CallState.Live) {
+                        _active.update {
+                            it?.copy(
+                                state = CallState.Ended,
+                                note = "Connection lost",
+                                reconnecting = false
+                            )
+                        }
+                        finish(callId, "ended", 0L, media = false)
+                    }
+                }
+                return
+            }
+            val note = "Couldn't connect"
             _active.update { it?.copy(state = CallState.Ended, note = note) }
             // `finish` reads the id it was handed, so teardown clearing `callId` cannot leave
             // the other phone ringing for a call this side gave up on.
@@ -864,6 +1711,7 @@ class RemoteCallRepository(
         if (terminated) return
         terminated = true
         stopTimeouts()
+        stopRecovery()
         if (media) closeMedia()
         scope.launch {
             id?.let { runCatching { api.endCall(it, status, seconds) } }
@@ -873,6 +1721,12 @@ class RemoteCallRepository(
     }
 
     private fun closeMedia() {
+        // The call is over: nothing that happens next should be blamed on a call.
+        com.nchat.app.core.diagnostics.CallTrace.callEnded()
+        releaseCallWakeLock()
+        com.nchat.app.data.calls.CallService.stop(context)
+        runCatching { notifications?.cancelOngoingCall() }
+        stopQualityWatch()
         val dying = engine
         engine = null
         // Compose removes the video sinks when these become null; give it a frame or two before
@@ -912,15 +1766,58 @@ class RemoteCallRepository(
     }
 
     /** Speaker for video calls and the speakerphone toggle; earpiece otherwise. */
+    /**
+     * Where the call's voice comes out.
+     *
+     * Speaker on means the loudspeaker; speaker off means **the headset if one is plugged in or
+     * paired**, and the earpiece only when there is nothing else. Setting `isSpeakerphoneOn = false`
+     * alone (what this did before) sends the call to the earpiece and leaves a paired headset
+     * silent, which is not what pressing "speaker off" means to anybody. Android 12+ has one call
+     * to choose the device; older versions get the SCO and speaker flags.
+     */
     private fun applyAudioRoute(speaker: Boolean?) {
         val manager = audioManager ?: return
         runCatching {
             if (speaker == null) {
-                manager.isSpeakerphoneOn = false
                 manager.mode = AudioManager.MODE_NORMAL
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    manager.clearCommunicationDevice()
+                }
+                @Suppress("DEPRECATION")
+                manager.isSpeakerphoneOn = false
+                return@runCatching
+            }
+            manager.mode = AudioManager.MODE_IN_COMMUNICATION
+            val outputs = runCatching {
+                manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            }.getOrDefault(emptyList())
+
+            fun ofType(vararg types: Int): android.media.AudioDeviceInfo? =
+                outputs.firstOrNull { device -> types.contains(device.type) }
+
+            val headset = ofType(
+                android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+            )
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                val device = when {
+                    speaker -> ofType(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+                    headset != null -> headset
+                    else -> ofType(android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+                }
+                if (device != null) manager.setCommunicationDevice(device)
             } else {
-                manager.mode = AudioManager.MODE_IN_COMMUNICATION
-                manager.isSpeakerphoneOn = speaker
+                @Suppress("DEPRECATION")
+                manager.isSpeakerphoneOn = speaker && headset == null
+                if (!speaker && headset?.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    @Suppress("DEPRECATION")
+                    runCatching { manager.startBluetoothSco() }
+                }
             }
         }
     }
@@ -950,8 +1847,18 @@ class RemoteCallRepository(
                     .getOrNull() ?: return
                 if (call.callerId == myId) return
                 if (busy()) {
-                    // Busy: tell the caller so their screen doesn't ring forever.
-                    scope.launch { runCatching { api.endCall(call.id, "declined", 0L) } }
+                    /*
+                     * Busy, the way a telephone is busy.
+                     *
+                     * The caller is told `busy` (their screen says "On another call", not a cold
+                     * "Declined"), and the person already talking gets one quiet line telling them
+                     * who tried — not a second ringing screen on top of the call they are in.
+                     */
+                    scope.launch { runCatching { api.endCall(call.id, "busy", 0L) } }
+                    val profile = call.callerProfile
+                    val who = profile?.fullName ?: profile?.username ?: "Someone"
+                    NcToaster.show("$who called while you were on a call")
+                    refresh()
                     return
                 }
                 resetCallState()
@@ -984,6 +1891,37 @@ class RemoteCallRepository(
             "call:signal" -> {
                 val id = event.string("callId") ?: event.string("call_id") ?: return
                 if (id != _active.value?.id) return
+
+                /*
+                 * The same channel carries ICE candidates and, when the path has to be rebuilt,
+                 * whole session descriptions. The worker forwards the payload untouched
+                 * (`calls.ts:131` — "ICE candidates, renegotiation, etc."), so a restart offer and
+                 * its answer travel exactly where candidates already do.
+                 */
+                val sdp = event.objectOrNull("sdp")
+                if (sdp != null) {
+                    val kind = sdp["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (kind == "offer") {
+                        scope.launch {
+                            val answer = withContext(Dispatchers.Default) {
+                                engine?.acceptRestartOffer(sdp)
+                            }
+                            if (answer != null) {
+                                runCatching {
+                                    api.signalCall(id, buildJsonObject { put("sdp", answer) })
+                                }
+                            }
+                        }
+                    } else if (kind == "answer") {
+                        engine?.applyAnswer(sdp)
+                    }
+                    return
+                }
+                val restartRequested = event.string("restart_request")
+                if (restartRequested == "true" && isOfferer) {
+                    beginRecovery()
+                    return
+                }
                 val candidate = event.objectOrNull("candidate") ?: return
                 engine?.addRemoteCandidate(candidate)
             }
@@ -1000,6 +1938,7 @@ class RemoteCallRepository(
                         state = CallState.Ended,
                         note = when {
                             status.equals("declined", true) -> "Declined"
+                            status.equals("busy", true) -> "On another call"
                             status.equals("missed", true) -> "Missed"
                             else -> null
                         }
@@ -1020,6 +1959,7 @@ class RemoteCallRepository(
 
     private fun resetCallState() {
         stopTimeouts()
+        stopRecovery()
         val dying = engine
         engine = null
         if (dying != null) scope.launch { delay(SINK_DETACH_MS); dying.close() }
@@ -1079,7 +2019,8 @@ class RemoteCallRepository(
             personId = other?.id ?: if (outgoing) receiverId else callerId,
             isVideo = callType.equals("video", ignoreCase = true),
             isOutgoing = outgoing,
-            missed = status.equals("missed", true) || status.equals("declined", true),
+            missed = status.equals("missed", true) || status.equals("declined", true) ||
+                status.equals("busy", true),
             timestamp = isoMillis(createdAt),
             durationLabel = duration?.takeIf { it > 0 }?.let { seconds ->
                 String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60)
@@ -1087,10 +2028,14 @@ class RemoteCallRepository(
         )
     }
 
-    private fun isoMillis(value: String?): Long {
-        if (value.isNullOrBlank()) return 0L
-        return synchronized(ISO) { runCatching { ISO.parse(value)?.time ?: 0L }.getOrDefault(0L) }
-    }
+    /**
+     * A server timestamp as UTC epoch milliseconds.
+     *
+     * One pattern used to be accepted here and everything else became 0 — see [IsoTime], which
+     * now reads every shape the API and SQLite produce. 0 still means "no timestamp", and the
+     * screens draw nothing rather than 1970.
+     */
+    private fun isoMillis(value: String?): Long = IsoTime.parse(value)
 
     /**
      * SDP arrives either as the object the caller posted (`call:incoming`) or as the JSON
@@ -1108,6 +2053,9 @@ class RemoteCallRepository(
     private companion object {
         const val TAG = "NChatCalls"
 
+        /** Twice a second is enough for a bitrate to be stable and cheap enough to ignore. */
+        const val QUALITY_INTERVAL_MS = 2_000L
+
         /** The reference's own numbers (`CallModal.tsx:18`, `:26`, `:33`). */
         const val RING_TIMEOUT_MS = 45_000L
         const val CONNECTING_TIMEOUT_MS = 20_000L
@@ -1124,8 +2072,43 @@ class RemoteCallRepository(
         /** How long the UI gets to detach video sinks before the media is torn down. */
         const val SINK_DETACH_MS = 400L
 
-        val ISO = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
     }
 }
+
+internal enum class GroupCallEventKind {
+    Incoming,
+    Signal,
+    ParticipantJoined,
+    ParticipantLeft,
+    Ended,
+    Ignored
+}
+
+/**
+ * Classifies a realtime event name for [RemoteCallRepository].
+ *
+ * Matches the worker's `group-call:incoming`, `group-call:signal`,
+ * `group-call:participant-joined`, `group-call:participant-left` (plus legacy `…leave…`),
+ * `group-call:ended`, and `group-call:published` (the SFU directory announcement, which the phone
+ * ignores until its publish/subscribe loop exists) without treating unrelated events as group-call
+ * traffic.
+ */
+internal fun classifyGroupCallEvent(rawType: String): GroupCallEventKind {
+    val type = rawType.lowercase(Locale.ROOT)
+    if (!type.contains("group")) return GroupCallEventKind.Ignored
+    return when {
+        type.contains("incoming") -> GroupCallEventKind.Incoming
+        type.contains("signal") -> GroupCallEventKind.Signal
+        type.contains("join") -> GroupCallEventKind.ParticipantJoined
+        type.contains("left") || type.contains("leave") -> GroupCallEventKind.ParticipantLeft
+        type.contains("end") -> GroupCallEventKind.Ended
+        else -> GroupCallEventKind.Ignored
+    }
+}
+
+/** Whether a `group-call:ended` event should close the currently ringing [invite]. */
+internal fun shouldDismissGroupInvite(invite: GroupCallInvite?, eventCallId: String?): Boolean {
+    if (invite == null) return false
+    return eventCallId == null || invite.callId == eventCallId
+}
+

@@ -1,0 +1,70 @@
+# Deploy the Cloudflare backend from here, so nobody has to run anything on a laptop.
+#
+# Runs on every push to main that touches `worker/**`, and on demand from the Actions tab (the
+# "Run workflow" button) — which is the whole point: a phone can start this and the release of the
+# backend no longer depends on somebody having a terminal.
+#
+# Needs two repository secrets, both created in the GitHub app on a phone:
+#   CLOUDFLARE_API_TOKEN   — Cloudflare → My Profile → API Tokens → "Edit Cloudflare Workers"
+#   CLOUDFLARE_ACCOUNT_ID  — Cloudflare dashboard → Workers & Pages → Account ID (right-hand column)
+#
+# Until they exist the job skips politely instead of failing: a red build on every push for a
+# secret that has not been added yet would train everyone to ignore red builds.
+name: Deploy Cloudflare backend
+
+on:
+  push:
+    branches: [main]
+    paths: ['worker/**']
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to Cloudflare
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: gate
+        name: Are the Cloudflare credentials present?
+        run: |
+          if [ -n "${{ secrets.CLOUDFLARE_API_TOKEN }}" ] && [ -n "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Deploy skipped::Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to deploy from CI."
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+
+      - name: Install
+        if: steps.gate.outputs.ready == 'true'
+        run: npm ci
+
+      - name: Typecheck (a broken backend must not reach the edge)
+        if: steps.gate.outputs.ready == 'true'
+        run: npm run typecheck
+
+      - name: Deploy
+        if: steps.gate.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker
+          command: deploy

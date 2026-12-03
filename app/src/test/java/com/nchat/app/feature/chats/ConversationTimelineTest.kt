@@ -56,7 +56,9 @@ class ConversationTimelineTest {
     }
 
     @Test
-    fun aStretchThisPhoneCannotShowIsToldOnce() {
+    fun everyWaitingMessageKeepsItsOwnPlaceInTheThread() {
+        // Owner, 2026-11-30: "it should show for each message like WhatsApp, it should not show in
+        // one big box for all combine unavailable msgs".
         val first = locked("l1", 10)
         val second = locked("l2", 20, author = "me")
         val third = locked("l3", day + 10)
@@ -66,10 +68,10 @@ class ConversationTimelineTest {
         assertEquals(
             listOf(
                 TimelineItem.Separator("day 0"),
-                // Three messages, from both sides and over two days: one notice, where they begin.
-                TimelineItem.Locked(listOf(first, second, third)),
-                // What follows says its own day, since the notice stood under another.
+                TimelineItem.Locked(listOf(first)),
+                TimelineItem.Locked(listOf(second)),
                 TimelineItem.Separator("day 1"),
+                TimelineItem.Locked(listOf(third)),
                 TimelineItem.Bubble(readable, showSender = true),
                 TimelineItem.Locked(listOf(alone)),
                 TimelineItem.Separator("day 2"),
@@ -80,11 +82,16 @@ class ConversationTimelineTest {
     }
 
     @Test
-    fun aWholeHistoryThisPhoneCannotShowIsOneNoticeAndNotAWall() {
+    fun aWholeHistoryThisPhoneCannotShowIsARowPerMessageAndNotAWall() {
+        // What the owner rejected was a *wall of the same sentence*: it said the same three words
+        // three hundred times. His replacement keeps the shape of the thread — one quiet bubble
+        // per message, each with its own time — which is also what WhatsApp lists.
         val history = (0 until 300).map { locked("m$it", it * (day / 10)) }
         val items = timeline(history)
-        assertEquals(listOf(TimelineItem.Separator("day 0"), TimelineItem.Locked(history)), items)
-        assertEquals(300, (items[1] as TimelineItem.Locked).messages.size)
+        val rows = items.filterIsInstance<TimelineItem.Locked>()
+        assertEquals(300, rows.size)
+        assertTrue("one message per row", rows.all { it.messages.size == 1 })
+        assertEquals(history.map { it.id }, rows.map { it.messages.single().id })
     }
 
     @Test
@@ -134,8 +141,12 @@ class ConversationTimelineTest {
             listOf(
                 TimelineItem.Separator("day 0"),
                 TimelineItem.Bubble(read, showSender = true),
+                TimelineItem.Locked(listOf(l1)),
+                // The marker stands before the waiting message that was first unread — its own
+                // bubble now, so the marker sits exactly where the unread run begins.
                 TimelineItem.UnreadDivider,
-                TimelineItem.Locked(listOf(l1, l2, l3)),
+                TimelineItem.Locked(listOf(l2)),
+                TimelineItem.Locked(listOf(l3)),
                 TimelineItem.Bubble(new, showSender = true),
             ),
             timeline(listOf(read, l1, l2, l3, new), firstUnreadId = "l2"),
@@ -145,7 +156,9 @@ class ConversationTimelineTest {
             listOf(
                 TimelineItem.Separator("day 0"),
                 TimelineItem.Bubble(read, showSender = true),
-                TimelineItem.Locked(listOf(l1, l2, l3)),
+                TimelineItem.Locked(listOf(l1)),
+                TimelineItem.Locked(listOf(l2)),
+                TimelineItem.Locked(listOf(l3)),
                 TimelineItem.UnreadDivider,
                 TimelineItem.Bubble(new, showSender = true),
             ),
@@ -161,54 +174,59 @@ class ConversationTimelineTest {
         val l2 = locked("l2", 30)
         val b = text("b", 40)
         val items = timeline(listOf(a, l1, l2, b))
-        // separator, a, notice, b
+        // separator, a, waiting, waiting, b
         assertEquals(1, items.indexOfMessage("a"))
-        assertEquals("a message inside the notice is where the notice is", 2, items.indexOfMessage("l1"))
-        assertEquals(2, items.indexOfMessage("l2"))
-        assertEquals(3, items.indexOfMessage("b"))
+        assertEquals("a waiting message is found in its own row", 2, items.indexOfMessage("l1"))
+        assertEquals(3, items.indexOfMessage("l2"))
+        assertEquals(4, items.indexOfMessage("b"))
         assertEquals(-1, items.indexOfMessage("not loaded"))
     }
 
     @Test
-    fun everyRowHasAKeyOfItsOwnAndANoticeKeepsItsWhenOlderMessagesJoinIt() {
+    fun everyRowHasAKeyOfItsOwnAndKeepsItWhenOlderMessagesJoinTheList() {
         val l2 = locked("l2", day + 20)
         val l3 = locked("l3", day + 30)
         val readable = text("r", 2 * day + 10)
         val later = locked("l4", 2 * day + 20)
         val page = timeline(listOf(l2, l3, readable, later))
         assertEquals("no two rows share a key", page.size, page.map { it.key }.toSet().size)
+        assertEquals("one row per waiting message (three of the four)", 3, page.count { it is TimelineItem.Locked })
 
-        // An older page arrives and its messages cannot be shown either: the same notice, grown.
+        // An older page arrives: older messages are new rows above, and every row that was
+        // already on screen keeps the key it had, so the list does not jump.
         val l0 = locked("l0", 10)
         val l1 = locked("l1", day + 10)
         val more = timeline(listOf(l0, l1, l2, l3, readable, later))
-        assertEquals(page.size, more.size)
-        val before = page.first { it is TimelineItem.Locked }
-        val grown = more.first { it is TimelineItem.Locked } as TimelineItem.Locked
-        assertEquals(4, grown.messages.size)
-        assertEquals("the list holds its place by this", before.key, grown.key)
-        assertEquals(more.size, more.map { it.key }.toSet().size)
-
-        // A message that a backup brings back becomes a bubble, known by its own id. The notice
-        // it stood in must not have been known by that id: it is another row, not the same one.
-        for (notice in (page + more).filterIsInstance<TimelineItem.Locked>()) {
-            assertTrue("a notice is not known by the id of a message", notice.messages.none { it.id == notice.key })
+        for (id in listOf("l2", "l3", "r", "l4")) {
+            assertEquals(
+                "the row holding $id keeps its key when older messages arrive above it",
+                page[page.indexOfMessage(id)].key,
+                more[more.indexOfMessage(id)].key
+            )
         }
+        assertEquals(5, more.count { it is TimelineItem.Locked })
     }
 
     @Test
-    fun theNoticeSaysHowManyAndWhatCanBeDone() {
-        assertEquals("1 message can't be shown on this phone", RestoreText.lockedTitle(1))
-        assertEquals("12 messages can't be shown on this phone", RestoreText.lockedTitle(12))
-        // Why, in words that are true of a new phone and of one the account came back to.
-        for (count in listOf(1, 12)) {
-            val body = RestoreText.lockedBody(count)
-            assertTrue(body, body.contains("before you signed in on this phone"))
-            assertTrue("and what brings them back", body.contains("backup"))
-            assertFalse("no promise that a backup holds them", body.contains("will be back"))
+    fun theNoticeIsQuietAndSaysWhatIsHappening() {
+        // The owner's screenshot: "this pop up is very frustrating… make it professional".
+        // A missing key is a message still on its way, not an error, so the notice says so in
+        // WhatsApp's words and never in the language of a failure.
+        assertEquals("Waiting for this message", RestoreText.WAITING_TITLE)
+        assertEquals("This may take a while.", RestoreText.WAITING_BODY)
+        assertTrue(
+            "why, in words true of a new phone and of one the account came back to",
+            RestoreText.WAITING_WHY.contains("before you signed in on this phone")
+        )
+        val said = listOf(
+            RestoreText.WAITING_TITLE,
+            RestoreText.WAITING_BODY,
+            RestoreText.WAITING_WHY
+        )
+        for (line in said) {
+            assertFalse("no alarm in: $line", line.contains("can't be shown") || line.contains("error"))
+            assertFalse("no emoji in: $line", line.contains("\uD83D\uDD12"))
         }
-        assertTrue(RestoreText.lockedBody(1).startsWith("It was sent"))
-        assertTrue(RestoreText.lockedBody(12).startsWith("They were sent"))
         assertEquals("Restore backup", RestoreText.RESTORE)
     }
 

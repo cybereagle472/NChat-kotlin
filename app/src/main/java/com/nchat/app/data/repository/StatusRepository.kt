@@ -1,5 +1,6 @@
 package com.nchat.app.data.repository
 
+import com.nchat.app.core.util.IsoTime
 import com.nchat.app.data.model.StatusUpdate
 import com.nchat.app.data.model.StatusViewer
 import com.nchat.app.network.NChatApi
@@ -14,9 +15,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.decodeFromJsonElement
-import java.text.SimpleDateFormat
-import java.util.Locale
-import java.util.TimeZone
 
 /**
  * Statuses (the 24-hour stories): my own, plus the feed of friends who haven't been muted.
@@ -299,14 +297,15 @@ class RemoteStatusRepository(
         durationMs = duration ?: 0L
     )
 
-    private fun isoMillis(value: String?): Long {
-        if (value.isNullOrBlank()) return 0L
-        return synchronized(ISO) { runCatching { ISO.parse(value)?.time ?: 0L }.getOrDefault(0L) }
-    }
+    /**
+     * A server timestamp as UTC epoch milliseconds.
+     *
+     * One pattern used to be accepted here and everything else became 0 — see [IsoTime], which
+     * now reads every shape the API and SQLite produce. 0 still means "no timestamp", and the
+     * screens draw nothing rather than 1970.
+     */
+    private fun isoMillis(value: String?): Long = IsoTime.parse(value)
 
     private companion object {
-        val ISO = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
     }
 }

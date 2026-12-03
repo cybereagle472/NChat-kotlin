@@ -1,5 +1,7 @@
 package com.nchat.app.network
 
+import android.os.Build
+import com.nchat.app.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -77,6 +79,9 @@ class ApiClient(
     suspend fun post(path: String, body: JsonObject? = null): String =
         send("POST", path, body, emptyMap())
 
+    suspend fun put(path: String, body: JsonObject? = null): String =
+        send("PUT", path, body, emptyMap())
+
     suspend fun patch(path: String, body: JsonObject? = null): String =
         send("PATCH", path, body, emptyMap())
 
@@ -142,7 +147,9 @@ class ApiClient(
     }
 
     private fun build(method: String, url: String, body: RequestBody?, token: String?): Request {
-        val builder = Request.Builder().url(url)
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", CLIENT_USER_AGENT)
         if (token != null) builder.header("authorization", "Bearer $token")
         when (method) {
             "GET" -> builder.get()
@@ -253,6 +260,20 @@ class ApiClient(
             .pingInterval(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
+
+        internal val CLIENT_USER_AGENT: String by lazy {
+            val release = runCatching { Build.VERSION.RELEASE }.getOrNull()?.trim().orEmpty()
+            val model = runCatching { Build.MODEL }.getOrNull()?.trim().orEmpty()
+            val details = listOfNotNull(
+                release.takeIf { it.isNotEmpty() }?.let { "Android $it" },
+                model.takeIf { it.isNotEmpty() }
+            ).joinToString("; ")
+            if (details.isNotEmpty()) {
+                "NChat-Android/${BuildConfig.VERSION_NAME} ($details)"
+            } else {
+                "NChat-Android/${BuildConfig.VERSION_NAME}"
+            }
+        }
     }
 }
 

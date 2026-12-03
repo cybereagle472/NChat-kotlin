@@ -1,15 +1,22 @@
 /**
- * RealtimeRoom — one Durable Object instance per "room" (a 1:1 conversation,
- * a group, a call, or a user's personal channel). This replaces Supabase
- * Realtime channels: clients open a WebSocket to a room, and the Worker
- * broadcasts events into that room (new message, typing, presence, call
- * signaling) whenever something happens via the REST routes.
+ * RealtimeRoom — one Durable Object instance per "room" (a user's personal
+ * event channel `user:<id>`, or a rate-limit bucket `rate:...`).
+ *
+ * Uses Cloudflare's WebSocket Hibernation API (`state.acceptWebSocket` /
+ * `state.getWebSockets`) so idle connections are held at the edge at 0 GB-s
+ * instead of keeping the Durable Object awake 24/7. Protocol-level WebSocket
+ * pings (OkHttp `pingInterval`) and text `"ping"` frames (via auto-response)
+ * are answered at the edge without waking the object; only real broadcasts
+ * wake it for a few milliseconds.
  */
-const OPEN = 1;
+/** A publication older than this belongs to a call that has ended, however the process died. */
+const SFU_PUBLICATION_TTL_MS = 15 * 60 * 1000;
 
 export class RealtimeRoom {
-  private sockets: Set<WebSocket> = new Set();
-  constructor(private state: DurableObjectState) {}
+  constructor(private state: DurableObjectState) {
+    // Answer text keepalive pings at the edge without waking the Durable Object.
+    this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
 
   // Rate-limit objects use this same deployed class under separate names.
   // Storage transactions serialize concurrent requests even across isolates.
@@ -23,6 +30,55 @@ export class RealtimeRoom {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+
+    // --- the SFU publication directory ---------------------------------------------------------
+    //
+    // Who is publishing what, for the length of one call. It lives here rather than in D1 for two
+    // reasons: this object is already deployed and already warm while the call's signalling flows
+    // through it, and a call's directory is exactly as temporary as the call.
+    //
+    // No media and no content: a session id the SFU issued, a user id, and the track names that are
+    // always "audio" or "video".
+    if (url.pathname === '/sfu/publish' && request.method === 'POST') {
+      const data = (await request.json().catch(() => ({}))) as {
+        user_id?: string;
+        session_id?: string;
+        tracks?: string;
+      };
+      if (!data.user_id || !data.session_id) return new Response('bad publication', { status: 400 });
+      await this.state.storage.put(`sfu:${data.user_id}`, {
+        user_id: data.user_id,
+        session_id: data.session_id,
+        tracks: data.tracks ?? '',
+        at: Date.now(),
+      });
+      return new Response('ok');
+    }
+
+    if (url.pathname === '/sfu/publications' && request.method === 'POST') {
+      const data = (await request.json().catch(() => ({}))) as { exclude?: string };
+      const stored = await this.state.storage.list<{
+        user_id: string;
+        session_id: string;
+        tracks: string;
+        at: number;
+      }>({ prefix: 'sfu:' });
+      const now = Date.now();
+      const publications = [...stored.values()]
+        .filter((entry) => entry.user_id !== data.exclude && now - entry.at < SFU_PUBLICATION_TTL_MS)
+        .map((entry) => ({
+          user_id: entry.user_id,
+          session_id: entry.session_id,
+          tracks: entry.tracks.split(',').filter(Boolean),
+        }));
+      return Response.json({ publications });
+    }
+
+    if (url.pathname === '/sfu/forget' && request.method === 'POST') {
+      const data = (await request.json().catch(() => ({}))) as { user_id?: string };
+      if (data.user_id) await this.state.storage.delete(`sfu:${data.user_id}`);
+      return new Response('ok');
+    }
 
     if (url.pathname === '/limit' && request.method === 'POST') {
       const data = await request.json() as { limit: number; window: number; cost?: number };
@@ -43,40 +99,70 @@ export class RealtimeRoom {
       return new Response(null, { status: allowed ? 204 : 429 });
     }
 
-    // Internal call from a Worker route: broadcast a JSON payload to everyone
-    // currently connected to this room.
+    // Internal call from a Worker route: broadcast a JSON payload to every
+    // hibernated or active WebSocket currently connected to this room.
     if (url.pathname === '/broadcast' && request.method === 'POST') {
       const payload = await request.text();
       this.broadcast(payload);
       return new Response('ok');
     }
 
-    // Client WebSocket upgrade.
-    if (request.headers.get('Upgrade') !== 'websocket') {
+    // Client WebSocket upgrade (Hibernation API).
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Expected websocket', { status: 426 });
     }
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    server.accept();
-    this.sockets.add(server);
-
-    // Clients receive server-generated events only; never relay client input.
-
-    const cleanup = () => this.sockets.delete(server);
-    server.addEventListener('close', cleanup);
-    server.addEventListener('error', cleanup);
+    this.state.acceptWebSocket(server);
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  async webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): Promise<void> {
+    // Clients receive server-generated events only; never relay client input.
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string, _wasClean: boolean): Promise<void> {
+    // Complete the RFC 6455 close handshake with a valid close code so the
+    // hibernated socket is released cleanly (1005/1006 cannot be passed to close()).
+    const safeCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
+    try {
+      ws.close(safeCode, reason);
+    } catch {
+      try {
+        ws.close(1000);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
+  async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    try {
+      ws.close(1011, 'socket error');
+    } catch {
+      try {
+        ws.close(1000);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
   private broadcast(payload: string) {
-    for (const ws of this.sockets) {
-      if (ws.readyState === OPEN) {
+    for (const ws of this.state.getWebSockets()) {
+      try {
+        ws.send(payload);
+      } catch {
         try {
-          ws.send(payload);
+          ws.close(1011, 'send failed');
         } catch {
-          this.sockets.delete(ws);
+          try {
+            ws.close(1000);
+          } catch {
+            // Already closed.
+          }
         }
       }
     }
