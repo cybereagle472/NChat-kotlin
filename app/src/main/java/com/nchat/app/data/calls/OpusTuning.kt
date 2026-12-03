@@ -51,11 +51,10 @@ object OpusTuning {
                 }
             }
         }
-        val joined = out.joinToString(separator)
-        // `split` drops a trailing empty element, so the final line ending is restored by hand:
-        // a description that lost its last CRLF is still valid, but there is no reason to change
-        // anything about the SDP beyond the two parameters this class exists for.
-        return if (sdp.endsWith(separator)) joined + separator else joined
+        // Kotlin's `split` keeps a trailing empty element, so joining reproduces the original line
+        // endings exactly — including the final one. Nothing about the description changes except
+        // the two parameters this class exists for.
+        return out.joinToString(separator)
     }
 
     /** Adds the two settings to an existing fmtp list, without duplicating or reordering it. */
