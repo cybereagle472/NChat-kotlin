@@ -1884,7 +1884,9 @@ internal enum class GroupCallEventKind {
  *
  * Matches the worker's `group-call:incoming`, `group-call:signal`,
  * `group-call:participant-joined`, `group-call:participant-left` (plus legacy `…leave…`),
- * and `group-call:ended` names without treating unrelated events as group-call traffic.
+ * `group-call:ended`, and `group-call:published` (the SFU directory announcement, which the phone
+ * ignores until its publish/subscribe loop exists) without treating unrelated events as group-call
+ * traffic.
  */
 internal fun classifyGroupCallEvent(rawType: String): GroupCallEventKind {
     val type = rawType.lowercase(Locale.ROOT)

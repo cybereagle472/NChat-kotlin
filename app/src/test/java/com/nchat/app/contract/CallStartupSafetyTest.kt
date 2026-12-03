@@ -254,7 +254,10 @@ class CallStartupSafetyTest {
         assertTrue("and video is rationed, not negotiated", repo.contains("GroupCallPolicy.mayPublishVideo("))
 
         val route = read("worker/src/routes/groupCalls.ts")
-        assertTrue("the server enforces the same ceiling", route.contains("if ((joined?.n ?? 0) >= 8)"))
+        assertTrue(
+            "the server enforces the same ceiling",
+            route.contains("if ((joined?.n ?? 0) >= GROUP_CALL_CEILING)")
+        )
         assertTrue("and re-joining your own call is not blocked", route.contains("SELECT 1 AS present"))
     }
 
