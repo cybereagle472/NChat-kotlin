@@ -73,7 +73,7 @@ fun ChatMediaSheet(
     var tab by remember { mutableStateOf(MediaTab.Media) }
 
     val media = remember(messages) {
-        messages.filter { !it.deleted && !it.viewOnce && (it.kind == MessageKind.Photo || it.kind == MessageKind.Video) }
+        messages.filter { !it.deleted && (it.kind == MessageKind.Photo || it.kind == MessageKind.Video) }
             .asReversed()
     }
     val documents = remember(messages) {
@@ -101,7 +101,7 @@ fun ChatMediaSheet(
                     .fillMaxWidth()
                     .heightIn(min = 320.dp, max = 620.dp)
                     .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                    .background(extra.surfaceElevated)
+                    .background(Color.White)
                     .clickable(enabled = false, onClick = {})
                     .navigationBarsPadding()
             ) {

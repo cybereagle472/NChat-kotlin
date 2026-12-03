@@ -21,8 +21,6 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Videocam
@@ -88,13 +86,9 @@ fun ProfileViewScreen(
     // Friendship is the server's answer, not the chat's existence: a conversation
     // survives unfriending, so only the graph decides whether Unfriend is offered.
     val friendGraph by ServiceLocator.friendRepository.friends.collectAsStateWithLifecycle()
-    val relation = friendGraph.firstOrNull { it.id == id }?.relation
-    val isFriend = id.isNotBlank() && relation == FriendRelation.Friend
-    // A request this device sent is shown as sent at once; Discover does the same, and a tap
-    // that waits for the round trip looks like a dead button.
-    val pendingSent by ServiceLocator.friendRepository.pendingSent.collectAsStateWithLifecycle()
+    val isFriend = id.isNotBlank() && friendGraph.any { it.id == id && it.relation == FriendRelation.Friend }
 
-    Column(modifier = modifier.fillMaxSize().background(Brush.linearGradient(extra.bodyGradient))) {
+    Column(modifier = modifier.fillMaxSize().background(Color.White)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -156,7 +150,7 @@ fun ProfileViewScreen(
                             Text(
                                 text = "Unfriend",
                                 fontSize = 14.sp,
-                                color = extra.textPrimary
+                                color = Color(0xFF334155)
                             )
                         },
                         leadingIcon = {
@@ -179,7 +173,7 @@ fun ProfileViewScreen(
                             Text(
                                 text = if (blocked) "Unblock user" else "Block user",
                                 fontSize = 14.sp,
-                                color = if (blocked) Color(0xFF22C55E) else extra.textPrimary
+                                color = if (blocked) Color(0xFF16A34A) else Color(0xFF334155)
                             )
                         },
                         leadingIcon = {
@@ -231,30 +225,23 @@ fun ProfileViewScreen(
                 text = name,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
-                // The page is a dark gradient; the old slate-800 was chosen for a white card
-                // and left the name almost invisible on it.
-                color = extra.textPrimary,
+                color = Color(0xFF1E293B),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = NcSpace.md)
             )
-            // Only a handle that is one. The line used to print whatever it was handed — on a
-            // profile reached from the call log that was the account id, forty hex characters of
-            // it, which reads as a bug to anybody who sees it.
-            readableHandle(handle, id, name)?.let { shown ->
-                Text(
-                    text = "@$shown",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFF7C3AED),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = "@$handle",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFF7C3AED),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 text = if (isOnline) "online" else "last seen recently",
                 fontSize = 12.sp,
-                color = extra.textSecondary,
+                color = Color(0xFF64748B),
                 modifier = Modifier.padding(top = 2.dp)
             )
 
@@ -263,13 +250,13 @@ fun ProfileViewScreen(
                     text = "You blocked $name",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = extra.dangerText,
+                    color = Color(0xFFDC2626),
                     modifier = Modifier
                         .padding(horizontal = NcSpace.xl, vertical = NcSpace.lg)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(extra.dangerSurface)
-                        .border(1.dp, extra.dangerBorder, RoundedCornerShape(16.dp))
+                        .background(Color(0xFFFEF2F2))
+                        .border(1.dp, Color(0xFFFEE2E2), RoundedCornerShape(16.dp))
                         .padding(NcSpace.md),
                     textAlign = TextAlign.Center
                 )
@@ -280,130 +267,41 @@ fun ProfileViewScreen(
                     .padding(horizontal = NcSpace.xl, vertical = NcSpace.lg)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(extra.sectionFill)
-                    .border(1.dp, extra.sectionBorder, RoundedCornerShape(16.dp))
+                    .background(Color(0xFFF8FAFC))
                     .padding(NcSpace.lg)
             ) {
                 Text(
                     text = "ABOUT",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = extra.textMuted,
+                    color = Color(0xFF94A3B8),
                     letterSpacing = 0.6.sp
                 )
                 Text(
                     text = about,
                     fontSize = 14.sp,
-                    color = extra.textPrimary,
+                    color = Color(0xFF334155),
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
 
-            /*
-             * Message / Call / Video are what being friends *buys*. Shown to a stranger — the
-             * Discover preview of somebody who has not accepted — they were three dead ends:
-             * the server refuses a call to a non-friend and the chat would be the request
-             * itself. A stranger gets one honest button instead, and the three come back the
-             * moment the request is accepted.
-             */
-            if (isFriend) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = NcSpace.md),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ProfileAction(Icons.Rounded.ChatBubbleOutline, "Message", onClick = onMessage)
-                    ProfileAction(Icons.Rounded.Call, "Call", onClick = { onCall(false) })
-                    ProfileAction(Icons.Rounded.Videocam, "Video", onClick = { onCall(true) })
-                }
-            } else if (id.isNotBlank()) {
-                val requested = relation == FriendRelation.Outgoing || id in pendingSent
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = NcSpace.xl, vertical = NcSpace.md),
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    when (relation) {
-                        // They asked first: answering is the only thing left to do here.
-                        FriendRelation.Incoming -> FriendPill(
-                            label = "Accept request",
-                            icon = Icons.Rounded.PersonAdd,
-                            filled = true,
-                            onClick = {
-                                ServiceLocator.friendRepository.accept(id)
-                                NcToaster.show("$name is now your friend")
-                            }
-                        )
-
-                        else -> FriendPill(
-                            label = if (requested) "Request sent" else "Add friend",
-                            icon = if (requested) Icons.Rounded.Check else Icons.Rounded.PersonAdd,
-                            filled = !requested,
-                            onClick = {
-                                if (requested) {
-                                    ServiceLocator.friendRepository.cancelRequest(id)
-                                    NcToaster.show("Request to $name cancelled")
-                                } else {
-                                    ServiceLocator.friendRepository.sendRequest(id)
-                                    NcToaster.show("Friend request sent to $name")
-                                }
-                            }
-                        )
-                    }
-                }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = NcSpace.md),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ProfileAction(Icons.Rounded.ChatBubbleOutline, "Message", onClick = onMessage)
+                ProfileAction(Icons.Rounded.Call, "Call", onClick = { onCall(false) })
+                ProfileAction(Icons.Rounded.Videocam, "Video", onClick = { onCall(true) })
             }
         }
     }
 }
 
-/** The one action a profile of somebody who is not a friend offers. */
-@Composable
-private fun FriendPill(
-    label: String,
-    icon: ImageVector,
-    filled: Boolean,
-    onClick: () -> Unit
-) {
-    val extra = NcTheme.extra
-    val interaction = rememberPressSource()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pressFeedback(interaction)
-            .clip(RoundedCornerShape(26.dp))
-            .then(
-                if (filled) Modifier.background(Brush.linearGradient(extra.brandGradient))
-                else Modifier
-                    .background(extra.accentSurface)
-                    .border(1.dp, extra.accentText.copy(alpha = 0.45f), RoundedCornerShape(26.dp))
-            )
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(vertical = 13.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (filled) Color.White else extra.accentText,
-            modifier = Modifier.size(18.dp)
-        )
-        Text(
-            text = label,
-            color = if (filled) Color.White else extra.accentText,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 8.dp)
-        )
-    }
-}
-
 @Composable
 private fun ProfileAction(icon: ImageVector, label: String, onClick: () -> Unit) {
-    val extra = NcTheme.extra
     val interaction = rememberPressSource()
     Column(
         modifier = Modifier.padding(horizontal = NcSpace.lg),
@@ -415,8 +313,7 @@ private fun ProfileAction(icon: ImageVector, label: String, onClick: () -> Unit)
                 .size(48.dp)
                 .pressFeedback(interaction)
                 .clip(CircleShape)
-                .background(extra.accentSurface)
-                .border(1.dp, extra.accentText.copy(alpha = 0.3f), CircleShape)
+                .background(Color(0xFFEDE9FE))
                 .clickable(
                     interactionSource = interaction,
                     indication = null,
@@ -433,26 +330,4 @@ private fun ProfileAction(icon: ImageVector, label: String, onClick: () -> Unit)
         }
         Text(text = label, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFF7C3AED))
     }
-}
-
-
-/**
- * The handle worth printing under a name, or null when there is none.
- *
- * Three things used to reach this line: a real `@username`, the account's UUID when the server
- * had no username (call-log profiles were built as `@<personId>`), and a name squeezed into a
- * handle (`"usa"` for "USA"). The first is a handle; the other two are noise, and the middle one
- * is actively alarming. Anything of that shape is refused here, so no screen can print it.
- */
-internal fun readableHandle(handle: String, id: String, name: String): String? {
-    val raw = handle.trim().removePrefix("@").trim()
-    if (raw.isEmpty() || raw.length > 32) return null
-    if (id.isNotBlank() && raw.equals(id, ignoreCase = true)) return null
-    // 15ab856d-c463-4418-a7eb-7ee45c2d8e90
-    if (raw.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) return null
-    if (!raw.all { it.isLetterOrDigit() || it == '_' || it == '.' }) return null
-    // A handle that is only the display name with the spaces taken out was made up here, not
-    // by the account: no real username is derived from a name.
-    if (raw.equals(name.filterNot { it.isWhitespace() }, ignoreCase = true)) return null
-    return raw
 }

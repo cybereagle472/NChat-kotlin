@@ -91,9 +91,6 @@ object MediaFiles {
     }
 
     /** The file behind a `file://` URL already on this device (a clip recorded here). */
-    /** True when [error] means the file is gone from the server for good (404). */
-    fun isGone(error: Throwable?): Boolean = error is MediaFileException && error.gone
-
     fun existingLocal(url: String?): File? {
         val raw = url?.takeIf { it.isNotBlank() } ?: return null
         // A sealed file that was opened before is as local as one recorded here.
@@ -202,8 +199,7 @@ object MediaFiles {
                         401, 403 -> "the file is not shared with you"
                         404 -> "the file is no longer on the server"
                         else -> "the server answered ${answer.code}"
-                    },
-                    gone = answer.code == 404
+                    }
                 )
             }
             val body = answer.body ?: throw MediaFileException("the server sent no file")
@@ -248,8 +244,7 @@ object MediaFiles {
                             401, 403 -> "the file is not shared with you"
                             404 -> "the file is no longer on the server"
                             else -> "the server answered ${answer.code}"
-                        },
-                        gone = answer.code == 404
+                        }
                     )
                 )
             }
@@ -393,11 +388,4 @@ object MediaFiles {
 }
 
 /** A media fetch that failed for a reason worth showing: [message] is already user-sized. */
-/**
- * A media read that did not work.
- *
- * [gone] marks the one case that no retry can fix: the server answered 404, so the file is not
- * there any more. The screens say that on the bubble itself ("ask the sender to send it again")
- * instead of a toast, and this flag is how they tell that case from a link that was merely slow.
- */
-class MediaFileException(message: String, val gone: Boolean = false) : IOException(message)
+class MediaFileException(message: String) : IOException(message)

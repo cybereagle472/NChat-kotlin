@@ -47,7 +47,6 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -82,10 +81,10 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import androidx.compose.ui.unit.sp
+import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.designsystem.BubbleShapeMine
 import com.nchat.app.core.designsystem.BubbleShapeTheirs
 import com.nchat.app.core.designsystem.NcTheme
-import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.util.chatFormatted
 import com.nchat.app.core.util.TimeFormat
@@ -93,7 +92,6 @@ import com.nchat.app.network.MediaFiles
 import com.nchat.app.data.model.DeliveryState
 import com.nchat.app.data.model.Message
 import com.nchat.app.data.model.MessageKind
-import com.nchat.app.data.model.Poll
 import com.nchat.app.data.model.Reaction
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -109,7 +107,6 @@ private fun GroupSenderAvatar(name: String) {
 /** Glass pill that separates messages by day. */
 @Composable
 fun DateSeparatorPill(label: String, modifier: Modifier = Modifier) {
-    val extra = NcTheme.extra
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -118,16 +115,16 @@ fun DateSeparatorPill(label: String, modifier: Modifier = Modifier) {
     ) {
         Box(
             modifier = Modifier
+                .shadow(1.dp, RoundedCornerShape(10.dp))
                 .clip(RoundedCornerShape(10.dp))
-                .background(extra.glassFill)
-                .border(1.dp, extra.glassBorder, RoundedCornerShape(10.dp))
+                .background(Color(0x38FFFFFF))
                 .padding(horizontal = 14.dp, vertical = 5.dp)
         ) {
             Text(
                 text = label,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = extra.textTertiary
+                color = NcTheme.extra.textTertiary
             )
         }
     }
@@ -163,15 +160,7 @@ fun MessageBubble(
      * The conversation is end-to-end encrypted and this message was not: the server could read
      * it, and could have written it. Said on the bubble — see `unsealedMessageIds`.
      */
-    notEncrypted: Boolean = false,
-    /** Step 5: View-once media opener. */
-    onOpenViewOnce: () -> Unit = {},
-    /** Step 5: Live poll state and callbacks for `MessageKind.Poll` bubbles. */
-    livePoll: Poll? = null,
-    myUserId: String? = null,
-    onLoadPoll: (String) -> Unit = {},
-    onVotePoll: (pollId: String, optionIndices: List<Int>) -> Unit = { _, _ -> },
-    onClosePoll: (pollId: String) -> Unit = {}
+    notEncrypted: Boolean = false
 ) {
     if (message.systemEvent) {
         DateSeparatorPill(label = message.text, modifier = modifier)
@@ -298,11 +287,7 @@ fun MessageBubble(
                     }
                 )
                 .then(
-                    if (mine) {
-                        if (extra.isDark) Modifier.border(1.dp, Color(0x33FFFFFF), bubbleShape) else Modifier
-                    } else {
-                        Modifier.border(1.dp, extra.bubbleIncomingBorder, bubbleShape)
-                    }
+                    if (mine) Modifier else Modifier.border(1.dp, Color(0x120F172A), bubbleShape)
                 )
                 .then(
                     if (selected || highlighted) {
@@ -316,10 +301,9 @@ fun MessageBubble(
                     }
                 )
                 .combinedClickable(
-                    // In selection mode a tap ticks the bubble. Out of it, a tap does nothing:
-                    // it used to open the whole menu, so scrolling past a bubble or touching it
-                    // by accident put reactions and Delete on screen. The menu is a long press.
-                    onClick = { if (selectionMode) onToggleSelect() },
+                    // In selection mode a tap ticks the bubble; the menu stays reachable by
+                    // leaving selection mode, which is what the reference does too.
+                    onClick = if (selectionMode) onToggleSelect else onLongPress,
                     onLongClick = if (selectionMode) onToggleSelect else onLongPress,
                     // Double tap = the default quick reaction, the gesture WhatsApp users expect.
                     onDoubleClick = if (selectionMode) null else onQuickReact
@@ -337,19 +321,12 @@ fun MessageBubble(
             }
 
             when (message.kind) {
-                MessageKind.Photo -> if (message.viewOnce) {
-                    ViewOnceBubbleContent(message = message, mine = mine, onOpen = onOpenViewOnce)
-                } else {
-                    PhotoContent(
-                        mediaUrl = message.mediaUrl,
-                        onClick = {
-                            if (MissingMedia.isGone(message.mediaUrl)) NcToaster.show(MissingMedia.GONE_TOAST)
-                            else onMediaClick()
-                        },
-                        onLongPress = onLongPress,
-                        uploadProgress = message.uploadProgress
-                    )
-                }
+                MessageKind.Photo -> PhotoContent(
+                    mediaUrl = message.mediaUrl,
+                    onClick = onMediaClick,
+                    onLongPress = onLongPress,
+                    uploadProgress = message.uploadProgress
+                )
                 MessageKind.Voice -> VoiceContent(
                     messageId = message.id,
                     duration = message.durationLabel ?: "0:00",
@@ -364,29 +341,13 @@ fun MessageBubble(
                     mine = mine
                 )
                 MessageKind.Location -> LocationContent(mine = mine, raw = message.text)
-                MessageKind.Video -> if (message.viewOnce) {
-                    ViewOnceBubbleContent(message = message, mine = mine, onOpen = onOpenViewOnce)
-                } else {
-                    VideoContent(
-                        mine = mine,
-                        mediaUrl = message.mediaUrl,
-                        thumbnailUrl = message.thumbnailUrl,
-                        onClick = {
-                            if (MissingMedia.isGone(message.mediaUrl)) NcToaster.show(MissingMedia.GONE_TOAST)
-                            else onMediaClick()
-                        },
-                        onLongPress = onLongPress,
-                        uploadProgress = message.uploadProgress
-                    )
-                }
-                MessageKind.Poll -> PollBubbleContent(
-                    message = message,
+                MessageKind.Video -> VideoContent(
                     mine = mine,
-                    livePoll = livePoll,
-                    myUserId = myUserId,
-                    onEnsureLoaded = onLoadPoll,
-                    onVote = onVotePoll,
-                    onClose = onClosePoll
+                    mediaUrl = message.mediaUrl,
+                    thumbnailUrl = message.thumbnailUrl,
+                    onClick = onMediaClick,
+                    onLongPress = onLongPress,
+                    uploadProgress = message.uploadProgress
                 )
                 MessageKind.Text -> Unit
             }
@@ -402,8 +363,6 @@ fun MessageBubble(
             }
 
             if (message.kind != MessageKind.Voice &&
-                message.kind != MessageKind.Poll &&
-                !message.viewOnce &&
                 (message.kind == MessageKind.Text || message.text.isNotBlank())
             ) {
                 // `*bold*`, `_italic_`, `~strike~`, `` `mono` `` — parsed once per text, not per
@@ -435,14 +394,6 @@ fun MessageBubble(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (!message.expiresAt.isNullOrBlank()) {
-                    Icon(
-                        imageVector = Icons.Rounded.Timer,
-                        contentDescription = "Disappearing message",
-                        tint = if (mine) extra.bubbleMetaOnGradient else extra.bubbleMeta,
-                        modifier = Modifier.size(10.dp)
-                    )
-                }
                 if (message.encrypted) {
                     // Opened on this phone with the conversation's keys: nobody in between
                     // could read it or write it.
@@ -507,13 +458,11 @@ fun MessageBubble(
                         imageVector = when (message.state) {
                             DeliveryState.Sending -> Icons.Rounded.Schedule
                             DeliveryState.Sent -> Icons.Rounded.Check
-                            DeliveryState.Delivered -> Icons.Rounded.DoneAll
                             DeliveryState.Read -> Icons.Rounded.DoneAll
                         },
                         contentDescription = when (message.state) {
                             DeliveryState.Sending -> "Sending"
                             DeliveryState.Sent -> "Sent"
-                            DeliveryState.Delivered -> "Delivered"
                             DeliveryState.Read -> "Read"
                         },
                         tint = if (message.state == DeliveryState.Read) {
@@ -780,7 +729,6 @@ private fun PhotoContent(
                 }
             },
             error = {
-                // Nothing is written on the picture: a tap says the sentence (see MissingMedia).
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Image,
@@ -914,8 +862,6 @@ private fun VoiceContent(
     var audioFile by remember(mediaUrl) { mutableStateOf(MediaFiles.existingLocal(mediaUrl)) }
     var loading by remember(mediaUrl) { mutableStateOf(false) }
     var loadError by remember(mediaUrl) { mutableStateOf<String?>(null) }
-    /** Bumped by a tap that retries a clip which failed to load for a reason worth retrying. */
-    var retryKey by remember(mediaUrl) { mutableStateOf(0) }
     /** Bumped when a player dies, so the next tap gets a fresh one instead of a reset one. */
     var generation by remember(mediaUrl) { mutableStateOf(0) }
     /**
@@ -987,7 +933,7 @@ private fun VoiceContent(
      * `Dispatchers.IO` inside [MediaFiles] (never on the frame), the result is cached, and a clip
      * that has been played once plays again offline.
      */
-    LaunchedEffect(mediaUrl, retryKey) {
+    LaunchedEffect(mediaUrl) {
         val url = mediaUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (audioFile != null) return@LaunchedEffect
         loading = true
@@ -997,16 +943,11 @@ private fun VoiceContent(
         result.fold(
             onSuccess = { file -> audioFile = file },
             onFailure = { error ->
-                if (MediaFiles.isGone(error)) {
-                    // The server no longer has it. Remembered, so the next tap answers at once
-                    // with the toast instead of going to the network to fail again. The bubble
-                    // itself keeps its normal look (owner, 2026-11-30).
-                    MissingMedia.mark(mediaUrl)
-                } else {
-                    loadError = error.message?.takeIf { it.isNotBlank() } ?: "the download failed"
-                }
+                val reason = error.message?.takeIf { it.isNotBlank() } ?: "the download failed"
+                loadError = reason
                 playWhenReady = false
                 playing = false
+                NcToaster.show("Couldn't load this voice message — $reason")
             }
         )
     }
@@ -1067,7 +1008,6 @@ private fun VoiceContent(
         positionMs = 0
         if (VoicePlayback.current == messageId) VoicePlayback.current = null
         generation += 1
-        // Said on the tap that asked for it, and only then (owner, 2026-11-30).
         NcToaster.show(message)
     }
 
@@ -1126,23 +1066,13 @@ private fun VoiceContent(
         val current = player
         val path = filePath
         if (current == null || path == null) {
-            if (MissingMedia.isGone(mediaUrl)) {
-                NcToaster.show(MissingMedia.GONE_TOAST)
-                return
-            }
             if (loadError != null) {
-                // A tap on a clip that failed is a request to try again — quietly.
-                loadError = null
-                retryKey++
-                playWhenReady = true
-                playing = true
-                positionMs = from
-                pendingStartAt = from
+                NcToaster.show("Couldn't load this voice message — $loadError")
                 return
             }
             if (mediaUrl.isNullOrBlank()) {
-                // No file behind this bubble at all: nothing can ever play here.
-                NcToaster.show(MissingMedia.GONE_TOAST)
+                // No file behind this bubble: say so instead of pretending to play silence.
+                NcToaster.show("This voice message has no audio attached")
                 return
             }
             playWhenReady = true

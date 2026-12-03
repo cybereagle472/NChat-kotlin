@@ -7,23 +7,13 @@ import { requireAuth } from '../middleware/auth';
 import { clientAddressBucket, consumeLimit } from '../lib/rate-limit';
 import { decodeExact, SPKI_BYTES } from '../lib/input';
 import { withdrawIdentityKey } from '../lib/keys';
-import { localMediaKey } from '../lib/media-access';
 
 const auth = new Hono<{ Bindings: Env; Variables: Variables }>();
 
 const ACCESS_TTL_SECONDS = 15 * 60; // 15 minutes
 const REFRESH_TTL_DAYS = 30;
-const MAX_PASSWORD_LENGTH = 1024;
-const MAX_USER_AGENT_LENGTH = 160;
 // Fixed decoy: perform the normal PBKDF2 work even when no account exists.
 const DECOY_HASH = '100000:00000000000000000000000000000000:0000000000000000000000000000000000000000000000000000000000000000';
-
-function sanitizeUserAgent(raw: string | undefined): string | null {
-  if (!raw) return null;
-  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
-  if (!cleaned) return null;
-  return cleaned.slice(0, MAX_USER_AGENT_LENGTH);
-}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function userPublic(row: any) {
@@ -59,11 +49,11 @@ async function sweepExpiredSessions(env: Env): Promise<void> {
   }
 }
 
-async function issueTokens(env: Env, userId: string, userAgent: string | null = null) {
+async function issueTokens(env: Env, userId: string) {
   const sid = newId();
   const expiresAt = new Date(Date.now() + REFRESH_TTL_DAYS * 86400 * 1000).toISOString();
-  await env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at, user_agent) VALUES (?, ?, ?, ?)')
-    .bind(sid, userId, expiresAt, userAgent)
+  await env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)')
+    .bind(sid, userId, expiresAt)
     .run();
   // Awaited (not fire-and-forget): Workers can tear down the execution
   // context as soon as the response is sent, which would silently cancel
@@ -104,7 +94,6 @@ auth.post('/signup', async (c) => {
   const id = newId(), sid = newId();
   const password_hash = await hashPassword(password);
   const expiresAt = new Date(Date.now() + REFRESH_TTL_DAYS * 86400 * 1000).toISOString();
-  const userAgent = sanitizeUserAgent(c.req.header('User-Agent'));
   // Prepare the tokens before committing so signing errors cannot leave a
   // newly registered account without a usable signup response.
   const tokens = {
@@ -120,7 +109,7 @@ auth.post('/signup', async (c) => {
       ON CONFLICT(email) DO NOTHING RETURNING *`).bind(id, email, password_hash, full_name),
     c.env.DB.prepare('INSERT INTO privacy_settings (user_id) SELECT id FROM users WHERE id = ?').bind(id),
     c.env.DB.prepare('INSERT INTO notification_settings (user_id) SELECT id FROM users WHERE id = ?').bind(id),
-    c.env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at, user_agent) SELECT ?1, id, ?3, ?4 FROM users WHERE id = ?2').bind(sid, id, expiresAt, userAgent),
+    c.env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at) SELECT ?1, id, ?3 FROM users WHERE id = ?2').bind(sid, id, expiresAt),
   ]);
   if (!created.meta.changes) return c.json({ error: 'Email is already registered' }, 409);
   await sweepExpiredSessions(c.env);
@@ -151,7 +140,7 @@ auth.post('/login', async (c) => {
     await c.env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?')
       .bind(upgraded, row.id, row.password_hash).run();
   }
-  const tokens = await issueTokens(c.env, row.id, sanitizeUserAgent(c.req.header('User-Agent')));
+  const tokens = await issueTokens(c.env, row.id);
   return c.json({ user: userPublic(row), ...tokens });
 });
 
@@ -178,7 +167,7 @@ auth.post('/refresh', async (c) => {
     .run();
   if (!result.meta.changes) return c.json({ error: 'Session has been revoked' }, 401);
 
-  const tokens = await issueTokens(c.env, payload.sub, sanitizeUserAgent(c.req.header('User-Agent')));
+  const tokens = await issueTokens(c.env, payload.sub);
   return c.json(tokens);
 });
 
@@ -210,243 +199,6 @@ auth.get('/me', requireAuth, async (c) => {
   const row = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(c.get('userId')).first();
   if (!row) return c.json({ error: 'Not found' }, 404);
   return c.json({ user: userPublic(row) });
-});
-
-auth.post('/change-password', requireAuth, async (c) => {
-  const userId = c.get('userId');
-  const body = await c.req.json().catch(() => ({}));
-  const currentPassword = typeof body.current_password === 'string' ? body.current_password : '';
-  const newPassword = typeof body.new_password === 'string' ? body.new_password : '';
-
-  if (!currentPassword || !newPassword) {
-    return c.json({ error: 'Current password and new password are required' }, 400);
-  }
-  if (newPassword.length < 6) {
-    return c.json({ error: 'New password must be at least 6 characters' }, 400);
-  }
-  if (newPassword.length > MAX_PASSWORD_LENGTH) {
-    return c.json({ error: 'Password is too long' }, 400);
-  }
-
-  if (!(await consumeLimit(c.env, 'change-password-user', userId, 10, 15 * 60 * 1000))) {
-    return c.json({ error: 'Too many attempts' }, 429);
-  }
-  const ip = clientAddressBucket(c.req.header('CF-Connecting-IP'));
-  if (ip && !(await consumeLimit(c.env, 'change-password-ip', ip, 30, 15 * 60 * 1000))) {
-    return c.json({ error: 'Too many attempts' }, 429);
-  }
-
-  const user = await c.env.DB.prepare('SELECT id, password_hash FROM users WHERE id = ?')
-    .bind(userId)
-    .first<{ id: string; password_hash: string }>();
-  if (!user) return c.json({ error: 'Account not found' }, 404);
-
-  const valid = currentPassword.length <= MAX_PASSWORD_LENGTH && (await verifyPassword(currentPassword, user.password_hash));
-  if (!valid) return c.json({ error: 'Current password is incorrect' }, 401);
-
-  const nextHash = await hashPassword(newPassword);
-  const sid = newId();
-  const expiresAt = new Date(Date.now() + REFRESH_TTL_DAYS * 86400 * 1000).toISOString();
-  const userAgent = sanitizeUserAgent(c.req.header('User-Agent'));
-  const access_token = await signJWT({ sub: userId }, c.env.JWT_SECRET, ACCESS_TTL_SECONDS);
-  const refresh_token = await signJWT({ sub: userId, sid }, c.env.JWT_SECRET, REFRESH_TTL_DAYS * 86400);
-
-  await c.env.DB.batch([
-    c.env.DB.prepare('UPDATE users SET password_hash = ?1 WHERE id = ?2').bind(nextHash, userId),
-    c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(userId),
-    c.env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at, user_agent) VALUES (?1, ?2, ?3, ?4)').bind(
-      sid,
-      userId,
-      expiresAt,
-      userAgent
-    ),
-  ]);
-  await sweepExpiredSessions(c.env);
-
-  return c.json({ success: true, access_token, refresh_token, expires_in: ACCESS_TTL_SECONDS });
-});
-
-async function listUserSessions(env: Env, userId: string, refreshToken: unknown) {
-  let currentSid: string | null = null;
-  if (typeof refreshToken === 'string' && refreshToken) {
-    const payload = await verifyJWT<{ sub: string; sid?: string }>(refreshToken, env.JWT_SECRET);
-    if (payload && payload.sub === userId && typeof payload.sid === 'string' && payload.sid) {
-      currentSid = payload.sid;
-    }
-  }
-  const { results } = await env.DB.prepare(
-    `SELECT id, created_at, expires_at, user_agent
-     FROM sessions
-     WHERE user_id = ?1 AND revoked_at IS NULL AND datetime(expires_at) > datetime('now')
-     ORDER BY created_at DESC`
-  )
-    .bind(userId)
-    .all<{ id: string; created_at: string; expires_at: string; user_agent: string | null }>();
-
-  return (results ?? []).map((row) => ({
-    id: row.id,
-    created_at: row.created_at,
-    expires_at: row.expires_at,
-    user_agent: row.user_agent ?? null,
-    is_current: currentSid !== null && row.id === currentSid,
-  }));
-}
-
-auth.get('/sessions', requireAuth, async (c) => {
-  const sessions = await listUserSessions(c.env, c.get('userId'), null);
-  return c.json({ sessions });
-});
-
-auth.post('/sessions', requireAuth, async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const sessions = await listUserSessions(c.env, c.get('userId'), body?.refresh_token);
-  return c.json({ sessions });
-});
-
-auth.post('/sessions/revoke-others', requireAuth, async (c) => {
-  const userId = c.get('userId');
-  const body = await c.req.json().catch(() => ({}));
-  const refreshToken = body?.refresh_token;
-  if (typeof refreshToken !== 'string' || !refreshToken) {
-    return c.json({ error: 'refresh_token is required' }, 400);
-  }
-  const payload = await verifyJWT<{ sub: string; sid?: string }>(refreshToken, c.env.JWT_SECRET);
-  if (!payload || payload.sub !== userId || typeof payload.sid !== 'string' || !payload.sid) {
-    return c.json({ error: 'Invalid current session' }, 400);
-  }
-  const active = await c.env.DB.prepare(
-    "SELECT id FROM sessions WHERE id = ?1 AND user_id = ?2 AND revoked_at IS NULL AND datetime(expires_at) > datetime('now')"
-  )
-    .bind(payload.sid, userId)
-    .first();
-  if (!active) return c.json({ error: 'Current session is no longer active' }, 401);
-
-  const { results } = await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND id != ?2 RETURNING id')
-    .bind(userId, payload.sid)
-    .all<{ id: string }>();
-
-  return c.json({ success: true, revoked: (results ?? []).length });
-});
-
-auth.delete('/sessions/:id', requireAuth, async (c) => {
-  const userId = c.get('userId');
-  const sessionId = c.req.param('id');
-  if (!sessionId) return c.json({ error: 'Session id is required' }, 400);
-  const { results } = await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?1 AND user_id = ?2 RETURNING id')
-    .bind(sessionId, userId)
-    .all<{ id: string }>();
-  if (!results || results.length === 0) return c.json({ error: 'Session not found' }, 404);
-  return c.json({ success: true });
-});
-
-auth.post('/delete-account', requireAuth, async (c) => {
-  const userId = c.get('userId');
-  const body = await c.req.json().catch(() => ({}));
-  const password = typeof body.password === 'string' ? body.password : '';
-  if (!password) return c.json({ error: 'Password is required' }, 400);
-
-  if (!(await consumeLimit(c.env, 'delete-account-user', userId, 5, 15 * 60 * 1000))) {
-    return c.json({ error: 'Too many attempts' }, 429);
-  }
-  const ip = clientAddressBucket(c.req.header('CF-Connecting-IP'));
-  if (ip && !(await consumeLimit(c.env, 'delete-account-ip', ip, 15, 15 * 60 * 1000))) {
-    return c.json({ error: 'Too many attempts' }, 429);
-  }
-
-  const user = await c.env.DB.prepare('SELECT id, password_hash, avatar_url FROM users WHERE id = ?')
-    .bind(userId)
-    .first<{ id: string; password_hash: string; avatar_url: string | null }>();
-  if (!user) return c.json({ error: 'Account not found' }, 404);
-
-  const valid = password.length <= MAX_PASSWORD_LENGTH && (await verifyPassword(password, user.password_hash));
-  if (!valid) return c.json({ error: 'Password is incorrect' }, 401);
-
-  // Resolve every group created by this user: transfer ownership to another
-  // member (preferring an existing admin) or remove the group if nobody else is in it.
-  const { results: createdGroups } = await c.env.DB.prepare('SELECT id, avatar_url FROM groups WHERE created_by = ?')
-    .bind(userId)
-    .all<{ id: string; avatar_url: string | null }>();
-
-  const statements: D1PreparedStatement[] = [];
-  const preservedMediaKeys = new Set<string>();
-
-  for (const group of createdGroups ?? []) {
-    const nextOwner = await c.env.DB.prepare(
-      `SELECT user_id FROM group_members
-       WHERE group_id = ?1 AND user_id != ?2
-       ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, joined_at ASC
-       LIMIT 1`
-    )
-      .bind(group.id, userId)
-      .first<{ user_id: string }>();
-
-    if (nextOwner) {
-      statements.push(
-        c.env.DB.prepare("UPDATE groups SET created_by = ?1, updated_at = datetime('now') WHERE id = ?2").bind(
-          nextOwner.user_id,
-          group.id
-        ),
-        c.env.DB.prepare("UPDATE group_members SET role = 'admin' WHERE group_id = ?1 AND user_id = ?2").bind(
-          group.id,
-          nextOwner.user_id
-        )
-      );
-      const avatarKey = localMediaKey(c.env, group.avatar_url).key;
-      if (avatarKey) {
-        preservedMediaKeys.add(avatarKey);
-        statements.push(
-          c.env.DB.prepare('UPDATE media_attachments SET uploader_id = ?1 WHERE file_path = ?2 AND uploader_id = ?3').bind(
-            nextOwner.user_id,
-            avatarKey,
-            userId
-          )
-        );
-      }
-    } else {
-      statements.push(
-        c.env.DB.prepare('DELETE FROM group_call_participants WHERE call_id IN (SELECT id FROM group_calls WHERE group_id = ?1)').bind(group.id),
-        c.env.DB.prepare('DELETE FROM group_calls WHERE group_id = ?1').bind(group.id),
-        c.env.DB.prepare('DELETE FROM group_messages WHERE group_id = ?1').bind(group.id),
-        c.env.DB.prepare('DELETE FROM groups WHERE id = ?1').bind(group.id)
-      );
-    }
-  }
-
-  // Collect R2 keys owned by this user before removing media_attachments rows.
-  const { results: uploads } = await c.env.DB.prepare('SELECT file_path FROM media_attachments WHERE uploader_id = ?')
-    .bind(userId)
-    .all<{ file_path: string }>();
-  const r2KeysToDelete = Array.from(
-    new Set(
-      (uploads ?? [])
-        .map((r) => r.file_path)
-        .filter((k) => k && !preservedMediaKeys.has(k))
-    )
-  );
-
-  // Clean every non-cascading foreign key reference to users(id), then delete
-  // the user row (cascading sessions, messages, friendships, keys, statuses, etc.).
-  statements.push(
-    c.env.DB.prepare('DELETE FROM group_call_participants WHERE user_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM group_call_participants WHERE call_id IN (SELECT id FROM group_calls WHERE caller_id = ?1)').bind(userId),
-    c.env.DB.prepare('DELETE FROM group_calls WHERE caller_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM calls WHERE caller_id = ?1 OR receiver_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM group_messages WHERE sender_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM status_views WHERE viewer_id = ?1').bind(userId),
-    c.env.DB.prepare('UPDATE notifications SET actor_id = NULL WHERE actor_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM media_attachments WHERE uploader_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(userId)
-  );
-
-  await c.env.DB.batch(statements);
-
-  // Best-effort cleanup of R2 blobs now that DB ownership is gone.
-  for (let i = 0; i < r2KeysToDelete.length; i += 100) {
-    const chunk = r2KeysToDelete.slice(i, i + 100);
-    await Promise.allSettled([c.env.MEDIA.delete(chunk)]);
-  }
-
-  return c.json({ success: true });
 });
 
 export default auth;

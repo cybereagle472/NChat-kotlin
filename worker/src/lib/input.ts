@@ -9,10 +9,10 @@ export function exceedsTextLimits(body: Record<string, unknown>, limits: Record<
  * 'e2ee' sealed envelopes). Unknown types fail closed at the route — a
  * garbage type must never reach storage or a client's renderer.
  */
-export const DIRECT_MESSAGE_TYPES = new Set(['text', 'e2ee', 'image', 'video', 'voice', 'document', 'location', 'poll']);
+export const DIRECT_MESSAGE_TYPES = new Set(['text', 'e2ee', 'image', 'video', 'voice', 'document', 'location']);
 
 /** Group message types: the same set. A sealed one must also name its chain (routes/groups.ts). */
-export const GROUP_MESSAGE_TYPES = new Set(['text', 'e2ee', 'image', 'video', 'voice', 'document', 'location', 'poll']);
+export const GROUP_MESSAGE_TYPES = new Set(['text', 'e2ee', 'image', 'video', 'voice', 'document', 'location']);
 
 /** The id of a group chain: 16 bytes, as canonical base64. */
 export const CHAIN_ID_BYTES = 16;

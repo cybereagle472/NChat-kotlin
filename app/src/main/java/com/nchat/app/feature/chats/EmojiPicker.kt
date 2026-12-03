@@ -106,12 +106,11 @@ fun EmojiPickerPanel(
 ) {
     var group by remember { mutableStateOf(EMOJI_GROUPS.first()) }
 
-    val extra = NcTheme.extra
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(extra.surfaceElevated)
+            .background(Color(0xF2FFFFFF))
             .padding(NcSpace.sm)
     ) {
         Row(
@@ -125,7 +124,7 @@ fun EmojiPickerPanel(
                         .size(32.dp)
                         .clip(CircleShape)
                         .background(
-                            if (selected) extra.accentSurface else Color.Transparent
+                            if (selected) Color(0x1A8B5CF6) else Color.Transparent
                         )
                         .clickable { group = entry },
                     contentAlignment = Alignment.Center

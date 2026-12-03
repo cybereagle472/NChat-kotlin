@@ -7,45 +7,15 @@ import java.util.TimeZone
 /**
  * All timestamps in the app are epoch milliseconds. Formatting avoids java.time so the
  * app runs on API 24 without core library desugaring.
- *
- * **Which clock a time is written in is the phone's own answer**, exactly like WhatsApp: a phone
- * set to 12-hour shows `1:05 PM`, one set to 24-hour shows `13:05`, and the same stamp is written
- * the same way everywhere in the app. [followDeviceSetting] reads `Settings.System.TIME_12_24` and
- * is called on every start and resume, so flipping the phone's switch changes the app on the next
- * visit to it. Before 2026-11-30 the app always printed `13:05`, which the owner named in his
- * report ("it should not show the 13 o'clock after 12 o'clock").
- *
- * **Which timezone** is never a choice here: an epoch is an instant, and `Calendar.getInstance()`
- * formats it in the phone's current zone. That is what makes the same message read 09:00 on the
- * phone in Karachi and the matching local hour on a phone in London or New York.
  */
 object TimeFormat {
-
-    /**
-     * The phone's clock style. True until [followDeviceSetting] has run, which the app does before
-     * the first screen is drawn; 12-hour is the safer default for a wrong guess (a 24-hour reader
-     * understands `1:05 PM`, a 12-hour reader does not understand `13:05`).
-     */
-    @Volatile
-    var use24Hour: Boolean = false
-        internal set
-
-    /** Reads the phone's own 12/24-hour setting. Called from the activity, on start and resume. */
-    fun followDeviceSetting(context: android.content.Context) {
-        use24Hour = runCatching {
-            android.text.format.DateFormat.is24HourFormat(context)
-        }.getOrDefault(false)
-    }
 
     private const val MINUTE = 60_000L
     private const val HOUR = 3_600_000L
     private const val DAY = 86_400_000L
 
-    /** `14:07` on a 24-hour phone, `2:07 PM` on a 12-hour one. */
-    fun clock(timestamp: Long): String =
-        if (use24Hour) clock24(timestamp) else clock12(timestamp)
-
-    private fun clock24(timestamp: Long): String {
+    /** `14:07` style clock label. */
+    fun clock(timestamp: Long): String {
         val calendar = Calendar.getInstance().apply { timeInMillis = timestamp }
         val hour = calendar.get(Calendar.HOUR_OF_DAY)
         val minute = calendar.get(Calendar.MINUTE)
@@ -117,7 +87,7 @@ object TimeFormat {
     fun historyTimestamp(timestamp: Long, now: Long = System.currentTimeMillis()): String {
         val daysApart = dayDistance(timestamp, now)
         return when {
-            daysApart == 0L -> clock(timestamp)
+            daysApart == 0L -> clock12(timestamp)
             daysApart == 1L -> "Yesterday"
             daysApart < 7L -> weekday(timestamp)
             else -> "${monthShort(timestamp)} ${dayOfMonth(timestamp)}"

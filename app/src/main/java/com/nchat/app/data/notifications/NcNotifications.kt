@@ -58,13 +58,6 @@ class NcNotifications(
 ) {
 
     private val manager = NotificationManagerCompat.from(context)
-    private val system = context.getSystemService(android.app.NotificationManager::class.java)
-
-    /**
-     * The tones this phone rings with. NChat's own files, never the system default — a call used to
-     * ring with whatever the phone had picked, which is another app's sound (owner, 2026-11-30).
-     */
-    private val sounds = com.nchat.app.data.local.SoundSettings(context)
 
     /**
      * Chats whose pending notification is a mention.
@@ -217,28 +210,6 @@ class NcNotifications(
                 .putExtra(EXTRA_CALL_ID, callId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val answer = PendingIntent.getActivity(
-            context,
-            ("answer:$callId").hashCode(),
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(EXTRA_CALL_ID, callId)
-                putExtra(EXTRA_AUTO_ANSWER, true)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val fullScreen = PendingIntent.getActivity(
-            context,
-            ("fullscreen:$callId").hashCode(),
-            Intent(context, com.nchat.app.feature.calls.IncomingCallActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(EXTRA_CALL_ID, callId)
-                putExtra(EXTRA_CALLER_NAME, callerName)
-                putExtra(EXTRA_CALL_VIDEO, video)
-                if (avatarUrl != null) putExtra(EXTRA_CALL_AVATAR, avatarUrl)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
 
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_message)
@@ -247,15 +218,12 @@ class NcNotifications(
             .setContentText("Tap to answer in NChat")
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
             .setShowWhen(true)
             .setTimeoutAfter(CALL_NOTIFICATION_TIMEOUT_MS)
             .setContentIntent(openIntent(chatId = null, chatTitle = callerName, callId = callId))
-            .setFullScreenIntent(fullScreen, true)
             .addAction(R.drawable.ic_stat_message, "Decline", decline)
-            .addAction(R.drawable.ic_stat_message, "Answer", answer)
             .apply { if (avatar != null) setLargeIcon(avatar) }
 
         runCatching { manager.notify(CALL_TAG.hashCode() * 31 + callId.hashCode(), builder.build()) }
@@ -274,57 +242,6 @@ class NcNotifications(
     }
 
     /** Stops the ringing notification for [callId] (answered, declined, or ended). */
-    /**
-     * The ongoing-call line in the shade — a **plain notification**, not a foreground service.
-     *
-     * 1.0.82–1.0.85 tried to run calls inside a foreground service and, on a TECNO KD7 running
-     * Android 10, the platform closed the app twice over it (`startForegroundService` without a
-     * claim, and a claim refused). 1.0.76–1.0.81 had no service at all and called perfectly well on
-     * the same phone. So the call keeps the part that was actually useful — a visible line in the
-     * shade with an End action — and drops the part that was killing it: posting a notification
-     * carries no obligations and cannot raise a platform exception.
-     */
-    fun showOngoingCall(title: String, video: Boolean, callId: String) {
-        if (!canPost()) return
-        val channel = ensureCallChannel()
-        val open = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val end = PendingIntent.getBroadcast(
-            context,
-            1,
-            Intent(context, CallActionReceiver::class.java).setAction(CallActionReceiver.ACTION_END),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notification = NotificationCompat.Builder(context, channel)
-            .setSmallIcon(com.nchat.app.R.drawable.ic_stat_message)
-            .setColor(0xFF7C3AED.toInt())
-            .setContentTitle(if (video) "$title · video call" else "$title · voice call")
-            .setContentText("Ongoing call")
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setOngoing(true)
-            .setSilent(true)
-            .setShowWhen(false)
-            .setContentIntent(open)
-            .addAction(
-                com.nchat.app.R.drawable.ic_stat_message,
-                "End",
-                end
-            )
-            .build()
-        runCatching { system.notify(ONGOING_CALL_NOTIFICATION_ID, notification) }
-    }
-
-    fun cancelOngoingCall() {
-        runCatching { system.cancel(ONGOING_CALL_NOTIFICATION_ID) }
-    }
-
     fun cancelIncomingCall(callId: String) {
         runCatching { manager.cancel(CALL_TAG.hashCode() * 31 + callId.hashCode()) }
     }
@@ -445,22 +362,27 @@ class NcNotifications(
      * and because a user who silences "Requests and calls" should still be able to hear a call.
      */
     private fun ensureCallChannel(): String {
-        val id = "calls_r${sounds.ringtoneNumber()}"
+        val id = "calls"
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id
         val system = ContextCompat.getSystemService(context, NotificationManager::class.java) ?: return id
         if (system.getNotificationChannel(id) == null) {
+            val ringtone = runCatching {
+                android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+            }.getOrNull()
             system.createNotificationChannel(
                 NotificationChannel(id, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Ringing for voice and video calls"
                     enableVibration(true)
                     vibrationPattern = longArrayOf(0, 700, 500, 700)
-                    setSound(
-                        sounds.uri(sounds.ringtone.value),
-                        android.media.AudioAttributes.Builder()
-                            .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                    )
+                    if (ringtone != null) {
+                        setSound(
+                            ringtone,
+                            android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        )
+                    }
                     lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 }
             )
@@ -470,7 +392,7 @@ class NcNotifications(
 
     /** Channel for the non-message alerts (requests, groups, calls). */
     private fun ensureEventChannel(): String {
-        val id = "events_n${sounds.notificationNumber()}"
+        val id = "events"
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id
         val system = ContextCompat.getSystemService(context, NotificationManager::class.java) ?: return id
         if (system.getNotificationChannel(id) == null) {
@@ -478,34 +400,10 @@ class NcNotifications(
                 NotificationChannel(id, "Requests and calls", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Friend requests, group invites and incoming calls"
                     enableVibration(true)
-                    setSound(
-                        sounds.uri(sounds.notification.value),
-                        android.media.AudioAttributes.Builder()
-                            .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
-                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                    )
                 }
             )
         }
         return id
-    }
-
-    /**
-     * Deletes the sound-bearing channels so the next notification builds them again with the tone
-     * the user just picked. Android allows no in-place change of a channel's sound, so a tone switch
-     * has to be a rebuild; `messages` (the summary group) carries no sound and is left alone.
-     */
-    fun rebuildSoundChannels() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val system = ContextCompat.getSystemService(context, NotificationManager::class.java) ?: return
-        runCatching {
-            system.notificationChannels
-                .map { it.id }
-                .filter { it.startsWith("calls") || it.startsWith("events") || it.startsWith(CHAT_PREFIX) }
-                .forEach { runCatching { system.deleteNotificationChannel(it) } }
-        }
-        ensureChannels()
     }
 
     /**
@@ -516,7 +414,7 @@ class NcNotifications(
      * importance actually differs keeps the user's own channel tweaks intact in every other case.
      */
     private fun ensureChatChannel(chat: Chat): String {
-        val id = "$CHAT_PREFIX${chat.id}_n${sounds.notificationNumber()}"
+        val id = "$CHAT_PREFIX${chat.id}"
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id
         val system = ContextCompat.getSystemService(context, NotificationManager::class.java) ?: return id
         val wanted = if (chat.muted) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH
@@ -526,18 +424,7 @@ class NcNotifications(
             system.createNotificationChannel(
                 NotificationChannel(id, chat.title, wanted).apply {
                     description = "Messages in ${chat.title}"
-                    if (!chat.muted) {
-                        enableVibration(true)
-                        // The mute decision is the chat's; the tone is the user's. A muted chat
-                        // stays silent because IMPORTANCE_LOW drops the sound itself.
-                        setSound(
-                            sounds.uri(sounds.notification.value),
-                            android.media.AudioAttributes.Builder()
-                                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
-                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                .build()
-                        )
-                    }
+                    if (!chat.muted) enableVibration(true)
                 }
             )
         }
@@ -601,10 +488,6 @@ class NcNotifications(
     }
 
     private fun bodyOf(message: Message): String = when {
-        message.viewOnce && !message.viewedAt.isNullOrBlank() -> "Opened"
-        message.viewOnce && message.kind == MessageKind.Video -> "1️⃣ View-once video"
-        message.viewOnce -> "1️⃣ View-once photo"
-        message.kind == MessageKind.Poll -> com.nchat.app.data.model.parsePollSummary(message.text)?.let { "📊 Poll · ${it.question}" } ?: "📊 Poll"
         message.kind == MessageKind.Text -> message.text
         message.kind == MessageKind.Photo -> "📷 Photo"
         message.kind == MessageKind.Video -> "🎥 Video"
@@ -623,10 +506,6 @@ class NcNotifications(
 
         /** The call a notification was about, so tapping it re-opens the call screen. */
         const val EXTRA_CALL_ID = "com.nchat.app.extra.CALL_ID"
-        const val EXTRA_CALLER_NAME = "com.nchat.app.extra.CALLER_NAME"
-        const val EXTRA_CALL_VIDEO = "com.nchat.app.extra.CALL_VIDEO"
-        const val EXTRA_CALL_AVATAR = "com.nchat.app.extra.CALL_AVATAR"
-        const val EXTRA_AUTO_ANSWER = "com.nchat.app.extra.AUTO_ANSWER"
         const val EXTRA_CHAT_TITLE = "com.nchat.app.extra.CHAT_TITLE"
         const val KEY_REPLY = "com.nchat.app.extra.REPLY_TEXT"
 
@@ -637,8 +516,6 @@ class NcNotifications(
          * and no vibration — visible enough to be honest about what the app is doing, quiet
          * enough that it is not a notification anybody has to deal with.
          */
-        private const val ONGOING_CALL_NOTIFICATION_ID = 0x4E434143
-
         fun backgroundChannel(context: Context): String {
             val id = "background"
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id

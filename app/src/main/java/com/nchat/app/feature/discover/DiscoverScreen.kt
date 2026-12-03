@@ -82,18 +82,13 @@ private enum class DiscoverTab(val label: String, val icon: ImageVector) {
     Find("Find", Icons.Rounded.Search)
 }
 
-private val Violet: Color
-    @Composable get() = NcTheme.extra.accentText
-private val Slate800: Color
-    @Composable get() = NcTheme.extra.textPrimary
-private val Slate700: Color
-    @Composable get() = NcTheme.extra.textSecondary
-private val Slate500: Color
-    @Composable get() = NcTheme.extra.textTertiary
-private val Slate400: Color
-    @Composable get() = NcTheme.extra.textMuted
-private val Green600 = Color(0xFF22C55E)
-private val Amber700 = Color(0xFFF59E0B)
+private val Violet = Color(0xFF7C3AED)
+private val Slate800 = Color(0xFF1E293B)
+private val Slate700 = Color(0xFF334155)
+private val Slate500 = Color(0xFF64748B)
+private val Slate400 = Color(0xFF94A3B8)
+private val Green600 = Color(0xFF16A34A)
+private val Amber700 = Color(0xFFB45309)
 private val Red500 = Color(0xFFEF4444)
 
 /**
@@ -548,13 +543,12 @@ private fun SearchField(
     placeholder: String,
     onValueChange: (String) -> Unit
 ) {
-    val extra = NcTheme.extra
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(extra.glassFill)
-            .border(1.dp, extra.glassBorder, RoundedCornerShape(12.dp))
+            .background(Color(0xD9FFFFFF))
+            .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -677,13 +671,12 @@ private fun RequestCard(
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
-    val extra = NcTheme.extra
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(extra.rowFill)
-            .border(1.dp, extra.rowBorder, RoundedCornerShape(16.dp))
+            .background(Color(0xB3FFFFFF))
+            .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(16.dp))
             .padding(14.dp)
     ) {
         Row(
@@ -927,15 +920,14 @@ private fun GlassCard(
     onClick: () -> Unit,
     content: @Composable RowScope.() -> Unit
 ) {
-    val extra = NcTheme.extra
     val interaction = rememberPressSource()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .pressFeedback(interaction)
             .clip(RoundedCornerShape(16.dp))
-            .background(extra.rowFill)
-            .border(1.dp, extra.rowBorder, RoundedCornerShape(16.dp))
+            .background(Color(0xB3FFFFFF))
+            .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(16.dp))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -953,13 +945,12 @@ private fun GlassCard(
  */
 @Composable
 private fun LoadErrorCard(message: String, onRetry: () -> Unit) {
-    val extra = NcTheme.extra
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(extra.sectionFill)
-            .border(1.dp, extra.sectionBorder, RoundedCornerShape(16.dp))
+            .background(Color(0x99FFFFFF))
+            .border(1.dp, Color(0x99FFFFFF), RoundedCornerShape(16.dp))
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(NcSpace.sm)
@@ -973,14 +964,14 @@ private fun LoadErrorCard(message: String, onRetry: () -> Unit) {
         )
         Text(
             text = message,
-            color = extra.textTertiary,
+            color = Color(0xFF64748B),
             fontSize = 12.sp,
             textAlign = TextAlign.Center
         )
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(Brush.linearGradient(extra.brandGradient))
+                .background(Color(0xFF7C3AED))
                 .clickable(onClick = onRetry)
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
@@ -998,14 +989,13 @@ private fun EmptyCard(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
-    val extra = NcTheme.extra
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(if (actionLabel == null) 256.dp else 288.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(extra.sectionFill)
-            .border(1.dp, extra.sectionBorder, RoundedCornerShape(16.dp))
+            .background(Color(0x99FFFFFF))
+            .border(1.dp, Color(0x99FFFFFF), RoundedCornerShape(16.dp))
             .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -1091,8 +1081,7 @@ private fun UnfriendDialog(
                         this.alpha = alpha
                     }
                     .clip(RoundedCornerShape(20.dp))
-                    .background(NcTheme.extra.surfaceElevated)
-                    .border(1.dp, NcTheme.extra.glassBorder, RoundedCornerShape(20.dp))
+                    .background(Color(0xFAFFFFFF))
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -1100,7 +1089,7 @@ private fun UnfriendDialog(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(CircleShape)
-                        .background(NcTheme.extra.dangerSurface),
+                        .background(Color(0xFFFEE2E2)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1132,7 +1121,7 @@ private fun UnfriendDialog(
                             .weight(1f)
                             .height(44.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(NcTheme.extra.surfaceMuted)
+                            .background(Color(0xFFF1F5F9))
                             .clickable(onClick = onDismiss),
                         contentAlignment = Alignment.Center
                     ) {

@@ -42,7 +42,6 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NotificationsOff
-import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
@@ -108,12 +107,12 @@ fun ChatsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<Chat?>(null) }
     /*
-     * There is no error bar over this list any more, by the owner's decision of 2026-11-30: his
-     * screenshot of "Couldn't load your groups — timeout" over rows that were perfectly readable
-     * is the reason. Every row here is cached, so a refresh that fails costs nothing visible —
-     * `RemoteChatRepository.reload()` keeps the reason for the log and tries twice more on its
-     * own. The one thing worth saying is said by the home screen's "Waiting for network" pill.
+     * While the phone has no network the failed request is not news, and the red banner that
+     * reports it sits on top of a perfectly usable list of saved chats. The home screen's
+     * "Waiting for network" pill already says the one thing worth saying, so the banner is
+     * reserved for answers the server actually gave (a 500, a 401, a bad response).
      */
+    val deviceOnline by ServiceLocator.network.collectAsStateWithLifecycle()
     // Drafts: a chat with unsent text says so on its row, exactly like WhatsApp's red "Draft".
     val drafts by ServiceLocator.drafts.drafts.collectAsStateWithLifecycle()
     // Archive is device-side (`ArchivedStore`): the worker has no column for it.
@@ -140,6 +139,10 @@ fun ChatsScreen(
                 NcHeaderAction(Icons.Rounded.Settings, "Settings", onClick = onOpenSettings)
             }
         )
+
+        state.error?.takeIf { deviceOnline }?.let { message ->
+            SyncErrorBanner(message = message, onRetry = viewModel::retry)
+        }
 
         ChatFilterRow(filter = filter, onFilter = { filter = it })
 
@@ -327,8 +330,7 @@ private fun ArchivedRow(count: Int, onOpen: () -> Unit) {
             .fillMaxWidth()
             .padding(bottom = NcSpace.sm)
             .clip(RoundedCornerShape(16.dp))
-            .background(extra.rowFill)
-            .border(1.dp, extra.rowBorder, RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.7f))
             .clickable(onClick = onOpen)
             .padding(horizontal = NcSpace.md, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -457,8 +459,7 @@ private fun ArchivedChatsDialog(
         Column(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(extra.surfaceElevated)
-                .border(1.dp, extra.glassBorder, RoundedCornerShape(20.dp))
+                .background(Color.White)
                 .padding(vertical = NcSpace.md),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -872,13 +873,11 @@ private fun DeliveryTick(state: DeliveryState?) {
     val icon = when (state) {
         DeliveryState.Sending -> Icons.Rounded.Schedule
         DeliveryState.Sent -> Icons.Rounded.Check
-        DeliveryState.Delivered -> Icons.Rounded.DoneAll
         DeliveryState.Read -> Icons.Rounded.DoneAll
     }
     val description = when (state) {
         DeliveryState.Sending -> "Sending"
         DeliveryState.Sent -> "Sent"
-        DeliveryState.Delivered -> "Delivered"
         DeliveryState.Read -> "Read"
     }
     Icon(
@@ -897,7 +896,6 @@ private fun KindIcon(kind: MessageKind) {
         MessageKind.Voice -> Icons.Rounded.Mic
         MessageKind.Document -> Icons.Rounded.Description
         MessageKind.Location -> Icons.Rounded.LocationOn
-        MessageKind.Poll -> Icons.Rounded.Poll
         MessageKind.Text -> null
     }
     if (icon != null) {
@@ -910,3 +908,32 @@ private fun KindIcon(kind: MessageKind) {
     }
 }
 
+/**
+ * One line above the list when the last refresh failed.
+ *
+ * Without it a 401, a timeout and a genuinely empty account all look the same: an empty chat
+ * list. Tapping Retry re-runs the same load that built the screen.
+ */
+@Composable
+private fun SyncErrorBanner(message: String, onRetry: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = NcSpace.md, vertical = NcSpace.xs)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFFFFF1F2))
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = message,
+            color = Color(0xFFB91C1C),
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(onClick = onRetry) {
+            Text(text = "Retry", color = Color(0xFFB91C1C), fontSize = 11.sp)
+        }
+    }
+}

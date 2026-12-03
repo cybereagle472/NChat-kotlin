@@ -34,9 +34,12 @@ internal sealed interface TimelineItem {
     }
 
     /**
-     * One message this phone cannot show yet (see [lockedHere]), drawn in its own place in the
-     * thread. [messages] holds exactly one entry since 2026-11-30; it stays a list because the
-     * notice is written for a count and the shape costs nothing.
+     * A stretch of messages this phone cannot show (see [lockedHere]), told
+     * once. [messages] is never empty and is oldest first.
+     *
+     * The row is known by its newest message: older pages that arrive add to
+     * the stretch from above, and the list holds its place by a key that
+     * does not change when they do.
      */
     data class Locked(val messages: List<Message>) : TimelineItem {
         override val key: String = "locked-${messages.last().id}"
@@ -46,12 +49,13 @@ internal sealed interface TimelineItem {
 /**
  * [messages], oldest first, as the rows of the screen: a line where a day
  * begins ([dayLabel] names it), the marker before [firstUnreadId], and a
- * bubble for each message — a message this phone cannot show yet keeps its
- * own row and its own place, exactly as WhatsApp lists a message that is
- * still waiting for its key.
+ * bubble for each message — except that messages this phone cannot show
+ * which follow one another become one row, however many they are and
+ * whoever wrote them. A phone that is new to an account would otherwise
+ * show a wall of the same sentence where the history was.
  *
- * Such a row stands under the day its message was sent. What follows it
- * says its own day if that is another one, and names its sender again.
+ * Such a row stands under the day its first message was sent. What follows
+ * it says its own day if that is another one, and names its sender again.
  */
 internal fun buildTimeline(
     messages: List<Message>,
@@ -65,11 +69,10 @@ internal fun buildTimeline(
     var index = 0
     while (index < messages.size) {
         val message = messages[index]
-        // One row per message, waiting ones included. They used to be merged into a single notice
-        // — "3 messages can't be shown" — and the owner asked on 2026-11-30 for WhatsApp's shape
-        // instead: every message keeps its own place in the thread, wearing the same short
-        // sentence, and turns into the real message by itself when the key arrives.
-        val end = index + 1
+        var end = index + 1
+        if (message.lockedHere) {
+            while (end < messages.size && messages[end].lockedHere) end++
+        }
         val label = dayLabel(message.timestamp)
         val newDay = label != lastLabel
         if (newDay) {
@@ -81,9 +84,7 @@ internal fun buildTimeline(
             dividerPlaced = true
         }
         if (message.lockedHere) {
-            timeline += TimelineItem.Locked(listOf(message))
-            // The next bubble starts a sender run of its own: a waiting message has no author to
-            // group with.
+            timeline += TimelineItem.Locked(messages.subList(index, end).toList())
             previousAuthor = null
         } else {
             // Avatar only on the first bubble of a sender run (or after a day separator).

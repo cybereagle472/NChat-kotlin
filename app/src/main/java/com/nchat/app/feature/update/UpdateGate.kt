@@ -248,7 +248,7 @@ fun StartupUpdateGate(modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
-                    .background(NcTheme.extra.sectionFill)
+                    .background(Color.White)
                     .weight(1f)
                     .padding(NcSpace.md)
                     .verticalScroll(rememberScrollState())

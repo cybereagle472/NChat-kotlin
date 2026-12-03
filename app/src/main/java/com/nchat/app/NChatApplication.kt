@@ -3,7 +3,6 @@ package com.nchat.app
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
-import com.nchat.app.core.diagnostics.ExitReasons
 import com.nchat.app.core.util.CrashLog
 import com.nchat.app.data.ServiceLocator
 
@@ -25,67 +24,6 @@ class NChatApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
-        // A process can die below Java (a native crash inside libwebrtc, an ANR, the low-memory
-        // killer) and then nothing of ours runs. Android keeps that record; this hands it to the
-        // crash screen, so "it just closed" becomes a reason and a time.
-        com.nchat.app.core.diagnostics.CallTrace.install(this)
-        runCatching {
-            ExitReasons.takeUnreported(this)?.let { report ->
-                CrashLog.noteText("previous exit", report.text)
-                /*
-                 * A native death during a call is the one failure the app cannot catch, so it is
-                 * answered by remembering it: this phone's WebRTC gets software video and a
-                 * delayed camera from now on (see CallSafeMode), and the report says which step it
-                 * died on, because CallTrace persisted them before the process went away.
-                 */
-                if (report.native && com.nchat.app.core.diagnostics.CallTrace.wasCallRunning()) {
-                    com.nchat.app.data.calls.CallSafeMode.enable(
-                        this,
-                        "WebRTC crashed natively during a call on this phone"
-                    )
-                }
-                com.nchat.app.core.diagnostics.CallTrace.callEnded()
-            }
-        }
-        /*
-         * Android 10 and older have no `ApplicationExitInfo`, so the block above never runs there —
-         * and that is the phone this matters on: 1.0.86 died in a call and the crash screen was empty,
-         * the clipboard had nothing to copy. The breadcrumbs CallTrace writes as each step happens
-         * survive a native abort, so this is the only place that can turn "it closed" into "it closed
-         * while opening the camera" on those versions. Nothing is sent anywhere.
-         */
-        runCatching {
-            val trace = com.nchat.app.core.diagnostics.CallTrace
-            if (trace.wasCallRunning() && CrashLog.read(this) == null) {
-                CrashLog.noteText(
-                    "The app ended during a call",
-                    "No Java error was recorded, so the process was ended by native code or by the " +
-                        "system, not by a Kotlin exception.\n\n" +
-                        "android: ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})\n" +
-                        "device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n\n" +
-                        "steps before it ended:\n" +
-                        (trace.lastSteps() ?: "(none recorded)")
-                )
-                com.nchat.app.data.calls.CallSafeMode.enable(
-                    this,
-                    "the app ended during a call on this phone"
-                )
-                /*
-                 * Which call was it? The trace's first line carries it (`dial: preparing X (video=true)`),
-                 * and a death inside the engine's own initialisation on a video call means this phone
-                 * cannot build the video half — EGL and the codec factories — without being ended by
-                 * native code. Video then falls back to voice instead of being tried again and again.
-                 */
-                val steps = trace.lastSteps().orEmpty()
-                if (steps.contains("video=true") && steps.contains("engine: start")) {
-                    com.nchat.app.data.calls.CallSafeMode.disableVideo(
-                        this,
-                        "a video call ended the app inside media setup"
-                    )
-                }
-            }
-            trace.callEnded()
-        }
         ServiceLocator.init(this)
         // End-to-end encryption: confirm this phone's public keys with the server. Somebody
         // who was already signed in when this version arrived registers here for the first

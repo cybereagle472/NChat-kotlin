@@ -67,16 +67,12 @@ private enum class HistoryFilter(val label: String) {
     Missed("Missed")
 }
 
-private val Violet: Color
-    @Composable get() = NcTheme.extra.accentText
-private val Slate800: Color
-    @Composable get() = NcTheme.extra.textPrimary
-private val Slate600: Color
-    @Composable get() = NcTheme.extra.textSecondary
-private val Slate500: Color
-    @Composable get() = NcTheme.extra.textTertiary
-private val Blue600 = Color(0xFF3B82F6)
-private val Green600 = Color(0xFF22C55E)
+private val Violet = Color(0xFF7C3AED)
+private val Slate800 = Color(0xFF1E293B)
+private val Slate600 = Color(0xFF475569)
+private val Slate500 = Color(0xFF64748B)
+private val Blue600 = Color(0xFF2563EB)
+private val Green600 = Color(0xFF16A34A)
 private val Red500 = Color(0xFFEF4444)
 private val Red600 = Color(0xFFDC2626)
 
@@ -228,15 +224,14 @@ private fun HistoryRow(
     val interaction = rememberPressSource()
     val duration = call.durationLabel?.takeIf { it.isNotBlank() }
 
-    val extra = NcTheme.extra
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 76.dp)
             .pressFeedback(interaction)
             .clip(RoundedCornerShape(16.dp))
-            .background(extra.rowFill)
-            .border(1.dp, extra.rowBorder, RoundedCornerShape(16.dp))
+            .background(Color(0xB3FFFFFF))
+            .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(16.dp))
             .clickable(interactionSource = interaction, indication = null, onClick = onOpenProfile)
             .padding(horizontal = NcSpace.md, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -418,14 +413,13 @@ private fun HistoryAction(icon: ImageVector, label: String, onClick: () -> Unit)
 
 @Composable
 private fun EmptyHistory() {
-    val extra = NcTheme.extra
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(256.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(extra.sectionFill)
-            .border(1.dp, extra.sectionBorder, RoundedCornerShape(16.dp))
+            .background(Color(0x99FFFFFF))
+            .border(1.dp, Color(0x99FFFFFF), RoundedCornerShape(16.dp))
             .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -462,7 +456,6 @@ private fun directionIcon(call: CallRecord): ImageVector = when {
     else -> Icons.Rounded.CallReceived
 }
 
-@Composable
 private fun directionColor(call: CallRecord): Color = when {
     call.missed -> Red500
     call.isOutgoing -> Violet

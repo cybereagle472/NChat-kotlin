@@ -3,19 +3,7 @@ name: Build NChat APK
 on:
   push:
     branches: [main, 'arena/**']
-    paths:
-      - 'app/**'
-      - 'build.gradle'
-      - 'settings.gradle'
-      - 'gradle.properties'
-      - 'version.json'
-      - '.github/workflows/build-apk.yaml'
-      - '.github/scripts/**'
   workflow_dispatch:
-
-concurrency:
-  group: build-apk-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: write
@@ -88,8 +76,6 @@ jobs:
           python3 .github/scripts/verify_release_apk.py /tmp/nchat-badging.txt /tmp/nchat-signers.txt version.json
           # What shrinking left in, and what it took out: see the script.
           python3 .github/scripts/release_contents.py "$APK"
-          # Android 15/16 native crash source: a 64-bit library that is not 16 KB page aligned.
-          python3 .github/scripts/apk_native_alignment.py "$APK"
           } 2>&1 | tee -a /tmp/gradle-build.log
       - name: Capture build log on failure
         if: failure()
@@ -104,10 +90,6 @@ jobs:
               echo "(there is no build log: the job failed before the first step that writes one)"
             fi
           } > .ci/last-failure.log
-          # On a pull request `GITHUB_REF_NAME` is "125/merge", which is not a branch: every push
-          # was refused four times and the failure log never arrived. That is why PR failures were
-          # invisible and had to be guessed at — the head branch is the real target.
-          TARGET_REF="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           git config user.name "nchat-ci"
           git config user.email "ci@nchat.local"
           git add -f .ci/last-failure.log
@@ -115,7 +97,7 @@ jobs:
           # A failed emulator job may have committed its own log in the meantime, and then the
           # branch is no longer where this job found it: fetch, put this commit on top, try again.
           for attempt in 1 2 3 4; do
-            if git pull --rebase -X theirs origin "$TARGET_REF" && git push origin "HEAD:$TARGET_REF"; then break; fi
+            if git pull --rebase -X theirs origin "$GITHUB_REF_NAME" && git push origin "HEAD:$GITHUB_REF_NAME"; then break; fi
             sleep 7
           done
       - name: Read release metadata
@@ -132,23 +114,13 @@ jobs:
           PY
       - name: Prepare stable APK filename
         run: cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/nchat-ui-lab.apk
-      # No `upload-artifact` step on purpose.
-      #
-      # The APK leaves this job as a release asset (and as a Cloudflare R2 object); the artifact
-      # copy was a third, redundant 25 MB that counted against the account's Actions storage. When
-      # that storage filled up, this step failed *after* the tests had passed and turned a healthy
-      # build into a red one — the worst kind of failure, because it says nothing about the code.
-      - name: Publish release to Cloudflare R2
-        if: github.ref == 'refs/heads/main'
-        env:
-          NCHAT_API_BASE: ${{ vars.NCHAT_API_BASE || secrets.NCHAT_API_BASE }}
-          NCHAT_RELEASE_SECRET: ${{ secrets.NCHAT_RELEASE_SECRET || secrets.RELEASE_UPLOAD_SECRET }}
-        run: |
-          if [ -z "$NCHAT_RELEASE_SECRET" ]; then
-            echo "::notice title=Cloudflare release publish skipped::Set the NCHAT_RELEASE_SECRET (or RELEASE_UPLOAD_SECRET) repository secret matching RELEASE_UPLOAD_SECRET on Cloudflare to publish signed APKs directly to your Cloudflare server."
-            exit 0
-          fi
-          python3 .github/scripts/publish_cf_release.py version.json app/build/outputs/apk/release/nchat-ui-lab.apk
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NChat-release
+          path: app/build/outputs/apk/release/nchat-ui-lab.apk
+          if-no-files-found: error
+          retention-days: 30
       - name: Publish latest release asset
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
