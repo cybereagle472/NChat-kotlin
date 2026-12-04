@@ -1184,11 +1184,15 @@ private fun WallpaperTile(
  */
 @Composable
 fun BackupPane(onBack: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val backup = ServiceLocator.chatBackup
     val scope = rememberCoroutineScope()
     var passphrase by remember { mutableStateOf("") }
     var repeated by remember { mutableStateOf("") }
     var restorePassphrase by remember { mutableStateOf("") }
+    var automaticPassphrase by remember { mutableStateOf("") }
+    var automaticRepeated by remember { mutableStateOf("") }
+    var automaticNotice by remember { mutableStateOf<String?>(null) }
     var shown by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
     var saveNotice by remember { mutableStateOf<String?>(null) }
@@ -1257,6 +1261,33 @@ fun BackupPane(onBack: () -> Unit) {
                     lineHeight = 17.sp,
                     modifier = Modifier.padding(14.dp)
                 )
+            }
+        }
+
+        item(key = "automatic") {
+            PaneSection(title = "Automatic daily backup") {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    BackupNote("NChat keeps one encrypted backup in Download/NChat/Backups. It is saved separately for this account and remains on the phone if NChat is uninstalled. Android runs the daily backup when it can; keep the passphrase safe because NChat cannot recover it.")
+                    PassphraseField("Backup passphrase", automaticPassphrase, shown, busy == null) { automaticPassphrase = it }
+                    PassphraseField("The same passphrase again", automaticRepeated, shown, busy == null) { automaticRepeated = it }
+                    PaneButton(label = "Turn on daily backup", modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                        val account = ServiceLocator.tokens.userId
+                        val problem = BackupText.passphraseProblem(automaticPassphrase, automaticRepeated)
+                        automaticNotice = when {
+                            !ServiceLocator.tokens.signedIn.value || account.isNullOrBlank() -> "Sign in before setting up automatic backup."
+                            problem != null -> problem
+                            else -> try {
+                                com.nchat.app.data.backup.AutomaticBackupWorker.enable(
+                                    context, account, automaticPassphrase
+                                )
+                                automaticPassphrase = ""
+                                automaticRepeated = ""
+                                "Daily encrypted backup is on. Find it in Download/NChat/Backups."
+                            } catch (_: Throwable) { "Automatic backup could not be enabled on this device." }
+                        }
+                    }
+                    automaticNotice?.let { BackupNotice(it) }
+                }
             }
         }
 
