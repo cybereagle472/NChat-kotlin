@@ -1,4 +1,4 @@
-run: 47287713181
+run: 47289992065
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -79,9 +79,10 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/ncha
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/LenientString.kt:46:36 This declaration needs opt-in. Its usage should be marked with '@kotlinx.serialization.ExperimentalSerializationApi' or '@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)'
 
 > Task :app:compileDebugJavaWithJavac
-> Task :app:bundleDebugClassesToRuntimeJar
 > Task :app:bundleDebugClassesToCompileJar
+> Task :app:bundleDebugClassesToRuntimeJar
 > Task :app:processDebugJavaRes
+
 > Task :app:compileDebugUnitTestKotlin
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/contract/CallMaturityTest.kt:15:52 Type mismatch: inferred type is String? but String was expected
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/contract/CallStartupSafetyTest.kt:19:52 Type mismatch: inferred type is String? but String was expected
@@ -95,7 +96,7 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/ncha
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/local/PhoneFilesTest.kt:22:9 Unsafe use of a nullable receiver of type File?
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AccountOnPhoneTest.kt:152:13 Unsafe use of a nullable receiver of type File?
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/data/repository/AccountOnPhoneTest.kt:264:13 Unsafe use of a nullable receiver of type File?
-w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/chats/ChatSoundAndBackdropTest.kt:23:52 Type mismatch: inferred type is String? but String was expected
+w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/chats/ChatSoundAndBackdropTest.kt:25:52 Type mismatch: inferred type is String? but String was expected
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/chats/ChatUiRulesTest.kt:30:52 Type mismatch: inferred type is String? but String was expected
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/profile/UsernameRulesTest.kt:19:52 Type mismatch: inferred type is String? but String was expected
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/settings/SettingsPrivacyGuardTest.kt:14:52 Type mismatch: inferred type is String? but String was expected
@@ -108,16 +109,13 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/ncha
 
 > Task :app:testDebugUnitTest
 
-com.nchat.app.contract.CallStartupSafetyTest > theSoundsOfAChatAreEventsAndTheSoundsOfACallAreReasons FAILED
-    java.lang.AssertionError at CallStartupSafetyTest.kt:350
-
 com.nchat.app.feature.chats.ChatSoundAndBackdropTest > anOpenChatPopsOncePerArrivalAndOnceForYourOwnMessage FAILED
-    java.lang.AssertionError at ChatSoundAndBackdropTest.kt:90
+    java.lang.AssertionError at ChatSoundAndBackdropTest.kt:92
 
-609 tests completed, 2 failed
+609 tests completed, 1 failed
 
 > Task :app:testDebugUnitTest FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796368628650.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796369655002.json
 
 FAILURE: Build failed with an exception.
 
@@ -290,5 +288,5 @@ Caused by: org.gradle.api.internal.exceptions.MarkedVerificationException: There
 	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:47)
 
 
-BUILD FAILED in 3m 50s
+BUILD FAILED in 2m 54s
 24 actionable tasks: 20 executed, 4 from cache
