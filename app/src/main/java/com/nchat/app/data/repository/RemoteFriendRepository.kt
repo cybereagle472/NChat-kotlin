@@ -67,6 +67,8 @@ class RemoteFriendRepository(
 
     private val _searchError = MutableStateFlow<String?>(null)
     override val searchError: StateFlow<String?> = _searchError.asStateFlow()
+    private val _searchLoading = MutableStateFlow(false)
+    override val searchLoading: StateFlow<Boolean> = _searchLoading.asStateFlow()
 
     /** In-flight search, so a fast typist never sees an older answer beat a newer one. */
     private var searchJob: Job? = null
@@ -123,6 +125,8 @@ class RemoteFriendRepository(
                 _friends.value = emptyList()
                 _searchResults.value = emptyList()
                 _searchError.value = null
+                searchJob?.cancel()
+                _searchLoading.value = false
                 _blockedPeople.value = emptyList()
                 _blockedIds.value = emptySet()
                 _graphError.value = null
@@ -352,6 +356,7 @@ class RemoteFriendRepository(
         searchJob?.cancel()
         _searchResults.value = emptyList()
         _searchError.value = null
+        _searchLoading.value = term.isNotEmpty()
         if (term.isEmpty()) return
         searchJob = scope.launch {
             delay(250)
@@ -369,6 +374,7 @@ class RemoteFriendRepository(
                 _searchResults.value = emptyList()
                 _searchError.value = "Couldn't search people — ${error.describeAction()}"
             }
+            _searchLoading.value = false
         }
     }
 
@@ -587,7 +593,8 @@ class RemoteFriendRepository(
         isOnline = isOnline,
         relation = relation,
         lastSeenAt = isoMillis(lastSeen).takeIf { it > 0L },
-        requestedAt = requestedAt
+        requestedAt = requestedAt,
+        deleted = deleted
     )
 
     private fun UserDto.displayName(): String =

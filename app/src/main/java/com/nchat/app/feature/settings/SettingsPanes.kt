@@ -1698,7 +1698,7 @@ fun AccountSecurityPane(onBack: () -> Unit) {
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Permanently deletes your NChat account, profile, messages, uploaded files, and encryption keys on this phone. This cannot be undone.",
+                        text = "Permanently deletes your account and profile, and erases NChat data and encryption keys from this phone. Other people keep their messages, shown as from a deleted account. This cannot be undone.",
                         color = PaneBody,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -1739,7 +1739,7 @@ fun AccountSecurityPane(onBack: () -> Unit) {
             text = {
                 Column {
                     Text(
-                        text = "Enter your password to confirm. Your account, direct messages, and encryption keys will be erased and cannot be recovered.",
+                        text = "Enter your password to confirm. Your account and NChat data on this phone will be erased and cannot be recovered. Other people keep their messages, shown as from a deleted account.",
                         fontSize = 13.sp,
                         color = PaneBody,
                         modifier = Modifier.padding(bottom = 12.dp)
@@ -1785,7 +1785,6 @@ fun AccountSecurityPane(onBack: () -> Unit) {
                             when (val res = auth.deleteAccount(deletePassword)) {
                                 is AuthResult.Success -> {
                                     showDeleteDialog = false
-                                    NcToaster.show("Account deleted")
                                 }
                                 is AuthResult.Failure -> {
                                     deleteError = res.message

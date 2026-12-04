@@ -124,6 +124,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nchat.app.network.MediaFiles
@@ -393,6 +394,37 @@ fun ConversationScreen(
         (roster + friends).filter { it.isNotBlank() }.distinct()
     }
     val isGroupChat = chat?.isGroup == true || group != null
+    // A direct profile check also covers old conversations whose peer is no longer a friend.
+    // Failures leave the last known state alone: offline is not evidence of deletion.
+    var checkedDeleted by remember(chatId) { mutableStateOf<Boolean?>(null) }
+    var checkedPeer by remember(chatId) { mutableStateOf(false) }
+    var resumeVersion by remember(chatId) { mutableStateOf(0) }
+    DisposableEffect(lifecycleOwner, chatId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeVersion++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(chatId, isGroupChat, resumeVersion, deviceOnline) {
+        if (!isGroupChat) {
+            ServiceLocator.friendRepository.refresh()
+            while (true) {
+                try {
+                    ServiceLocator.api.user(chatId).profile?.let { checkedDeleted = it.deleted }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Keep the last confirmed state on network or authorization errors.
+                } finally {
+                    checkedPeer = true
+                }
+                delay(30_000)
+                if (lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED) break
+            }
+        }
+    }
+    val peerDeleted = !isGroupChat && (checkedDeleted ?: (friendGraph.firstOrNull { it.id == chatId }?.deleted == true))
     // Group chats name who is typing; direct chats keep the anonymous "typing…" label.
     // The name comes from the event's `sender_id`, resolved against the roster — it used to be
     // guessed from whoever spoke last, which credited the wrong person most of the time.
@@ -417,6 +449,7 @@ fun ConversationScreen(
     var pendingKind by remember { mutableStateOf<MessageKind?>(null) }
     var preview by remember { mutableStateOf<PendingMedia?>(null) }
     fun deliverPicked(uri: Uri, kind: MessageKind, viewOnce: Boolean, caption: String?) {
+        if (peerDeleted) return
         if (kind == MessageKind.Video) {
             // A camera clip is far larger than an attachment may be. It is re-encoded first —
             // which takes a while, so the bubble appears now and the work goes on behind it.
@@ -532,6 +565,7 @@ fun ConversationScreen(
     // Its own scope: `scope` below is declared after the pickers, and this needs one now.
     val locationScope = rememberCoroutineScope()
     fun shareLocation() {
+        if (peerDeleted) return
         NcToaster.show("Finding your location…")
         locationScope.launch {
             val point = com.nchat.app.core.util.Locator.current(context)
@@ -645,8 +679,9 @@ fun ConversationScreen(
         ) {
             if (selection.isEmpty()) {
                 ConversationHeader(
-                    chatTitle = chatTitle,
+                    chatTitle = if (peerDeleted) "Deleted account" else chatTitle,
                     chat = chat,
+                    peerDeleted = peerDeleted,
                     groupMemberCount = group?.memberCount,
                     lastSeenAt = friendGraph.firstOrNull { it.id == chatId }?.lastSeenAt,
                     typingMember = typingMember,
@@ -773,14 +808,14 @@ fun ConversationScreen(
                             val onMediaClick = remember(message.id) {
                                 { mediaViewer = message }
                             }
-                            val onRetrySend = remember(message.id) {
-                                { viewModel.onRetrySend(message.id) }
+                            val onRetrySend = remember(message.id, peerDeleted) {
+                                { if (!peerDeleted) viewModel.onRetrySend(message.id) }
                             }
-                            val onSwipeReply = remember(message.id) {
-                                { viewModel.quote(message.id) }
+                            val onSwipeReply = remember(message.id, peerDeleted) {
+                                { if (!peerDeleted) viewModel.quote(message.id) }
                             }
-                            val onQuickReact = remember(message.id) {
-                                { viewModel.reactTo(message.id, "\u2764\uFE0F") }
+                            val onQuickReact = remember(message.id, peerDeleted) {
+                                { if (!peerDeleted) viewModel.reactTo(message.id, "\u2764\uFE0F") }
                             }
                             val onToggleSelect = remember(message.id) {
                                 { viewModel.toggleSelection(message.id) }
@@ -821,14 +856,14 @@ fun ConversationScreen(
                                     myUserId = myUserId,
                                     onLoadPoll = { id -> viewModel.onLoadPoll(id) },
                                     onVotePoll = { id, indices ->
-                                        scope.launch {
+                                        if (!peerDeleted) scope.launch {
                                             viewModel.onVotePoll(id, indices).onFailure { err ->
                                                 NcToaster.show(err.message ?: "Could not record vote")
                                             }
                                         }
                                     },
                                     onClosePoll = { id ->
-                                        scope.launch {
+                                        if (!peerDeleted) scope.launch {
                                             viewModel.onClosePoll(id).onSuccess {
                                                 NcToaster.show("Poll closed")
                                             }.onFailure { err ->
@@ -841,7 +876,7 @@ fun ConversationScreen(
                         }
                     }
                 }
-                if (chat?.isTyping == true) {
+                if (!peerDeleted && chat?.isTyping == true) {
                     item(key = "typing") {
                         Row(
                             modifier = Modifier
@@ -878,7 +913,9 @@ fun ConversationScreen(
             }
             }
 
-            if (selection.isNotEmpty()) {
+            if (peerDeleted) {
+                DeletedAccountBar()
+            } else if (selection.isNotEmpty()) {
                 // Selection actions live in the header; hide the composer without duplicating them.
             } else if (isBlocked) {
                 BlockedComposerBar(
@@ -985,8 +1022,9 @@ fun ConversationScreen(
         MessageActionMenu(
             anchor = anchors[activeMessageId],
             showCopy = activeMessage.text.isNotBlank() && !activeMessage.deleted,
-            showReply = !activeMessage.deleted,
-            showEdit = canEditMessage(activeMessage, isGroupChat),
+            showReply = !peerDeleted && !activeMessage.deleted,
+            showReactions = !peerDeleted,
+            showEdit = !peerDeleted && canEditMessage(activeMessage, isGroupChat),
             onEdit = {
                 editing = activeMessage
                 viewModel.onSelectMessage(null)
@@ -1092,7 +1130,7 @@ fun ConversationScreen(
             )
         }
 
-        if (profileOpen) {
+        if (profileOpen && !peerDeleted) {
             ProfileViewScreen(
                 name = chatTitle,
                 id = if (chat?.isGroup == true) "" else chatId,
@@ -1126,7 +1164,9 @@ fun ConversationScreen(
          * machine lives in `CallRepository` and the overlay is drawn once by `HomeRoot`.
          */
         callKind?.let { kind ->
-            if (chat?.isGroup == true || group != null) {
+            if (peerDeleted) {
+                LaunchedEffect(kind) { callKind = null }
+            } else if (isGroupChat) {
                 // A group call is a mesh: `startGroupCall` creates it on the server, joins it and
                 // offers to everybody already there. Video is one small camera shared by every
                 // peer connection — see GroupCallSession.
@@ -1141,7 +1181,7 @@ fun ConversationScreen(
                         )
                     }
                 }
-            } else {
+            } else if (checkedPeer) {
                 LaunchedEffect(kind) {
                     val video = kind == CallKind.Video
                     callKind = null
@@ -1176,7 +1216,7 @@ fun ConversationScreen(
         )
     }
 
-    reactionTargetId?.let { targetId ->
+    reactionTargetId?.takeIf { !peerDeleted }?.let { targetId ->
         val target = messages.firstOrNull { it.id == targetId }
         ReactionPickerSheet(
             reactedEmojis = target?.reactions
@@ -1202,7 +1242,7 @@ fun ConversationScreen(
         )
     }
 
-    preview?.let { picked ->
+    preview?.takeIf { !peerDeleted }?.let { picked ->
         Dialog(
             onDismissRequest = { preview = null },
             properties = DialogProperties(
@@ -1249,7 +1289,7 @@ fun ConversationScreen(
                 optionsOpen = false
                 encryptionOpen = true
             },
-            onDisappearing = if (isGroupChat) null else {
+            onDisappearing = if (isGroupChat || peerDeleted) null else {
                 {
                     optionsOpen = false
                     disappearingOpen = true
@@ -1282,7 +1322,7 @@ fun ConversationScreen(
         )
     }
 
-    if (createPollOpen) {
+    if (createPollOpen && !peerDeleted) {
         CreatePollDialog(
             creating = creatingPoll,
             onCreate = { question, options, allowMultiple ->
@@ -1405,7 +1445,7 @@ fun ConversationScreen(
         )
     }
 
-    editing?.let { message ->
+    editing?.takeIf { !peerDeleted }?.let { message ->
         EditMessageDialog(
             original = message,
             onDismiss = { editing = null },
@@ -1999,6 +2039,7 @@ private fun ConversationHeader(
     chatTitle: String,
     chat: Chat?,
     groupMemberCount: Int?,
+    peerDeleted: Boolean,
     lastSeenAt: Long?,
     typingMember: String?,
     onBack: () -> Unit,
@@ -2008,8 +2049,9 @@ private fun ConversationHeader(
     /** The device has no internet right now — see `NetworkMonitor`. */
     offline: Boolean = false
 ) {
-    val isActivity = !offline && (typingMember != null || chat?.isTyping == true)
+    val isActivity = !peerDeleted && !offline && (typingMember != null || chat?.isTyping == true)
     val status = when {
+        peerDeleted -> ""
         // No radio: nothing on screen is live, and saying "online" would be a guess from
         // whatever the last refresh said. WhatsApp says this same thing in the header.
         offline -> "waiting for network"
@@ -2052,15 +2094,15 @@ private fun ConversationHeader(
                 // pushed the action buttons out of the window instead of truncating the title.
                 .weight(1f)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onOpenProfile)
+                .then(if (peerDeleted) Modifier else Modifier.clickable(onClick = onOpenProfile))
                 .padding(end = NcSpace.xs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
         ) {
         NcAvatar(
             name = chatTitle,
-            emoji = chat?.avatarEmoji,
-            imageUrl = chat?.avatarUrl,
+            emoji = if (peerDeleted) null else chat?.avatarEmoji,
+            imageUrl = if (peerDeleted) null else chat?.avatarUrl,
             size = 40.dp,
             onGradient = true
         )
@@ -2099,8 +2141,10 @@ private fun ConversationHeader(
          * cut to "NC...". Search is in the ⋮ sheet now, where it costs nothing until it is
          * wanted, which is where WhatsApp keeps it too.
          */
-        HeaderAction(Icons.Rounded.Videocam, "Video call", onClick = { onStartCall(true) })
-        HeaderAction(Icons.Rounded.Call, "Voice call", onClick = { onStartCall(false) })
+        if (!peerDeleted) {
+            HeaderAction(Icons.Rounded.Videocam, "Video call", onClick = { onStartCall(true) })
+            HeaderAction(Icons.Rounded.Call, "Voice call", onClick = { onStartCall(false) })
+        }
         HeaderAction(Icons.Rounded.MoreVert, "More options", onClick = onOptions)
     }
 }
@@ -2441,6 +2485,17 @@ private fun HeaderAction(
  * Telegram and Messenger all behave this way). New messages from them are held back by
  * [com.nchat.app.data.repository.RemoteChatRepository] and reappear on the next load.
  */
+@Composable
+private fun DeletedAccountBar() {
+    Text(
+        text = "This account was deleted",
+        color = NcTheme.extra.textSecondary,
+        fontSize = 13.sp,
+        modifier = Modifier.fillMaxWidth().background(NcTheme.extra.surfaceElevated)
+            .padding(horizontal = NcSpace.lg, vertical = NcSpace.md)
+    )
+}
+
 @Composable
 private fun BlockedComposerBar(name: String, onUnblock: () -> Unit) {
     val extra = NcTheme.extra

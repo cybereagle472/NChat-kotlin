@@ -88,6 +88,7 @@ fun MessageActionMenu(
     showCopy: Boolean,
     showReply: Boolean,
     showEdit: Boolean = false,
+    showReactions: Boolean = true,
     onEdit: () -> Unit = {},
     onDismiss: () -> Unit,
     onReact: (String) -> Unit,
@@ -135,7 +136,7 @@ fun MessageActionMenu(
                 (if (showReply) 1 else 0) +
                 (if (showCopy) 1 else 0) +
                 (if (showEdit) 1 else 0)
-            val estimatedHeight = 55.dp + (rowCount * 38).dp + 76.dp
+            val estimatedHeight = (if (showReactions) 55.dp else 0.dp) + (rowCount * 38).dp + 76.dp
 
             val anchorCenterX = anchor?.let { with(density) { it.center.x.toDp() } } ?: (maxWidth / 2)
             val anchorTop = anchor?.let { with(density) { it.top.toDp() } }
@@ -177,12 +178,14 @@ fun MessageActionMenu(
                         .background(extra.surfaceElevated)
                         .border(1.dp, extra.glassBorder, RoundedCornerShape(16.dp))
                 ) {
-                    ReactionStrip(
-                        onReact = onReact,
-                        reactedEmojis = reactedEmojis,
-                        onShowAllReactions = onShowAllReactions
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = extra.divider)
+                    if (showReactions) {
+                        ReactionStrip(
+                            onReact = onReact,
+                            reactedEmojis = reactedEmojis,
+                            onShowAllReactions = onShowAllReactions
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = extra.divider)
+                    }
                     /*
                      * WhatsApp's options, arranged its own way.
                      *

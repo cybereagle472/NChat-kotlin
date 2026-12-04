@@ -541,7 +541,8 @@ data class Friend(
     val mutualFriends: Int = 0,
     val relation: FriendRelation = FriendRelation.None,
     val lastSeenAt: Long? = null,
-    val requestedAt: Long? = null
+    val requestedAt: Long? = null,
+    val deleted: Boolean = false
 ) {
     /** Convenience used by the groups picker, which only cares about pending invites. */
     val requestIncoming: Boolean get() = relation == FriendRelation.Incoming
