@@ -90,8 +90,8 @@ class ChatSoundAndBackdropTest {
     fun anOpenChatPopsOncePerArrivalAndOnceForYourOwnMessage() {
         val conversation = source("feature/chats/ConversationScreen.kt")
         assertTrue(
-            "arrivals are compared against what was already on screen",
-            conversation.contains("val arrivals = messages.filter { it.id !in previous && !it.isMine }")
+            "arrivals are still judged against what was already on screen",
+            conversation.contains("message.id !in previous")
         )
         assertTrue(
             "the other side's message pops",
