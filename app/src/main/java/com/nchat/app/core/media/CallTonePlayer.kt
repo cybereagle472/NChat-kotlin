@@ -85,7 +85,7 @@ object CallTonePlayer {
                 probe.release()
                 length
             }
-        }.getOrDefault(0L)
+        }.getOrNull() ?: 0L
     }
 
     /** The name of the tone currently sounding, for the trace. */
