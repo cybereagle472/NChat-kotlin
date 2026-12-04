@@ -3844,3 +3844,25 @@ replaced `chat_incoming`/`chat_sent`; the duplicate `deploy-worker.yml` removed.
 banner, composer disabled, no call/status/DP), "not on NChat" for a username that does not exist,
 "Delete account" in Settings replacing "Log out and erase" (the server endpoint already exists and
 takes the password), and the same-account-keeps / different-account-wipes rule on login.
+
+## Deleted and unregistered people (owner's decision 2026-12-03, server half — unmerged)
+
+The old `POST /auth/delete-account` **hard-deleted the user row**, which cascaded away direct messages,
+friendships and keys — so deleting *your* account erased *other people's* conversations with you. The
+owner's decision is the opposite: your messages stay for others, shown as from a deleted account.
+
+- **Tombstone, not erasure.** The row survives, scrubbed: `email` becomes `deleted+<id>@deleted.invalid`
+  (unique and unusable), the password hash is replaced with one that verifies nothing, `full_name` is
+  "Deleted account", and `username`, `avatar_url`, `bio` are cleared — the username is freed. Sessions,
+  push subscriptions, crypto keys, one-time prekeys, group sender keys, statuses, group memberships,
+  presence and media attachments are deleted; **messages and friendships are kept**.
+- **Marker table** `deleted_accounts(user_id, deleted_at)` (migration 0014). The delete route creates it
+  with `CREATE TABLE IF NOT EXISTS` before writing, so **the owner has nothing to run in the D1 console**;
+  `isDeletedAccount`/`deletedAmong` in `worker/src/lib/deleted.ts` tolerate its absence anyway.
+- **A deleted account cannot sign in**: `/auth/login` answers 403 "This account was deleted".
+- **The flag is exposed** as `deleted: true` on `GET /users/:id` and on the friends list, and parsed by
+  `UserDto.deleted` in the app.
+
+**Still to do (app UI):** the conversation itself — banner ("This account was deleted"), composer closed,
+call/status/DP suppressed, and the same treatment for a username that never existed ("not on NChat"),
+plus re-checking on open so a chat recovers by itself if the account comes back.
