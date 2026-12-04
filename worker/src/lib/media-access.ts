@@ -42,7 +42,7 @@ async function readableMediaProof(env: Env, userId: string, key: string, purpose
   // `*`, not a column list: the two audience columns exist only once
   // migration 0009 has been applied, and reads must work before that too.
   const attachment = await env.DB.prepare('SELECT * FROM media_attachments WHERE file_path = ?')
-    .bind(key).first<{ uploader_id: string; sealed_for_user?: string | null; sealed_for_group?: string | null }>();
+    .bind(key).first<{ uploader_id: string; media_type?: string; sealed_for_user?: string | null; sealed_for_group?: string | null }>();
   if (!attachment) return null;
   if (attachment.sealed_for_user || attachment.sealed_for_group) {
     if (purpose !== 'read') return null;
@@ -52,7 +52,19 @@ async function readableMediaProof(env: Env, userId: string, key: string, purpose
       .bind(attachment.sealed_for_group, userId).first();
     return member ? { key, source: null } : null;
   }
-  if (attachment.uploader_id === userId) return { key, source: null };
+  // Status assets are readable only through a currently live status reference.
+  // Check status provenance even for pre-purpose-tag uploads, so legacy status
+  // files cannot use the uploader's ordinary-upload direct-link bypass after expiry.
+  if (attachment.uploader_id === userId && attachment.media_type !== 'view_once_consumed') {
+    const candidates = await env.DB.prepare(
+      `SELECT content_url, thumbnail_url FROM statuses
+       WHERE instr(coalesce(content_url, ''), ?1) > 0 OR instr(coalesce(thumbnail_url, ''), ?1) > 0`
+    ).bind(key).all<{ content_url: string | null; thumbnail_url: string | null }>();
+    const hasStatusReference = (candidates.results ?? []).some((row) => matchingAddress(env, key, row.content_url, row.thumbnail_url));
+    // An upload not yet attached to a status remains readable by its uploader;
+    // once tied to a status, every read is governed by that status's live expiry.
+    if (!hasStatusReference) return { key, source: null };
+  }
 
   // instr is only a coarse candidate filter; it is NOT an authorization check.
   // Also find encoded historical URLs, then compare their decoded paths exactly.
@@ -172,10 +184,17 @@ export type MediaReferenceKind = 'message' | 'group_message' | 'status' | 'user_
  * as the referencing row. Never backfill untrusted historical references. */
 export function mediaReferenceStatements(env: Env, kind: MediaReferenceKind, referenceId: string, actorId: string, addresses: unknown[]): D1PreparedStatement[] {
   const keys = new Set(addresses.map(a => localMediaKey(env, a)).filter(a => a.local && a.key).map(a => a.key!));
-  return [...keys].map(key => env.DB.prepare(`INSERT OR REPLACE INTO trusted_media_references (file_path, kind, reference_id, actor_id)
-    SELECT file_path, ?2, ?3, ?4 FROM media_attachments WHERE file_path = ?1
-    ${kind === 'group_message' ? 'AND EXISTS (SELECT 1 FROM group_messages WHERE id = ?3 AND sender_id = ?4)' : kind === 'message' ? 'AND EXISTS (SELECT 1 FROM messages WHERE id = ?3 AND sender_id = ?4)' : kind === 'status' ? 'AND EXISTS (SELECT 1 FROM statuses WHERE id = ?3 AND user_id = ?4)' : kind === 'group_avatar' ? 'AND EXISTS (SELECT 1 FROM groups WHERE id = ?3 AND created_by = ?4)' : ''} LIMIT 1`)
-    .bind(key, kind, referenceId, actorId));
+  return [...keys].flatMap(key => {
+    const insert = env.DB.prepare(`INSERT OR REPLACE INTO trusted_media_references (file_path, kind, reference_id, actor_id)
+      SELECT file_path, ?2, ?3, ?4 FROM media_attachments WHERE file_path = ?1
+      ${kind === 'group_message' ? 'AND EXISTS (SELECT 1 FROM group_messages WHERE id = ?3 AND sender_id = ?4)' : kind === 'message' ? 'AND EXISTS (SELECT 1 FROM messages WHERE id = ?3 AND sender_id = ?4)' : kind === 'status' ? 'AND EXISTS (SELECT 1 FROM statuses WHERE id = ?3 AND user_id = ?4)' : kind === 'group_avatar' ? 'AND EXISTS (SELECT 1 FROM groups WHERE id = ?3 AND created_by = ?4)' : ''} LIMIT 1`)
+      .bind(key, kind, referenceId, actorId);
+    if (kind !== 'status') return [insert];
+    const markLifecycle = env.DB.prepare(`UPDATE media_attachments SET media_type = 'status' WHERE file_path = ?1
+      AND EXISTS (SELECT 1 FROM statuses WHERE id = ?2 AND user_id = ?3)`)
+      .bind(key, referenceId, actorId);
+    return [insert, markLifecycle];
+  });
 }
 
 /** Recheck the same source proof for every avatar provenance mutation in the

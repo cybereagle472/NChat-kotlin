@@ -7,6 +7,8 @@ import { exceedsTextLimits } from '../lib/input';
 import { applyPrivacyToList, statusVisibleTo } from '../lib/privacy';
 import { newId, nowIso } from '../lib/id';
 import { broadcastToUser } from '../lib/realtime';
+import { localMediaKey } from '../lib/media-access';
+import { deleteUnreferencedMediaKeys } from '../lib/media-cleanup';
 
 const status = new Hono<{ Bindings: Env; Variables: Variables }>();
 status.use('*', requireAuth);
@@ -214,7 +216,20 @@ status.get('/:id/views', async (c) => {
 status.delete('/:id', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
-  await c.env.DB.prepare('DELETE FROM statuses WHERE id = ? AND user_id = ?').bind(id, userId).run();
+  const row = await c.env.DB.prepare(
+    'SELECT content_url, thumbnail_url FROM statuses WHERE id = ? AND user_id = ?'
+  ).bind(id, userId).first<{ content_url: string | null; thumbnail_url: string | null }>();
+  const keys = row ? [row.content_url, row.thumbnail_url].map((address) => localMediaKey(c.env, address))
+    .filter((parsed) => parsed.local && parsed.key).map((parsed) => parsed.key!) : [];
+  const markLifecycle = keys.map((key) => c.env.DB.prepare(
+    `UPDATE media_attachments SET media_type = 'status' WHERE file_path = ?1
+     AND EXISTS (SELECT 1 FROM statuses WHERE id = ?2 AND user_id = ?3)`
+  ).bind(key, id, userId));
+  await c.env.DB.batch([
+    ...markLifecycle,
+    c.env.DB.prepare('DELETE FROM statuses WHERE id = ? AND user_id = ?').bind(id, userId),
+  ]);
+  if (keys.length) await deleteUnreferencedMediaKeys(c.env, keys);
   return c.json({ success: true });
 });
 

@@ -192,10 +192,27 @@ describe('Step 5: View-Once Photos & Videos', () => {
     });
     expect(strangerOpen.status).toBe(404);
 
-    // Recipient opens once -> 200, wipes media_url and deletes R2 blob.
+    // The media URL itself is single-use and recipient-only: the first authorized
+    // read claims it, strips message URLs, revokes the sealed audience, and deletes R2.
+    const senderRead = await SELF.fetch(`https://example.test/media/file/${uploaded.key}`, {
+      headers: { Authorization: `Bearer ${alice.token}` },
+    });
+    expect(senderRead.status).toBe(404);
+    const firstRead = await SELF.fetch(`https://example.test/media/file/${uploaded.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(firstRead.status).toBe(200);
+    expect(new Uint8Array(await firstRead.arrayBuffer())).toEqual(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+    const replay = await SELF.fetch(`https://example.test/media/file/${uploaded.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(replay.status).toBe(404);
+
+    // App confirms its successful local copy; endpoint is now an idempotent acknowledgement.
     const bobOpen = await SELF.fetch(`https://example.test/messages/${message.id}/view-once`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${bob.token}` },
+      headers: { Authorization: `Bearer ${bob.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ downloaded: true }),
     });
     expect(bobOpen.status).toBe(200);
     const openedBody = (await bobOpen.json()) as { ok: boolean; viewed_at: string };

@@ -308,7 +308,7 @@ class NChatApi(private val client: ApiClient) {
         decode(client.put("/messages/disappearing/$otherId", body { put("ttl_seconds", ttlSeconds) }))
 
     suspend fun openViewOnceMessage(messageId: String): ViewOnceOpenedDto =
-        decode(client.post("/messages/$messageId/view-once"))
+        decode(client.post("/messages/$messageId/view-once", body { put("downloaded", true) }))
 
     suspend fun createPoll(
         chatType: String,
@@ -829,9 +829,14 @@ class NChatApi(private val client: ApiClient) {
         fileName: String,
         mimeType: String,
         bytes: ByteArray,
+        purpose: String? = null,
         onProgress: ((Float) -> Unit)? = null
-    ): MediaDto =
-        decode(client.upload("/media/upload", fileName, mimeType, bytes, onProgress))
+    ): MediaDto = decode(
+        client.upload(
+            "/media/upload", fileName, mimeType, bytes, onProgress,
+            purpose?.let { mapOf("purpose" to it) } ?: emptyMap()
+        )
+    )
 
     /**
      * Uploads a file that was sealed on this phone ([E2eeAttachment]) for one person

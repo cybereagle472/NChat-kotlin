@@ -122,8 +122,9 @@ async function mediaAccount() {
   const result = await response.json() as { user: { id: string }; access_token: string };
   return { id: result.user.id, token: result.access_token };
 }
-async function mediaUpload(token: string) {
+async function mediaUpload(token: string, purpose?: string) {
   const form = new FormData();
+  if (purpose) form.set('purpose', purpose);
   form.set('file', new File(['private image'], 'private.jpg', { type: 'image/jpeg' }));
   const response = await SELF.fetch('https://example.test/media/upload', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
   expect(response.status).toBe(201);
@@ -664,6 +665,26 @@ describe('trusted media provenance', () => {
 });
 
 describe('trusted media reference lifecycle', () => {
+  it('releases status media immediately on self-delete and denies direct reads after expiry', async () => {
+    const owner = await mediaAccount();
+    const first = await mediaUpload(owner.token, 'status');
+    expect((await env.DB.prepare('SELECT media_type FROM media_attachments WHERE file_path = ?').bind(first.key).first<{ media_type: string }>())?.media_type).toBe('status');
+    const posted = await post('/status', owner.token, { content_type: 'image', content_url: first.url, privacy: 'contacts' });
+    expect(posted.status).toBe(201);
+    const firstId = (await posted.json() as { status: { id: string } }).status.id;
+    expect((await mediaRead(first.key, owner.token)).status).toBe(200);
+    expect((await SELF.fetch(`https://example.test/status/${firstId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${owner.token}` } })).status).toBe(200);
+    expect((await mediaRead(first.key, owner.token)).status).toBe(404);
+    expect(await env.MEDIA.head(first.key)).toBeNull();
+
+    const second = await mediaUpload(owner.token);
+    const next = await post('/status', owner.token, { content_type: 'image', content_url: second.url, privacy: 'contacts' });
+    expect(next.status).toBe(201);
+    const secondId = (await next.json() as { status: { id: string } }).status.id;
+    await env.DB.prepare("UPDATE statuses SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").bind(secondId).run();
+    expect((await mediaRead(second.key, owner.token)).status).toBe(404);
+  });
+
   it('records authorized forwarding across messages, avatars and statuses and removes stale grants', async () => {
     const owner = await mediaAccount(), peer = await mediaAccount(), recipient = await mediaAccount();
     await friend(owner.id, peer.id); await friend(peer.id, recipient.id);

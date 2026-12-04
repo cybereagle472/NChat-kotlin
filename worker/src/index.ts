@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import type { Env, Variables } from './types';
 import { verifyAccessJWT } from './lib/jwt';
 import { runBackup } from './lib/backup';
-import { runMediaCleanup } from './lib/media-cleanup';
+import { runExpiredStatusCleanup, runMediaCleanup } from './lib/media-cleanup';
 
 import authRoutes from './routes/auth';
 import userRoutes from './routes/users';
@@ -82,15 +82,17 @@ app.get('/realtime/connect', async (c) => {
   return stub.fetch(c.req.raw);
 });
 
-// Daily maintenance cron (wrangler.toml [triggers], 03:17 UTC):
-//  1. Prune expired statuses + dead/expired R2 media blobs (isolated so a
-//     cleanup error can never block the daily encrypted database backup).
-//  2. Dump D1 → gzip → encrypt → R2 BACKUPS → prune old backup dumps.
+// Status media is purged within five minutes of its 24-hour expiry; the broader
+// orphan/retention sweep and encrypted database backup remain daily at 03:17 UTC.
 (app as unknown as {
   scheduled: (event: ScheduledController, env: Env) => Promise<unknown>;
-}).scheduled = async (_event, cronEnv) => {
-  await runMediaCleanup(cronEnv).catch((err) => console.error('[cron] media cleanup threw:', err));
-  return runBackup(cronEnv);
+}).scheduled = async (event, cronEnv) => {
+  if (event.cron === '17 3 * * *') {
+    await runMediaCleanup(cronEnv).catch((err) => console.error('[cron] media cleanup threw:', err));
+    return runBackup(cronEnv);
+  }
+  await runExpiredStatusCleanup(cronEnv).catch((err) => console.error('[cron] status cleanup threw:', err));
+  return undefined;
 };
 
 export default app;

@@ -168,9 +168,9 @@ class RemoteStatusRepository(
         scope.launch {
             _post.value = StatusPost.Busy(null)
             val media = runCatching {
-                api.uploadMedia(fileName, mimeType, bytes) { fraction ->
+                api.uploadMedia(fileName, mimeType, bytes, onProgress = { fraction ->
                     _post.value = StatusPost.Busy(fraction)
-                }
+                }, purpose = "status")
             }.getOrElse { error ->
                 _post.value = StatusPost.Failed(postError(error))
                 return@launch
