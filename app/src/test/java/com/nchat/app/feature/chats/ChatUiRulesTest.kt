@@ -137,7 +137,7 @@ class ChatUiRulesTest {
         )
         assertTrue(
             "the downloaded clip is deleted when the viewer closes",
-            viewer.contains("runCatching { tempVideoFile?.delete() }")
+            viewer.contains("runCatching { tempMediaFile?.delete() }")
         )
     }
 
