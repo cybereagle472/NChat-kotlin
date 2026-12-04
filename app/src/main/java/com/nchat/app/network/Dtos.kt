@@ -311,7 +311,15 @@ data class CallDto(
 )
 
 @Serializable
-data class CallEnvelope(val call: CallDto? = null)
+data class CallEnvelope(
+    val call: CallDto? = null,
+    /**
+     * Why the call is ringing — or not. `ringing`, `busy` (already on a call), `offline` (their
+     * phone holds no socket, so nothing can reach it). Decided by the server; the app only chooses
+     * the tone that goes with it.
+     */
+    val reason: String? = null
+)
 
 @Serializable
 data class HistoryEnvelope(val history: List<CallDto> = emptyList())

@@ -3816,3 +3816,31 @@ event plumbing, and a missed `group-call:published` cannot leave somebody silent
 
 Ceilings now follow the transport: worker `SFU_CEILING = 15` when both SFU secrets exist, `MESH_CEILING = 8`
 otherwise; app `canJoin(n, viaSfu)` mirrors it.
+
+## The owner's six decisions of 2026-12-03 (call tones, chat sounds, account lifecycle)
+
+Asked and answered before any code was written:
+
+1. **Call tones loop for as long as their state lasts** — all three, not just the ringback.
+2. **Busy and offline are the server's word, not the phone's guess**: `POST /calls` now returns
+   `reason: ringing | busy | offline`. `busy` = the callee already has a call in `ringing|answered`;
+   `offline` = their personal `RealtimeRoom` holds no socket (`/online` on the Durable Object);
+   anything else is `ringing`, even if the phone is asleep or on silent — that is a different thing.
+3. **A friend who deletes their account keeps the chat**: read-only banner, composer disabled, no
+   call/status/DP; it re-enables by itself if they ever return.
+4. **Your own deletion keeps your messages for others**, shown only as a deleted account.
+5. **Deleting your account wipes this phone** back to a fresh install.
+6. **The sent whoosh plays when the server accepts the message**, never on the tap.
+
+Built in this batch (not merged): `CallTonePlayer` (three tones, `res/raw` `ringingcall`,
+`busyline`, `callingtone`, looked up **by name** so a missing file is silence plus a trace line and
+never a compile failure), dial reasons in the repository with a 2.6 s tone before a busy/offline call
+closes itself, tone stopped on answered / connected / finish / abort; chat sounds re-keyed to
+`openedAt` + `CLOCK_GRACE_MS` (opening a chat is silent, paging history cannot masquerade as
+arrivals) and the whoosh moved to the `Sending → Sent` transition; the two uploaded chat effects
+replaced `chat_incoming`/`chat_sent`; the duplicate `deploy-worker.yml` removed.
+
+**Still to do from the same message:** unregistered/deleted-friend state end to end (server flag,
+banner, composer disabled, no call/status/DP), "not on NChat" for a username that does not exist,
+"Delete account" in Settings replacing "Log out and erase" (the server endpoint already exists and
+takes the password), and the same-account-keeps / different-account-wipes rule on login.

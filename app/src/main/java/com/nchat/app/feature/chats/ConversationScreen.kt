@@ -175,6 +175,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
+/**
+ * Two clocks, not one: the phone's and the server's.
+ *
+ * History is always older than "now", but a message that arrived a second before the chat was
+ * opened is still new to the person reading it. This is the width of that window.
+ */
+private const val CLOCK_GRACE_MS = 2_000L
+
 @Composable
 fun ConversationScreen(
     chatId: String,
@@ -235,19 +243,40 @@ fun ConversationScreen(
     val soundContext = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(Unit) { ChatSounds.ensure(soundContext) }
-    var seenMessageIds by remember(chatId) { mutableStateOf<Set<String>?>(null) }
+
+    /*
+     * The moment this conversation was opened.
+     *
+     * Every sound rule below is measured against it, because "new" cannot be decided by comparing
+     * message lists: a chat loads in pages, so the second page looks exactly like six messages
+     * arriving at once — which is why opening a chat used to pop. History is older than this
+     * instant; anything a person actually received is not.
+     */
+    val openedAt = remember(chatId) { System.currentTimeMillis() }
+    var lastStates by remember(chatId) { mutableStateOf<Map<String, DeliveryState>?>(null) }
+
     LaunchedEffect(chatId, messages) {
-        val ids = messages.mapTo(HashSet()) { it.id }
-        val previous = seenMessageIds
-        seenMessageIds = ids
+        val states = messages.associate { it.id to it.state }
+        val previous = lastStates
+        lastStates = states
         if (previous == null) return@LaunchedEffect
-        val arrivals = messages.filter { it.id !in previous && !it.isMine }
-        if (arrivals.isEmpty()) return@LaunchedEffect
-        // A chat opens with its history: the first emission that is *everything new* is a load,
-        // not six messages arriving at once, and must be silent.
-        if (previous.isEmpty() && arrivals.size == messages.size) return@LaunchedEffect
         if (lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED) return@LaunchedEffect
-        ChatSounds.incoming()
+
+        // A message arriving in a chat that is already open — and that really is new, not a page of
+        // older history sliding in behind it.
+        val arrived = messages.any { message ->
+            !message.isMine &&
+                message.id !in previous &&
+                message.timestamp >= openedAt - CLOCK_GRACE_MS
+        }
+        if (arrived) ChatSounds.incoming()
+
+        // Our own message actually leaving: the whoosh belongs to the server accepting it, not to
+        // the finger on the button. A message that never sends never makes the sound.
+        val left = messages.any { message ->
+            message.isMine && previous[message.id] == DeliveryState.Sending && message.state != DeliveryState.Sending
+        }
+        if (left) ChatSounds.sent()
     }
 
     /*
@@ -388,7 +417,6 @@ fun ConversationScreen(
     var pendingKind by remember { mutableStateOf<MessageKind?>(null) }
     var preview by remember { mutableStateOf<PendingMedia?>(null) }
     fun deliverPicked(uri: Uri, kind: MessageKind, viewOnce: Boolean, caption: String?) {
-        ChatSounds.sent()
         if (kind == MessageKind.Video) {
             // A camera clip is far larger than an attachment may be. It is re-encoded first —
             // which takes a while, so the bubble appears now and the work goes on behind it.
@@ -866,9 +894,8 @@ fun ConversationScreen(
                 replyTo = replyTo,
                 onTextChange = viewModel::onComposerChange,
                 onSend = {
-                    // The whoosh belongs to the tap: waiting for the bubble to come back through
-                    // the store would be the "delayed" the owner asked us to avoid.
-                    ChatSounds.sent()
+                    // No sound here: it plays when the server accepts the message, so the whoosh
+                    // never announces something that did not leave.
                     viewModel.onSend()
                     keyboard?.hide()
                 },
