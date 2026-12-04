@@ -70,6 +70,24 @@ object CallTonePlayer {
         playing = null
     }
 
+    /**
+     * How long one pass of a tone lasts, in milliseconds; 0 when the file is not in this build.
+     *
+     * The three tones are very different lengths — the busy line is a second, the unreachable tone
+     * is twenty — so the call cannot close on a fixed timer without cutting one of them off.
+     */
+    fun durationMs(context: Context, tone: Tone): Long {
+        val id = resourceId(context, tone.resource)
+        if (id == 0) return 0L
+        return runCatching {
+            MediaPlayer.create(context.applicationContext, id)?.let { probe ->
+                val length = probe.duration.toLong()
+                probe.release()
+                length
+            }
+        }.getOrDefault(0L)
+    }
+
     /** The name of the tone currently sounding, for the trace. */
     fun current(): String? = playing?.resource
 

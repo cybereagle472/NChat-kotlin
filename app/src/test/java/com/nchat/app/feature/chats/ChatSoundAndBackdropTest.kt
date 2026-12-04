@@ -37,7 +37,11 @@ class ChatSoundAndBackdropTest {
             "raw/notification_1.mp3",
             "raw/notification_2.mp3",
             "raw/chat_incoming.mp3",
-            "raw/chat_sent.mp3"
+            "raw/chat_sent.mp3",
+            // The three tones of a call being placed (owner's files, 2026-12-03).
+            "raw/ringingcall.mp3",
+            "raw/busyline.mp3",
+            "raw/callingtone.mp3"
         ).forEach { name ->
             assertTrue("the tone $name must ship with the app", resource(name).isFile)
         }
