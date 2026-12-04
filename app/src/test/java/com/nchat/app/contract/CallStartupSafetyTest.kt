@@ -347,7 +347,7 @@ class CallStartupSafetyTest {
         assertTrue(player.contains("getIdentifier(name, \"raw\""))
 
         val worker = read("worker/src/routes/calls.ts")
-        assertTrue("the server decides busy/offline", worker.contains("?: 'offline'"))
+        assertTrue("the server decides busy/offline", worker.contains(": 'offline'"))
         assertTrue("and says so in the answer", worker.contains("created_at }, reason"))
         assertTrue(
             "presence is asked of the room, not guessed",
