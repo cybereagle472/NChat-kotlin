@@ -7,7 +7,11 @@ import com.nchat.app.network.E2eeBackup
 import com.nchat.app.network.EndToEnd
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 
 /**
@@ -32,7 +36,7 @@ class ChatBackup(
      */
     suspend fun save(target: Uri, passphrase: CharArray): E2eeBackup.Written? = withContext(Dispatchers.IO) {
         try {
-            val written = open(target).buffered().use { endToEnd().backUp(it, passphrase) }
+            val written = write(open(target), passphrase)
             if (written == null || written.messages == 0) remove(target)
             written
         } catch (failure: Throwable) {
@@ -40,6 +44,34 @@ class ChatBackup(
             throw failure
         }
     }
+
+    /** Writes to a caller-owned temporary file; publication/replacement is the caller's responsibility. */
+    suspend fun save(target: File, passphrase: CharArray): E2eeBackup.Written? = withContext(Dispatchers.IO) {
+        FileOutputStream(target).use { output ->
+            val buffered = output.buffered()
+            val result = endToEnd().backUp(buffered, passphrase)
+            buffered.flush()
+            output.fd.sync()
+            result
+        }
+    }
+
+    /** A complete read-through check before the previous successful backup is replaced. */
+    suspend fun verify(source: Uri, account: String, passphrase: CharArray) = withContext(Dispatchers.IO) {
+        val input = context.contentResolver.openInputStream(source) ?: throw IOException("the file could not be reopened")
+        verify(input, account, passphrase)
+    }
+
+    suspend fun verify(source: File, account: String, passphrase: CharArray) = withContext(Dispatchers.IO) {
+        verify(FileInputStream(source), account, passphrase)
+    }
+
+    private fun verify(input: InputStream, account: String, passphrase: CharArray) {
+        input.buffered().use { stream -> E2eeBackup.read(stream, account, passphrase) { _, _, _ -> } }
+    }
+
+    private fun write(output: OutputStream, passphrase: CharArray): E2eeBackup.Written? =
+        output.buffered().use { endToEnd().backUp(it, passphrase) }
 
     /** Emptied as it is opened, where the place it is kept in can do that; it was made a moment ago and is empty anyway. */
     private fun open(target: Uri): OutputStream {

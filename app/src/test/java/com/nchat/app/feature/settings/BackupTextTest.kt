@@ -117,8 +117,8 @@ class BackupTextTest {
     }
 
     @Test
-    fun aFileIsNamedByTheDayItWasMade() {
-        assertEquals("nchat-backup-2026-11-23.nchatbackup", BackupText.fileName(2026, 11, 23))
-        assertEquals("nchat-backup-2027-01-05.nchatbackup", BackupText.fileName(2027, 1, 5))
+    fun thePageExplainsTheFixedLocationAndReplaceOnlyAfterSuccessRule() {
+        assertEquals("Download/NChat/Backups", BackupText.BACKUP_LOCATION)
+        assertTrue(BackupText.ABOUT.contains("latest copy replaces the old one only after it succeeds"))
     }
 }
