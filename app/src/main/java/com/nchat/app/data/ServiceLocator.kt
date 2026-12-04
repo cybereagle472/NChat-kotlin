@@ -127,7 +127,10 @@ object ServiceLocator {
                 renewSession = { apiClient.renewAccessToken() },
                 // The opened files of encrypted chats live with the account's keys: they stay
                 // with them when the account logs out, and are erased with them.
-                sealedDirectory = { endToEnd.mediaDirectory() }
+                sealedDirectory = {
+                    val mediaRoot = requireContext().externalMediaDirs.firstOrNull()?.let { File(it, "Media") }
+                    endToEnd.mediaDirectory(mediaRoot)
+                }
             )
         }
         // The two in-chat effects are preloaded once, here, so the first message in the first

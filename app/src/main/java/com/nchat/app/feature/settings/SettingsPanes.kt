@@ -1200,31 +1200,6 @@ fun BackupPane(onBack: () -> Unit) {
 
     BackHandler(enabled = busy != null) { }
 
-    val saveTo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { target ->
-        if (target == null) return@rememberLauncherForActivityResult
-        val secret = passphrase
-        if (BackupText.passphraseProblem(secret, repeated) != null) {
-            // The app was restarted behind the file picker, and what was typed went with it.
-            saveNotice = BackupText.TYPE_AGAIN
-            scope.launch { backup.discard(target) }
-            return@rememberLauncherForActivityResult
-        }
-        scope.launch {
-            busy = BackupText.SAVING
-            saveNotice = try {
-                BackupText.written(backup.save(target, secret.toCharArray())).also {
-                    passphrase = ""
-                    repeated = ""
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                BackupText.NOT_SAVED
-            }
-            busy = null
-        }
-    }
-
     val restoreFrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { source ->
         if (source == null) return@rememberLauncherForActivityResult
         val secret = restorePassphrase
@@ -1267,7 +1242,7 @@ fun BackupPane(onBack: () -> Unit) {
         item(key = "automatic") {
             PaneSection(title = "Automatic daily backup") {
                 Column(modifier = Modifier.padding(14.dp)) {
-                    BackupNote("NChat keeps one encrypted backup in Download/NChat/Backups. It is saved separately for this account and remains on the phone if NChat is uninstalled. Android runs the daily backup when it can; keep the passphrase safe because NChat cannot recover it.")
+                    BackupNote("NChat keeps one encrypted backup in Download/NChat/Backups. Each NChat account has its own backup file in this folder. It remains available if NChat is uninstalled. Android runs the daily backup when it can; keep the passphrase safe because NChat cannot recover it.")
                     PassphraseField("Backup passphrase", automaticPassphrase, shown, busy == null) { automaticPassphrase = it }
                     PassphraseField("The same passphrase again", automaticRepeated, shown, busy == null) { automaticRepeated = it }
                     PaneButton(label = "Turn on daily backup", modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
@@ -1296,9 +1271,9 @@ fun BackupPane(onBack: () -> Unit) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     PassphraseField("Passphrase", passphrase, shown, busy == null) { passphrase = it }
                     PassphraseField("The same passphrase again", repeated, shown, busy == null) { repeated = it }
-                    BackupNote(BackupText.PASSPHRASE_ADVICE)
+                    BackupNote(BackupText.PASSPHRASE_ADVICE + " The latest copy is saved in Download/NChat/Backups. It replaces this account's previous copy only after the new backup succeeds.")
                     PaneButton(
-                        label = "Save backup file…",
+                        label = "Back up now",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 10.dp)
@@ -1307,14 +1282,28 @@ fun BackupPane(onBack: () -> Unit) {
                         val problem = BackupText.passphraseProblem(passphrase, repeated)
                         saveNotice = problem
                         if (problem == null) {
-                            val today = java.util.Calendar.getInstance()
-                            saveTo.launch(
-                                BackupText.fileName(
-                                    today.get(java.util.Calendar.YEAR),
-                                    today.get(java.util.Calendar.MONTH) + 1,
-                                    today.get(java.util.Calendar.DAY_OF_MONTH)
-                                )
-                            )
+                            val account = ServiceLocator.tokens.userId
+                            if (!ServiceLocator.tokens.signedIn.value || account.isNullOrBlank()) {
+                                saveNotice = "Sign in before creating a backup."
+                            } else {
+                                scope.launch {
+                                    busy = BackupText.SAVING
+                                    saveNotice = try {
+                                        BackupText.written(
+                                            com.nchat.app.data.backup.AutomaticBackupWorker.saveLatest(
+                                                context, account, passphrase.toCharArray()
+                                            )
+                                        )
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Throwable) {
+                                        BackupText.NOT_SAVED
+                                    }
+                                    passphrase = ""
+                                    repeated = ""
+                                    busy = null
+                                }
+                            }
                         }
                     }
                     saveNotice?.let { BackupNotice(it) }

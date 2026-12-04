@@ -16,8 +16,8 @@ internal object BackupText {
         "Encrypted messages can be read only on the phone that received them. A new phone, or this one after " +
             "\"Log out and erase\", cannot show them — unless you have a backup. Logging out alone keeps them " +
             "on this phone and needs none.\n\n" +
-            "A backup is one file, locked with a passphrase that only you know. Keep it wherever you like. " +
-            "NChat never sees the passphrase and cannot recover it."
+            "A backup is one encrypted file in Download/NChat/Backups. The latest copy replaces the old one " +
+            "only after it succeeds. Keep the passphrase safe: NChat never sees it and cannot recover it."
 
     const val PASSPHRASE_ADVICE =
         "Use several words. Anyone who gets hold of the file can try passphrases for as long as they like."
