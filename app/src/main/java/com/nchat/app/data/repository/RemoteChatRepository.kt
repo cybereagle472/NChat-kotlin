@@ -1614,7 +1614,7 @@ class RemoteChatRepository(
             val transient = isTransientSendFailure(failure)
             // If the message could not be created, the uploaded one-time blob has no recipient:
             // remove it immediately rather than leaving an orphan on the server.
-            if (viewOnce && !transient) runCatching { api.deleteMedia(row.mediaUrl) }
+            if (viewOnce && !transient) runCatching { api.deleteMedia(row.mediaUrl.orEmpty()) }
             // Ordinary media is safely queued; view-once media is deliberately memory-only and fails visibly instead.
             if (transient && outbox != null && !viewOnce) return
             if (viewOnce || transient) markFailed(chatId, localId, failure?.describeSend())

@@ -197,7 +197,7 @@ fun StatusViewer(
             )
 
             isPhoto -> key(current.id) {
-                StatusPhoto(url = url, statusId = current.id)
+                StatusPhoto(url = url.orEmpty(), statusId = current.id)
             }
 
             else -> Box(
