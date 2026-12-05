@@ -4,7 +4,7 @@ import { requireAuth } from '../middleware/auth';
 import { limitSend } from '../middleware/rate-limit';
 import { attachmentProofs, attachmentProofGuard, writeWithMediaReferences } from '../lib/media-access';
 import { exceedsTextLimits } from '../lib/input';
-import { applyPrivacyToList, statusVisibleTo } from '../lib/privacy';
+import { applyPrivacyToList, areFriends, statusVisibleTo } from '../lib/privacy';
 import { newId, nowIso } from '../lib/id';
 import { broadcastToUser } from '../lib/realtime';
 import { localMediaKey } from '../lib/media-access';
@@ -33,8 +33,19 @@ status.post('/', limitSend, async (c) => {
   const body = await c.req.json().catch(() => ({}));
   if (exceedsTextLimits(body, {text_content:4096, caption:4096, content_url:2048, thumbnail_url:65536, content_type:512, background_color:512, font_style:512, privacy:512})) return c.json({ error: 'Status field too long' }, 400);
   const privacy = body.privacy ?? 'contacts';
-  if (privacy !== 'contacts' && privacy !== 'everyone' && privacy !== 'nobody') {
-    return c.json({ error: 'privacy must be contacts, everyone, or nobody' }, 400);
+  const audienceIds: string[] = Array.isArray(body.audience_ids)
+    ? [...new Set((body.audience_ids as unknown[]).filter((id): id is string => typeof id === 'string' && id.length > 0))]
+    : [];
+  if (privacy !== 'contacts' && privacy !== 'everyone' && privacy !== 'nobody' && privacy !== 'contacts_except' && privacy !== 'only_share_with') {
+    return c.json({ error: 'Unsupported status audience' }, 400);
+  }
+  if (audienceIds.length > 500 || ((privacy === 'contacts_except' || privacy === 'only_share_with') && audienceIds.length === 0)) {
+    return c.json({ error: 'Choose at least one friend for a custom audience (maximum 500)' }, 400);
+  }
+  if (privacy !== 'contacts_except' && privacy !== 'only_share_with' && audienceIds.length > 0) return c.json({ error: 'audience_ids require a custom audience' }, 400);
+  if (audienceIds.length > 0) {
+    const friends = await Promise.all(audienceIds.map((friendId: string) => areFriends(c.env, userId, friendId)));
+    if (friends.some((isFriend: boolean) => !isFriend)) return c.json({ error: 'Audience can only include current friends' }, 400);
   }
   const proofs = await attachmentProofs(c.env, userId, [body.content_url, body.thumbnail_url]);
   if (!proofs) return c.json({ error: 'Cannot attach this file' }, 403);
@@ -65,6 +76,11 @@ status.post('/', limitSend, async (c) => {
     );
   const inserted = await writeWithMediaReferences(c.env, write, 'status', id, userId, [body.content_url, body.thumbnail_url]);
   if (!inserted.meta.changes) return c.json({ error: 'Cannot attach this file' }, 403);
+  if (audienceIds.length > 0) {
+    await c.env.DB.batch(audienceIds.map((friendId: string) => c.env.DB.prepare(
+      'INSERT INTO status_audience (status_id, user_id) VALUES (?, ?)'
+    ).bind(id, friendId)));
+  }
 
   const row = await c.env.DB.prepare('SELECT * FROM statuses WHERE id = ?').bind(id).first();
 
@@ -76,7 +92,7 @@ status.post('/', limitSend, async (c) => {
     .first<{ full_name: string; username: string | null; avatar_url: string | null }>();
 
   const friendIds = await friendIdsOf(c.env, userId);
-  const visibility = await Promise.all(friendIds.map((friendId) => statusVisibleTo(c.env, userId, friendId, privacy)));
+  const visibility = await Promise.all(friendIds.map((friendId) => statusVisibleTo(c.env, userId, friendId, privacy, id)));
   await Promise.all(
     friendIds.filter((_, index) => visibility[index]).map(async (friendId) => {
       const [profile] = await applyPrivacyToList(c.env, friendId, [{ id: userId, avatar_url: poster?.avatar_url }]);
@@ -121,7 +137,7 @@ status.get('/feed', async (c) => {
      JOIN friendships f ON (f.user1_id = ? AND f.user2_id = s.user_id) OR (f.user2_id = ? AND f.user1_id = s.user_id)
      LEFT JOIN privacy_settings ps ON ps.user_id = s.user_id
      WHERE datetime(s.expires_at) > datetime('now')
-       AND s.privacy IN ('everyone', 'contacts')
+       AND s.privacy IN ('everyone', 'contacts', 'contacts_except', 'only_share_with')
        AND coalesce(ps.status_visibility, 'contacts') IN ('everyone', 'contacts')
        AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.user_id = s.user_id AND b.blocked_user_id = ?)
          OR (b.user_id = ? AND b.blocked_user_id = s.user_id))
@@ -130,7 +146,12 @@ status.get('/feed', async (c) => {
   )
     .bind(userId, userId, userId, userId, userId, userId)
     .all<{ user_id: string; avatar_url: string | null; [key: string]: unknown }>();
-  const rows = results ?? [];
+  const candidates = results ?? [];
+  const visible = await Promise.all(candidates.map(async (row) => ({
+    row,
+    allowed: await statusVisibleTo(c.env, row.user_id, userId, String(row.privacy), String(row.id)),
+  })));
+  const rows = visible.filter((entry) => entry.allowed).map((entry) => entry.row);
   const profiles = await applyPrivacyToList(c.env, userId, rows.map(row => ({ id: row.user_id, avatar_url: row.avatar_url })));
   return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })) });
 });
@@ -142,7 +163,7 @@ status.post('/:id/view', async (c) => {
   const statusRow = await c.env.DB.prepare("SELECT user_id, privacy FROM statuses WHERE id = ? AND datetime(expires_at) > datetime('now')")
     .bind(id)
     .first<{ user_id: string; privacy: string }>();
-  if (!statusRow || !(await statusVisibleTo(c.env, statusRow.user_id, userId, statusRow.privacy))) return c.json({ error: 'Status not found' }, 404);
+  if (!statusRow || !(await statusVisibleTo(c.env, statusRow.user_id, userId, statusRow.privacy, id))) return c.json({ error: 'Status not found' }, 404);
 
   // Viewing your own status is not a "view" — don't record it, don't count
   // it, and don't notify yourself.
@@ -161,7 +182,12 @@ status.post('/:id/view', async (c) => {
     WHERE s.id = ?2 AND datetime(s.expires_at) > datetime('now')
       AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE
         (b.user_id = s.user_id AND b.blocked_user_id = ?3) OR (b.user_id = ?3 AND b.blocked_user_id = s.user_id))
-      AND (s.privacy = 'everyone' OR (s.privacy = 'contacts' AND ${friendship}))
+      AND ((s.privacy = 'everyone' AND coalesce(ps.status_visibility, 'contacts') = 'everyone') OR
+        (s.privacy = 'contacts' AND ${friendship}) OR
+        (s.privacy = 'contacts_except' AND ${friendship} AND NOT EXISTS
+          (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id AND sa.user_id = ?3)) OR
+        (s.privacy = 'only_share_with' AND ${friendship} AND EXISTS
+          (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id AND sa.user_id = ?3)))
       AND (coalesce(ps.status_visibility, 'contacts') = 'everyone' OR
         (coalesce(ps.status_visibility, 'contacts') = 'contacts' AND ${friendship}))`)
     .bind(viewId, id, userId);
@@ -177,7 +203,7 @@ status.post('/:id/view', async (c) => {
     // A duplicate is successful only while the current status is still visible.
     const current = await c.env.DB.prepare("SELECT user_id, privacy FROM statuses WHERE id = ? AND datetime(expires_at) > datetime('now')")
       .bind(id).first<{ user_id: string; privacy: string }>();
-    if (!current || !(await statusVisibleTo(c.env, current.user_id, userId, current.privacy))) return c.json({ error: 'Status not found' }, 404);
+    if (!current || !(await statusVisibleTo(c.env, current.user_id, userId, current.privacy, id))) return c.json({ error: 'Status not found' }, 404);
     return c.json({ success: true });
   }
 

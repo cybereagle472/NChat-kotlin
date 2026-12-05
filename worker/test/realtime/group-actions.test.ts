@@ -242,6 +242,31 @@ describe('status privacy', () => {
     feed = await statusFeed(viewer.token);
     expect(feed).not.toContain(visible);
   });
+  it('enforces per-status custom audiences in feeds and view authorization', async () => {
+    const owner = await mediaAccount(), hiddenViewer = await mediaAccount(), allowedViewer = await mediaAccount();
+    await friend(owner.id, hiddenViewer.id);
+    await friend(owner.id, allowedViewer.id);
+
+    const exceptPost = await post('/status', owner.token, {
+      content_type: 'text', text_content: 'except list', privacy: 'contacts_except', audience_ids: [hiddenViewer.id],
+    });
+    expect(exceptPost.status).toBe(201);
+    const exceptId = (await exceptPost.json() as { status: { id: string } }).status.id;
+
+    const includePost = await post('/status', owner.token, {
+      content_type: 'text', text_content: 'include list', privacy: 'only_share_with', audience_ids: [allowedViewer.id],
+    });
+    expect(includePost.status).toBe(201);
+    const includeId = (await includePost.json() as { status: { id: string } }).status.id;
+
+    expect(await statusFeed(hiddenViewer.token)).not.toContain(exceptId);
+    expect(await statusFeed(hiddenViewer.token)).not.toContain(includeId);
+    expect(await statusFeed(allowedViewer.token)).toContain(exceptId);
+    expect(await statusFeed(allowedViewer.token)).toContain(includeId);
+    expect((await post(`/status/${exceptId}/view`, hiddenViewer.token)).status).toBe(404);
+    expect((await post(`/status/${includeId}/view`, allowedViewer.token)).status).toBe(200);
+  });
+
   it('blocks status viewing in both directions and for strangers or expired statuses', async () => {
     const owner = await mediaAccount(), viewer = await mediaAccount(), stranger = await mediaAccount();
     await friend(owner.id, viewer.id);

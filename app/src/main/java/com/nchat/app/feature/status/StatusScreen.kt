@@ -69,6 +69,7 @@ import com.nchat.app.core.designsystem.NcTheme
 import com.nchat.app.core.util.MediaPreparer
 import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.util.TimeFormat
+import com.nchat.app.data.model.Friend
 import com.nchat.app.data.model.StatusUpdate
 import com.nchat.app.data.model.StatusViewer
 import com.nchat.app.data.repository.StatusPost
@@ -94,7 +95,7 @@ fun StatusScreen(
     myAvatarUrl: String? = null,
     /** Progress/error of the post being composed. */
     postState: StatusPost = StatusPost.Idle,
-    onCreateText: (text: String, background: String?, font: String?, privacy: String) -> Unit = { _, _, _, _ -> },
+    onCreateText: (text: String, background: String?, font: String?, privacy: String, audienceIds: List<String>) -> Unit = { _, _, _, _, _ -> },
     onCreateMedia: (
         bytes: ByteArray,
         mimeType: String,
@@ -102,8 +103,9 @@ fun StatusScreen(
         caption: String,
         fileName: String,
         durationMs: Long,
-        privacy: String
-    ) -> Unit = { _, _, _, _, _, _, _ -> },
+        privacy: String,
+        audienceIds: List<String>
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onClearPostError: () -> Unit = {},
     onDeleteStatus: (String) -> Unit = {},
     mutedAuthorIds: Set<String> = emptySet(),
@@ -113,6 +115,7 @@ fun StatusScreen(
     /** Opens a chat with the author so the reply is a real message. */
     onReplyToAuthor: (StatusUpdate) -> Unit = {},
     onMarkViewed: (String) -> Unit = {},
+    friends: List<Friend> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val extra = NcTheme.extra
@@ -122,6 +125,7 @@ fun StatusScreen(
     var viewing by remember { mutableStateOf<List<StatusUpdate>?>(null) }
     var startIndex by remember { mutableStateOf(0) }
     var composing by remember { mutableStateOf(false) }
+    var composerMediaKind by remember { mutableStateOf<String?>(null) }
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var viewers by remember { mutableStateOf<List<StatusViewer>>(emptyList()) }
     var menuFor by remember { mutableStateOf<StatusRun?>(null) }
@@ -162,6 +166,32 @@ fun StatusScreen(
                         onAdd = { composing = true },
                         onViewers = { status -> viewersFor = status }
                     )
+                }
+
+                item(key = "create-actions") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = NcSpace.sm),
+                        horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+                    ) {
+                        listOf("Text", "Photo", "Video").forEach { kind ->
+                            TextButton(
+                                onClick = {
+                                    composerMediaKind = when (kind) {
+                                        "Photo" -> "image"
+                                        "Video" -> "video"
+                                        else -> null
+                                    }
+                                    composing = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0x142D7FF9))
+                            ) {
+                                Text(kind, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                            }
+                        }
+                    }
                 }
 
                 item(key = "recent-header") {
@@ -222,13 +252,15 @@ fun StatusScreen(
         if (composing) {
             StatusComposer(
                 postState = postState,
+                friends = friends,
+                initialMediaKind = composerMediaKind,
                 onClearPostError = onClearPostError,
-                onClose = { composing = false },
-                onPostText = { text, background, font, privacy ->
-                    onCreateText(text, background, font, privacy)
+                onClose = { composing = false; composerMediaKind = null },
+                onPostText = { text, background, font, privacy, audienceIds ->
+                    onCreateText(text, background, font, privacy, audienceIds)
                 },
-                onPostMedia = { bytes, mime, type, caption, fileName, duration, privacy ->
-                    onCreateMedia(bytes, mime, type, caption, fileName, duration, privacy)
+                onPostMedia = { bytes, mime, type, caption, fileName, duration, privacy, audienceIds ->
+                    onCreateMedia(bytes, mime, type, caption, fileName, duration, privacy, audienceIds)
                 }
             )
         }
@@ -556,9 +588,11 @@ private data class PickedStatusMedia(
 @Composable
 private fun StatusComposer(
     postState: StatusPost,
+    friends: List<Friend>,
+    initialMediaKind: String?,
     onClearPostError: () -> Unit,
     onClose: () -> Unit,
-    onPostText: (text: String, background: String?, font: String?, privacy: String) -> Unit,
+    onPostText: (text: String, background: String?, font: String?, privacy: String, audienceIds: List<String>) -> Unit,
     onPostMedia: (
         bytes: ByteArray,
         mimeType: String,
@@ -566,7 +600,8 @@ private fun StatusComposer(
         caption: String,
         fileName: String,
         durationMs: Long,
-        privacy: String
+        privacy: String,
+        audienceIds: List<String>
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -574,8 +609,10 @@ private fun StatusComposer(
     var text by remember { mutableStateOf("") }
     var background by remember { mutableStateOf(TEXT_BACKGROUNDS.first().first) }
     var font by remember { mutableStateOf(TEXT_FONTS.first().first) }
-    // Narrower audiences are the safe default; privacy is selected per update.
+    // Default every story to friends; custom lists apply only to this update.
     var privacy by remember { mutableStateOf("contacts") }
+    var audienceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showAudiencePicker by remember { mutableStateOf(false) }
     var media by remember { mutableStateOf<PickedStatusMedia?>(null) }
     var preparing by remember { mutableStateOf(false) }
     var cameraTarget by remember { mutableStateOf<Uri?>(null) }
@@ -639,6 +676,13 @@ private fun StatusComposer(
     val galleryPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) prepare(uri) }
+
+    LaunchedEffect(initialMediaKind) {
+        when (initialMediaKind) {
+            "image" -> galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            "video" -> galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+        }
+    }
 
     val cameraCapture = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture()
@@ -735,7 +779,7 @@ private fun StatusComposer(
                             onClearPostError()
                             val picked = media
                             if (picked == null) {
-                                onPostText(text.trim(), background, font, privacy)
+                                onPostText(text.trim(), background, font, privacy, audienceIds.toList())
                             } else {
                                 onPostMedia(
                                     picked.bytes,
@@ -744,7 +788,8 @@ private fun StatusComposer(
                                     text.trim(),
                                     picked.fileName,
                                     picked.durationMs,
-                                    privacy
+                                    privacy,
+                                    audienceIds.toList()
                                 )
                             }
                         }
@@ -759,39 +804,94 @@ private fun StatusComposer(
                 }
             }
 
-            // Audience is explicit for every post; selected/excluded-contact lists
-            // are intentionally deferred until the backend can persist that policy.
             Text(
-                text = "Who can see this update?",
+                text = "Status privacy",
                 color = Color(0xCCFFFFFF),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(top = NcSpace.sm, bottom = NcSpace.xs)
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+            TextButton(
+                onClick = { showAudiencePicker = true },
+                enabled = !busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x1AFFFFFF))
             ) {
-                listOf("contacts" to "My contacts", "everyone" to "Everyone", "nobody" to "Only me").forEach { (value, label) ->
-                    val selected = privacy == value
-                    TextButton(
-                        onClick = { privacy = value },
-                        enabled = !busy,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) Color(0xFF334155) else Color(0x1AFFFFFF))
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (selected) Color.White else Color(0xCCFFFFFF),
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                        )
+                Text(
+                    text = when (privacy) {
+                        "contacts_except" -> "My contacts except… · ${audienceIds.size} excluded"
+                        "only_share_with" -> "Only share with… · ${audienceIds.size} selected"
+                        else -> "All friends"
+                    },
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (showAudiencePicker) {
+                AlertDialog(
+                    onDismissRequest = { showAudiencePicker = false },
+                    title = { Text("Status privacy") },
+                    text = {
+                        Column {
+                            Text("Choose who can see this status", color = NcTheme.extra.textSecondary)
+                            listOf(
+                                "contacts" to "All friends",
+                                "contacts_except" to "My contacts except…",
+                                "only_share_with" to "Only share with…"
+                            ).forEach { (value, label) ->
+                                TextButton(
+                                    onClick = {
+                                        privacy = value
+                                        if (value == "contacts") {
+                                            audienceIds = emptySet()
+                                            showAudiencePicker = false
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text(if (privacy == value) "●  $label" else "○  $label") }
+                            }
+                            if (privacy != "contacts") {
+                                Text(
+                                    text = if (privacy == "contacts_except") "People checked below will not see this status." else "Only people checked below will see this status.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NcTheme.extra.textTertiary
+                                )
+                                if (friends.isEmpty()) {
+                                    Text("You have no friends to select.", modifier = Modifier.padding(vertical = NcSpace.sm))
+                                }
+                                friends.forEach { friend ->
+                                    TextButton(
+                                        onClick = {
+                                            audienceIds = if (friend.id in audienceIds) audienceIds - friend.id else audienceIds + friend.id
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(if (friend.id in audienceIds) "☑  ${friend.name}" else "□  ${friend.name}")
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = { showAudiencePicker = false },
+                            enabled = privacy == "contacts" || audienceIds.isNotEmpty()
+                        ) { Text("Done") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            privacy = "contacts"
+                            audienceIds = emptySet()
+                            showAudiencePicker = false
+                        }) { Text("Cancel") }
                     }
-                }
+                )
             }
             Text(
-                text = "Your account privacy settings may limit this audience further.",
+                text = "You can change the audience for each status.",
                 color = Color(0x99FFFFFF),
                 fontSize = 10.sp,
                 modifier = Modifier.padding(bottom = NcSpace.sm)

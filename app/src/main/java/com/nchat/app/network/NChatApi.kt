@@ -617,6 +617,7 @@ class NChatApi(private val client: ApiClient) {
         contentUrl: String? = null,
         fontStyle: String? = null,
         durationMs: Long = 0L,
+        audienceIds: List<String> = emptyList(),
     ): StatusEnvelope = decode(
         client.post(
             "/status",
@@ -625,6 +626,7 @@ class NChatApi(private val client: ApiClient) {
                 put("content_type", contentType)
                 put("text_content", textContent)
                 put("privacy", privacy)
+                if (audienceIds.isNotEmpty()) putJsonArray("audience_ids") { audienceIds.forEach { add(it) } }
                 if (backgroundColor != null) put("background_color", backgroundColor)
                 if (caption != null) put("caption", caption)
                 if (contentUrl != null) put("content_url", contentUrl)

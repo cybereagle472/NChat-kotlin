@@ -91,10 +91,11 @@ async function readableMediaProof(env: Env, userId: string, key: string, purpose
     env.DB.prepare(`SELECT groups.avatar_url, EXISTS(SELECT 1 FROM trusted_media_references r WHERE r.file_path = ?1 AND r.kind = 'group_avatar' AND r.reference_id = groups.id) AS trusted FROM groups JOIN group_members gm ON gm.group_id = groups.id AND gm.user_id = ?2
       WHERE instr(coalesce(groups.avatar_url, ''), ?1) > 0 OR instr(coalesce(groups.avatar_url, ''), '%') > 0`)
       .bind(key, userId).all<{ avatar_url: string; trusted: number }>(),
-    env.DB.prepare(`SELECT user_id, privacy, content_url, thumbnail_url, EXISTS(SELECT 1 FROM trusted_media_references r WHERE r.file_path = ?1 AND r.kind = 'status' AND r.reference_id = statuses.id) AS trusted FROM statuses WHERE datetime(expires_at) > datetime('now')
+    env.DB.prepare(`SELECT id, user_id, privacy, content_url, thumbnail_url, EXISTS(SELECT 1 FROM trusted_media_references r WHERE r.file_path = ?1 AND r.kind = 'status' AND r.reference_id = statuses.id) AS trusted FROM statuses WHERE datetime(expires_at) > datetime('now')
       AND (instr(coalesce(content_url, ''), ?1) > 0 OR instr(coalesce(thumbnail_url, ''), ?1) > 0
         OR instr(coalesce(content_url, ''), '%') > 0 OR instr(coalesce(thumbnail_url, ''), '%') > 0)`)
-      .bind(key).all<{ user_id: string; privacy: string; content_url: string | null; thumbnail_url: string | null; trusted: number }>(),
+      .bind(key).all<{ id: string; user_id: string; privacy: string; content_url: string | null; thumbnail_url: string | null; trusted: number }>(),
+
   ]);
   for (const row of [...chat.results, ...group.results]) {
     const source = matchingAddress(env, key, row.media_url, row.thumbnail_url);
@@ -114,7 +115,7 @@ async function readableMediaProof(env: Env, userId: string, key: string, purpose
   for (const status of statuses.results) {
     const source = matchingAddress(env, key, status.content_url, status.thumbnail_url);
     if ((status.user_id === attachment.uploader_id || status.trusted) && source &&
-        await statusVisibleTo(env, status.user_id, userId, status.privacy)) return { key, source };
+        await statusVisibleTo(env, status.user_id, userId, status.privacy, status.id)) return { key, source };
   }
   return null;
 }

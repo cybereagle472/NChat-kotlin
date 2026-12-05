@@ -227,12 +227,13 @@ fun HomeScreen(
                     HomeTab.Status -> StatusScreen(
                         statuses = statuses,
                         listState = statusListState,
+                        friends = friends,
                         myAvatarUrl = me.avatarUrl,
                         postState = postState,
-                        onCreateText = { text, background, font, privacy ->
-                            ServiceLocator.statusRepository.createText(text, background, font, privacy)
+                        onCreateText = { text, background, font, privacy, audienceIds ->
+                            ServiceLocator.statusRepository.createText(text, background, font, privacy, audienceIds)
                         },
-                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy ->
+                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy, audienceIds ->
                             ServiceLocator.statusRepository.createMedia(
                                 bytes = bytes,
                                 mimeType = mimeType,
@@ -240,7 +241,8 @@ fun HomeScreen(
                                 caption = caption,
                                 fileName = fileName,
                                 durationMs = durationMs,
-                                privacy = privacy
+                                privacy = privacy,
+                                audienceIds = audienceIds
                             )
                         },
                         onClearPostError = { ServiceLocator.statusRepository.clearPostError() },

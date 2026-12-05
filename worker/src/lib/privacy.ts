@@ -170,7 +170,9 @@ export async function applyPrivacyToList<
 }
 
 /** Status audiences fail closed for unknown options and respect blocks in both directions. */
-export async function statusVisibleTo(env: Env, ownerId: string, viewerId: string, privacy: string): Promise<boolean> {
+export async function statusVisibleTo(
+  env: Env, ownerId: string, viewerId: string, privacy: string, statusId?: string
+): Promise<boolean> {
   if (ownerId === viewerId) return true;
   const [blocked, friends, settings] = await Promise.all([
     env.DB.prepare('SELECT 1 FROM blocked_users WHERE (user_id = ? AND blocked_user_id = ?) OR (user_id = ? AND blocked_user_id = ?) LIMIT 1')
@@ -178,6 +180,15 @@ export async function statusVisibleTo(env: Env, ownerId: string, viewerId: strin
     areFriends(env, ownerId, viewerId),
     getPrivacySettings(env, ownerId),
   ]);
-  const permits = (setting: string) => setting === 'everyone' || (setting === 'contacts' && friends);
-  return !blocked && permits(privacy) && permits(settings.status_visibility);
+  const settingAllows = settings.status_visibility === 'everyone' ||
+    (settings.status_visibility === 'contacts' && friends);
+  if (blocked || !settingAllows) return false;
+  if (privacy === 'everyone') return settings.status_visibility === 'everyone';
+  if (privacy === 'contacts') return friends;
+  if (!friends || (privacy !== 'contacts_except' && privacy !== 'only_share_with') || !statusId) return false;
+  const audience = await env.DB.prepare(
+    'SELECT COUNT(*) AS total, MAX(CASE WHEN user_id = ? THEN 1 ELSE 0 END) AS selected FROM status_audience WHERE status_id = ?'
+  ).bind(viewerId, statusId).first<{ total: number; selected: number | null }>();
+  if (!audience || audience.total === 0) return false;
+  return privacy === 'contacts_except' ? !audience.selected : !!audience.selected;
 }
