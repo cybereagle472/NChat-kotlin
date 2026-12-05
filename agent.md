@@ -4,7 +4,7 @@
 
 **How to read this file (tiered — do not read it all by default):**
 
-1. **§0 Direction** (immediately below) — the owner's standing rules. Outranks everything else here. Always read first.
+1. **Origin + one-page orientation** (immediately below), then **§0 Direction** — the owner's standing rules. §0 outranks everything else here. Always read both first.
 2. **§1 Where things stand today** and **§2 What is still open** — the current snapshot. Read with §0.
 3. **Part II — The story** — the chronological flow from the inherited project to today. Read the chapter(s) relevant to your task.
 4. **Part III — How it works now** and **Part IV — Decisions** — reference. Consult when touching that area; verify against live code before trusting detail.
@@ -14,6 +14,34 @@
 **Repository:** `cybereagle472/NChat-kotlin` (private since 2026-11-29). **App package:** `com.nchat.app`. **Verified by:** Arena.ai Agent Mode, re-checked against source at `beb77d0` / app 1.0.91 on 2026-12-05.
 
 ---
+## How this file began — the Master Prompt origin (read this first, 30 seconds)
+
+The chain of custody for everything in this repository is:
+
+**Owner's NChat Master Prompt → first agent's audit → this file → every agent since.**
+
+1. **The owner supplied the founding directive**: `NChat_Master_Prompt.txt` in the repo root (1,833 lines). It assigns the agent the whole engineering team at once — principal architect, full-stack/Android/backend/database/security/realtime/UI/QA engineers, project manager and documentation manager (§1) — under non-negotiable rules: preserve the existing project and its identity, never fake functionality, evidence before implementation, no destructive shortcuts, no fabricated completion (§2). Its first task order (§3) is: *discover and map the entire project before changing anything.*
+2. **The first agent obeyed it literally (Phase 0, 2026-11-09).** It audited both repositories, mapped architecture/features/security, and then — exactly as the Prompt's §4 instructed ("CREATE THE PERMANENT PROJECT MEMORY FILE", with a prescribed 36-section contents list) — created this `agent.md`, consolidating nine existing Markdown files into one. That is why the old file's sections were numbered §§1–36: they are the Prompt's list, item for item.
+3. **Every agent since has maintained this one file** as the living memory: findings, fixes, incidents and owner decisions were appended in date order until 2026-12-05, when it was restructured into the flow you are reading (verbatim previous version: `docs/agent-history-archive.md`).
+4. **Authority order when sources disagree:** live code today → §0 below (owner's later decisions) → this file's story/reference → the Master Prompt (founding vision). The Prompt's phase letters A–R (§6 of the Prompt) are still how the owner names roadmap phases (§0 Rule 12), but the owner has repeatedly re-ordered actual work since — E2EE jumped the queue, for example (Chapter 5). Later owner words in §0 and Part II override the Prompt's original order.
+
+## The whole project in one page — instant orientation for a new agent
+
+| Question | Answer today (2026-12-05) |
+|---|---|
+| What is NChat? | A private messenger: native Android app (`com.nchat.app`, Kotlin/Jetpack Compose) with default end-to-end encryption, distributed by direct APK download + in-app updater. No Play Store, no FCM, no paid services. |
+| Which backend do users depend on? | **Only `worker/`** — the Cloudflare Worker (`nchat-friends.usa66486.workers.dev`) with D1 (`nchat-db`), R2 (`nchat-media`, `nchat-backups`) and the `RealtimeRoom` Durable Object. A merge to `main` touching `worker/` deploys it to every user (§0 Rule 6). |
+| What is `server/` (Rust)? | A second implementation deployed **nowhere**. Do not work on it unless the owner asks for exactly that; its tests are the written specification for how `worker/` should answer (§0 Rule 3). |
+| Who is the owner and how do they work? | Product owner, **phone only — no PC, no terminal**. They act in the Cloudflare/GitHub phone UIs and by saying “merge”. Never hand them terminal commands; explain in plain words with examples (§0 Rules 8, 12). |
+| What is current? | App **1.0.91 (99)**, released 2026-12-05. Repo **private**; updates come from the Worker's own `/updates/*` (R2), GitHub is legacy fallback. D1 migrations to **0015** (0013 burned). E2EE default since 1.0.78. Live risk: calling on Android 10 (TECNO KD7) and no phone report yet for 1.0.90/1.0.91. Full snapshot: §1. |
+| What is the budget? | **$0/month hard ceiling** (§0 Rule 15): Cloudflare free tiers + GitHub Actions private allowance only. Estimate cost/headroom before proposing anything. |
+
+**Your first five actions as a new agent:** (1) read §0 below; (2) read §1–§2; (3) read the Part II story chapter for your task; (4) verify everything against live code; (5) ask the owner plainly before any product, deployment or version decision (§0 Rule 16).
+
+**Traps that have already burned agents — do not repeat them:** fixing `server/` instead of `worker/` (Chapter 2); merging `worker/` without warning that it deploys to everyone — including the ≥20-commit surprise (Chapter 6); changing the Worker name or `wrangler.toml` bindings, which *are* the app's address (Chapter 3); giving the phone-only owner terminal commands (Rule 8); reading the archive/middle history as current truth; calling anything “finished” without test/CI/phone evidence (Master Prompt §2.4).
+
+---
+
 ## 0. Direction — read this first (set by the owner on 2026-11-11)
 
 This block outranks everything below it. Older text below may say that the Cloudflare backend is in `nchat-friends`, that the Worker is a “read-only reference”, that `nchat-friends` is “outside this work”, or that Phase 1 is “finished”. Where it does, this block is right and that text is history.
@@ -138,7 +166,7 @@ Excluded/retired: Supabase, Firebase/FCM, paid email/SMS/push, Google Play ($25 
 
 ## Chapter 2 — 2026-11-09 to 11-10: Phase 0 audit, then Phase 1 on the wrong backend
 
-**When / why.** 2026-11-09 (Phase 0, merged via PR #87) and 2026-11-10 (Phase 1, PR #89): the owner asked for a full discovery/audit and then critical-security fixes. This file was created by consolidating nine project Markdown files into one memory (ADR-014).
+**When / why.** 2026-11-09 (Phase 0, merged via PR #87) and 2026-11-10 (Phase 1, PR #89): the owner asked for a full discovery/audit and then critical-security fixes. This file was created by consolidating nine project Markdown files into one memory (ADR-014) — following the owner's **NChat Master Prompt** (`NChat_Master_Prompt.txt`, repo root), whose §3 ordered discover-first and whose §4 prescribed this file's original 36-section contents list. The Prompt remains the founding directive; this file is its living continuation.
 
 **What was found (Phase 0).** A verified inventory: 22-table SQLite schema shared by both backends; 81 Worker endpoints vs 72 Rust route patterns; 73 Android API methods. The critical Worker gaps were: (1) `GET /media/file/*` public with immutable caching — anyone with a link could read anyone's photo; (2) any signed-in account could join any `dm:`/`group:`/`call:` realtime room and the Durable Object relayed arbitrary client frames; (3) missing membership checks on group/status/call routes; (4) no rate limiting and a public `/auth/check-email` account-existence oracle; (5) permissive CORS and a hardcoded admin e-mail.
 
@@ -244,7 +272,7 @@ A sequence of owner-driven rounds (app-side unless noted), each merged only on t
 
 **Shipped.** 1.0.90 carried the call-quality/adaptive-media/background/group improvements; **1.0.91 (99) published 2026-12-05** (`nchat-v1.0.91`): status custom audiences enforced server-side (migration **0015** `status_audience`: All friends / My contacts except / Only share with), status composer + full-screen viewer, Archived entry reachable even when everything is archived. No phone-test result for 1.0.90/1.0.91 is recorded in this file yet (§2 item 4).
 
-**Documentation flow this day.** (1) §0/§0.1/§0.2 were refreshed to 1.0.91 and the private repository (PR #130, commit `c68dd5a`) — the top block had lapsed from its own Rule 10. (2) A root **`AGENTS.md`** pointer was added (PR #130, `4512b14`) because many agent tools look for that standard uppercase name and missed this file's lowercase `agent.md`; it contains no rules, only directions to §0 + the latest entries. (3) **This restructure (2026-12-05):** the 3,884-line append-only file was rewritten into the flow you are reading — §0 rules verbatim, today's snapshot, still-open list, this story, how it works now, decisions — with the verbatim previous version preserved in the repo at `docs/agent-history-archive.md` (and in git, `beb77d0:agent.md`). The old instruction “read this entire file” (§35 of the old numbering) is replaced by the tiered reading guide at the top, and `AGENTS.md` was updated in the same commit to point at §0 + §1/§2 + the Part II chapter for the task. Supabase is retired and untouched throughout (§0 rule 15).
+**Documentation flow this day.** (1) §0/§0.1/§0.2 were refreshed to 1.0.91 and the private repository (PR #130, commit `c68dd5a`) — the top block had lapsed from its own Rule 10. (2) A root **`AGENTS.md`** pointer was added (PR #130, `4512b14`) because many agent tools look for that standard uppercase name and missed this file's lowercase `agent.md`; it contains no rules, only directions to §0 + the latest entries. (3) **This restructure (2026-12-05):** the 3,884-line append-only file was rewritten into the flow you are reading — §0 rules verbatim, today's snapshot, still-open list, this story, how it works now, decisions — with the verbatim previous version preserved in the repo at `docs/agent-history-archive.md` (and in git, `beb77d0:agent.md`). The old instruction “read this entire file” (§35 of the old numbering) is replaced by the tiered reading guide at the top, and `AGENTS.md` was updated in the same commit to point at §0 + §1/§2 + the Part II chapter for the task. At the owner's request before merge, the front door at the top of this file (Master Prompt origin + whole-project-in-one-page) was added so a brand-new agent gets the entire project instantly, in order, without losing or skipping context. Supabase is retired and untouched throughout (§0 rule 15).
 
 **Status now.** The next agent reads: `AGENTS.md` → §0 → §1/§2 → the story chapter for its task → Part III reference, verifying against code. Open work is §2. The file's own rule remains: keep the top true in the same commit as any change to reality.
 
