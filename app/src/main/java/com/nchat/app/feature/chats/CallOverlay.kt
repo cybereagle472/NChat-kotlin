@@ -260,6 +260,7 @@ fun CallOverlay(
                         color = when {
                             live -> Color(0xFF4ADE80)
                             call.state == CallState.Ended -> Color(0xFFFCA5A5)
+                            ringing && !call.note.isNullOrBlank() -> Color(0xFFFCA5A5)
                             else -> Color.White.copy(alpha = 0.8f)
                         },
                         fontSize = 17.sp,
@@ -408,6 +409,7 @@ private fun statusLine(
     call.state == CallState.Ended -> call.note ?: "Call ended"
     connecting -> "Connecting…"
     canAnswer -> if (call.isVideo) "Incoming video call…" else "Incoming call…"
+    ringing && !call.note.isNullOrBlank() -> call.note ?: ""
     ringing -> if (call.isVideo) "Ringing… (video)" else "Ringing…"
     else -> "Call ended"
 }

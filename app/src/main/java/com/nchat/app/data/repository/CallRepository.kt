@@ -848,31 +848,27 @@ class RemoteCallRepository(
              * The tone that belongs to the truth the server just told us.
              *
              * `busy` and `offline` are not "ringing that has not been answered yet": nothing will
-             * happen, so the call is closed at once — with the tone for its reason — instead of
-             * leaving somebody listening to a ringing line for thirty seconds.
+             * connect, but the screen **stays** — tone looping, reason shown, hangup button on
+             * screen — until the user hangs up himself, the way a telephone busy line behaves
+             * (owner decision 2026-12-05, superseding the Dec-03 auto-close after one tone).
+             * The state deliberately stays `Ringing` (with the reason in `note`) so the overlay
+             * shows its Cancel button; returning here also means the ring-timeout job below is
+             * never armed, so nothing closes this screen from underneath the user. The server
+             * row for a busy/offline attempt is already finished server-side, so the hangup
+             * tap's end call is a harmless no-op there.
              */
             when (envelope?.reason) {
                 "busy" -> {
                     com.nchat.app.core.diagnostics.CallTrace.step("dial: busy")
                     com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Busy)
-                    _active.value = _active.value?.copy(state = CallState.Ended, note = "They're on another call")
-                    scope.launch {
-                        delay(toneHoldMs(com.nchat.app.core.media.CallTonePlayer.Tone.Busy))
-                        com.nchat.app.core.media.CallTonePlayer.stop()
-                        finish(callId, "declined", 0L)
-                    }
+                    _active.value = _active.value?.copy(note = "They're on another call")
                     return@safeCallLaunch
                 }
 
                 "offline" -> {
                     com.nchat.app.core.diagnostics.CallTrace.step("dial: offline")
                     com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Unreachable)
-                    _active.value = _active.value?.copy(state = CallState.Ended, note = "They're not reachable right now")
-                    scope.launch {
-                        delay(toneHoldMs(com.nchat.app.core.media.CallTonePlayer.Tone.Unreachable))
-                        com.nchat.app.core.media.CallTonePlayer.stop()
-                        finish(callId, "missed", 0L)
-                    }
+                    _active.value = _active.value?.copy(note = "They're not reachable right now")
                     return@safeCallLaunch
                 }
 
@@ -972,6 +968,8 @@ class RemoteCallRepository(
             0L
         }
         stopTimeouts()
+        // Any hangup silences the ring/busy tone at once (tones loop until stopped).
+        com.nchat.app.core.media.CallTonePlayer.stop()
         // "Cancel" before the server even had an id: stop building the call, do not wait for it.
         if (call.id.isBlank()) dialJob?.cancel()
         _active.value = if (call.state == CallState.Ringing) {
@@ -1750,17 +1748,6 @@ class RemoteCallRepository(
     }
 
     /** Ends a call server-side, tears the media down, and lets the screen show the outcome. */
-    /**
-     * How long a busy or unreachable tone is heard before its call closes itself.
-     *
-     * One full pass of the file, never less than a moment and never more than the ring window — so
-     * a one-second busy tone does not disappear before it is heard, and a twenty-second tone is not
-     * cut off halfway through its own sentence.
-     */
-    private fun toneHoldMs(tone: com.nchat.app.core.media.CallTonePlayer.Tone): Long =
-        com.nchat.app.core.media.CallTonePlayer.durationMs(context, tone)
-            .coerceIn(REASON_TONE_MS, MAX_REASON_TONE_MS)
-
     private fun finish(id: String?, status: String, seconds: Long, media: Boolean = true) {
         if (terminated) return
         terminated = true
@@ -2116,9 +2103,6 @@ class RemoteCallRepository(
         /** The reference's own numbers (`CallModal.tsx:18`, `:26`, `:33`). */
         const val RING_TIMEOUT_MS = 45_000L
 
-        /** The floor and the ceiling for a "busy" or "offline" tone before its call closes. */
-        const val REASON_TONE_MS = 2_600L
-        const val MAX_REASON_TONE_MS = 20_000L
         const val CONNECTING_TIMEOUT_MS = 20_000L
         /**
          * How long a live call may sit in `DISCONNECTED` before it is declared lost.

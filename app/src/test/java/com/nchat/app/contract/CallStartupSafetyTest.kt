@@ -348,6 +348,11 @@ class CallStartupSafetyTest {
 
         val worker = read("worker/src/routes/calls.ts")
         assertTrue("the server decides busy/offline", worker.contains(": 'offline'"))
+        // 2026-12-05 always-busy regression: busy/offline screens stay until hangup (no
+        // auto-close), and the server only counts fresh calls as busy.
+        assertFalse("busy no longer auto-closes after one tone", repo.contains("toneHoldMs"))
+        assertTrue("busy screen keeps its reason and stays ringing", repo.contains("note = \"They're on another call\""))
+        assertTrue("the server only counts fresh calls as busy", worker.contains("freshCallCutoffs"))
         assertTrue("and says so in the answer", worker.contains("created_at }, reason"))
         assertTrue(
             "presence is asked of the room, not guessed",
