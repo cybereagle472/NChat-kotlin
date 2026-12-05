@@ -1,5 +1,6 @@
 package com.nchat.app.feature.status
 
+import android.graphics.BitmapFactory
 import android.widget.VideoView
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -32,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -43,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -54,13 +57,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import coil.compose.AsyncImage
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.designsystem.NcSpace
 import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.data.model.StatusUpdate
 import com.nchat.app.network.MediaFiles
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** How long a text or photo status stays before it advances, as WhatsApp does. */
 private const val STATUS_DURATION_MS = 5_000
@@ -115,6 +118,15 @@ fun StatusViewer(
     LaunchedEffect(index) {
         onViewed(current.id)
         progress.snapTo(0f)
+    }
+
+    // A viewer opened just before the 24-hour boundary must not keep the status visible past it.
+    LaunchedEffect(current.id, current.expiresAt) {
+        val remaining = current.expiresAt - System.currentTimeMillis()
+        if (remaining <= 0L) advance() else {
+            delay(remaining)
+            advance()
+        }
     }
 
     // The timer only drives text and photos; a video is measured by the player below.
@@ -184,12 +196,9 @@ fun StatusViewer(
                 }
             )
 
-            isPhoto -> AsyncImage(
-                model = url,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
+            isPhoto -> key(current.id) {
+                StatusPhoto(url = url.orEmpty(), statusId = current.id)
+            }
 
             else -> Box(
                 modifier = Modifier
@@ -404,6 +413,32 @@ fun StatusViewer(
  * position, which is the only way a 40-second clip and a 4-second clip can both look right.
  */
 @Composable
+private fun StatusPhoto(url: String, statusId: String) {
+    var file by remember(statusId) { mutableStateOf<java.io.File?>(null) }
+    var bitmap by remember(statusId) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(statusId) {
+        MediaFiles.ephemeralFile(url, "jpg", "status").onSuccess { local ->
+            file = local
+            bitmap = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                BitmapFactory.decodeFile(local.absolutePath)?.asImageBitmap()
+            }
+            if (bitmap == null) NcToaster.show("Couldn't load this status")
+        }.onFailure { NcToaster.show("Couldn't load this status") }
+    }
+    DisposableEffect(statusId) {
+        onDispose { runCatching { file?.delete() } }
+    }
+    bitmap?.let {
+        androidx.compose.foundation.Image(
+            bitmap = it,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
 private fun StatusVideo(
     url: String,
     paused: Boolean,
@@ -419,12 +454,14 @@ private fun StatusVideo(
     var media by remember(statusId) { mutableStateOf<android.media.MediaPlayer?>(null) }
 
     LaunchedEffect(statusId) {
-        val result = MediaFiles.local(url)
-        result.onSuccess { file = it }.onFailure { onFailed() }
+        MediaFiles.ephemeralFile(url, "mp4", "status").onSuccess { file = it }.onFailure { onFailed() }
     }
 
     // Leaving this status must stop its sound: a `VideoView` keeps decoding after the composable
     // that created it is gone unless it is told otherwise, and the next story would play over it.
+    DisposableEffect(statusId) {
+        onDispose { runCatching { file?.delete() } }
+    }
     DisposableEffect(player) {
         onDispose { runCatching { player?.stopPlayback() } }
     }

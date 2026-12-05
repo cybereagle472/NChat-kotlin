@@ -303,13 +303,55 @@ class CallStartupSafetyTest {
             "and it expires on its own",
             read("worker/src/durable-objects/RealtimeRoom.ts").contains("SFU_PUBLICATION_TTL_MS")
         )
-        assertTrue("the worker deploys itself", java.io.File(root, ".github/workflows/deploy-worker.yml").exists())
+        // Cloudflare builds the worker from this repository whenever `worker/` changes; a second
+        // deploy path in Actions would only be a thing to keep in sync.
+        assertFalse(
+            "no duplicate deploy workflow",
+            java.io.File(root, ".github/workflows/deploy-worker.yml").exists()
+        )
         // And the two ends agree about how many people fit.
         assertTrue("two ceilings in the worker", route.contains("const SFU_CEILING = 15"))
         assertTrue(
             "and the app decides by the transport it actually got",
             read("app/src/main/java/com/nchat/app/data/calls/GroupCallPolicy.kt")
                 .contains("viaSfu")
+        )
+    }
+
+    @Test
+    fun theSoundsOfAChatAreEventsAndTheSoundsOfACallAreReasons() {
+        val screen = read("app/src/main/java/com/nchat/app/feature/chats/ConversationScreen.kt")
+        // Opening a chat is silent: history is older than the instant the conversation opened.
+        assertTrue("the open time is the anchor", screen.contains("val openedAt = remember(chatId)"))
+        assertTrue("history cannot be mistaken for arrivals", screen.contains("CLOCK_GRACE_MS"))
+        // The whoosh belongs to the server accepting the message, not to the finger.
+        assertTrue(
+            "sent sound follows the delivery state",
+            screen.contains("previous[message.id] == DeliveryState.Sending")
+        )
+        assertFalse(
+            "and no longer fires on the tap",
+            screen.contains("ChatSounds.sent()\n                    viewModel.onSend()")
+        )
+
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/CallRepository.kt")
+        assertTrue("the caller hears why", repo.contains("CallTonePlayer.Tone.Busy"))
+        assertTrue(repo.contains("CallTonePlayer.Tone.Unreachable"))
+        assertTrue("and hears it ring", repo.contains("CallTonePlayer.Tone.Ringing"))
+        assertTrue("answered silences it", repo.contains("// Answered: the ringback has done its job"))
+        assertTrue("so does the end of the call", repo.contains("terminated = true\n        com.nchat.app.core.media.CallTonePlayer.stop()"))
+
+        // The tones are looked up by name, so a build without them plays silence instead of
+        // failing to compile — and dropping the files in later needs no code change.
+        val player = read("app/src/main/java/com/nchat/app/core/media/CallTonePlayer.kt")
+        assertTrue(player.contains("getIdentifier(name, \"raw\""))
+
+        val worker = read("worker/src/routes/calls.ts")
+        assertTrue("the server decides busy/offline", worker.contains(": 'offline'"))
+        assertTrue("and says so in the answer", worker.contains("created_at }, reason"))
+        assertTrue(
+            "presence is asked of the room, not guessed",
+            read("worker/src/durable-objects/RealtimeRoom.ts").contains("/online")
         )
     }
 

@@ -9,6 +9,9 @@ import com.nchat.app.network.E2eeBackup
  */
 internal object BackupText {
 
+    /** Shared location for the single latest backup copy. */
+    const val BACKUP_LOCATION = "Download/NChat/Backups"
+
     /** Under the name of the page, and on its row in Settings. */
     const val SUBTITLE = "For a new phone, or after erasing this one"
 
@@ -16,8 +19,9 @@ internal object BackupText {
         "Encrypted messages can be read only on the phone that received them. A new phone, or this one after " +
             "\"Log out and erase\", cannot show them — unless you have a backup. Logging out alone keeps them " +
             "on this phone and needs none.\n\n" +
-            "A backup is one file, locked with a passphrase that only you know. Keep it wherever you like. " +
-            "NChat never sees the passphrase and cannot recover it."
+            "A backup is one encrypted file in Download/NChat/Backups. The latest copy replaces the old one " +
+            "only after it succeeds. Keep the passphrase safe: NChat cannot recover it. For daily automatic " +
+            "backups, NChat stores a protected copy on this phone; it is not included in the backup file."
 
     const val PASSPHRASE_ADVICE =
         "Use several words. Anyone who gets hold of the file can try passphrases for as long as they like."
@@ -74,15 +78,12 @@ internal object BackupText {
 
     const val NO_PASSPHRASE = "Type the passphrase of the backup first, then choose the file."
 
-    const val NOT_SAVED = "The backup could not be saved, and nothing was left in the file. Try again, or choose another place for it."
+    const val NOT_SAVED = "The new backup could not be completed. Any previous backup was kept; check available storage and try again."
 
     const val NOT_READ = "The file could not be read. Try again, or copy it onto this phone first."
-
-    fun fileName(year: Int, month: Int, day: Int): String = "nchat-backup-$year-${twoDigits(month)}-${twoDigits(day)}.nchatbackup"
 
     private const val UNAVAILABLE = "Encrypted chats can't be opened on this phone right now. Restart NChat and try again."
 
     private fun counted(count: Int, what: String): String = "$count $what" + if (count == 1) "" else "s"
 
-    private fun twoDigits(value: Int): String = if (value < 10) "0$value" else value.toString()
 }

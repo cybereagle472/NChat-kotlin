@@ -10,8 +10,10 @@ import java.io.File
  *
  * - NChat rings with **its own** two ringtones and beeps with **its own** two message tones; the
  *   phone's default ringtone belongs to another app and must never be heard from this one,
- * - an opened chat makes two sounds, both instantaneous: a pop when the other side's message
- *   arrives, a whoosh when your own leaves — and neither while the chat is not in front,
+ * - an opened chat makes two sounds: a pop when the other side's message arrives while you are
+ *   reading, and a whoosh when your own message is **accepted by the server** — never on the tap,
+ *   which used to announce messages that had not left. Neither plays while the chat is not in front,
+ *   and opening a chat is silent (owner, 2026-12-03),
  * - the default chat background is the low-poly field he designed for nchat-friends, with a light
  *   and a dark dressing, and the three pictures he supplied are presets beside it.
  *
@@ -35,7 +37,11 @@ class ChatSoundAndBackdropTest {
             "raw/notification_1.mp3",
             "raw/notification_2.mp3",
             "raw/chat_incoming.mp3",
-            "raw/chat_sent.mp3"
+            "raw/chat_sent.mp3",
+            // The three tones of a call being placed (owner's files, 2026-12-03).
+            "raw/ringingcall.mp3",
+            "raw/busyline.mp3",
+            "raw/callingtone.mp3"
         ).forEach { name ->
             assertTrue("the tone $name must ship with the app", resource(name).isFile)
         }
@@ -88,20 +94,25 @@ class ChatSoundAndBackdropTest {
     fun anOpenChatPopsOncePerArrivalAndOnceForYourOwnMessage() {
         val conversation = source("feature/chats/ConversationScreen.kt")
         assertTrue(
-            "arrivals are compared against what was already on screen",
-            conversation.contains("val arrivals = messages.filter { it.id !in previous && !it.isMine }")
+            "arrivals are still judged against what was already on screen",
+            conversation.contains("message.id !in previous")
         )
         assertTrue(
             "the other side's message pops",
             conversation.contains("ChatSounds.incoming()")
         )
-        assertTrue(
-            "your own message whooshes at the tap, not when the store echoes it back",
+        assertFalse(
+            "the whoosh no longer belongs to the tap",
             conversation.contains("ChatSounds.sent()\n                    viewModel.onSend()")
         )
         assertTrue(
-            "history that was already there when the chat opened is silent",
-            conversation.contains("if (previous.isEmpty() && arrivals.size == messages.size) return@LaunchedEffect")
+            "it plays when the message is accepted: Sending → anything else",
+            conversation.contains("previous[message.id] == DeliveryState.Sending")
+        )
+        assertTrue(
+            "history that was already there when the chat opened is silent, page by page",
+            conversation.contains("val openedAt = remember(chatId)") &&
+                conversation.contains("message.timestamp >= openedAt - CLOCK_GRACE_MS")
         )
         assertTrue(
             "nothing is played while the app is in the background",

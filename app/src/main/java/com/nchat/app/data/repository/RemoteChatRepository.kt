@@ -1278,6 +1278,11 @@ class RemoteChatRepository(
                 val mimeType = file.mimeType
                 val bytes = file.bytes
                 val thumbnail = file.thumbnail
+                if (effectiveViewOnce && !online()) {
+                    setUploadProgress(chatId, localId, null)
+                    markFailed(chatId, localId, "View-once media needs a connection and cannot be queued")
+                    return@launch
+                }
                 if (stream(chatId).value.none { it.id == localId }) return@launch
                 // In an encrypted conversation the file is sealed before it leaves the phone,
                 // so whether this one is has to be settled before anything is uploaded.
@@ -1346,20 +1351,21 @@ class RemoteChatRepository(
                     if (error is CancellationException) throw error
                     result.getOrNull()?.url.shareableMediaUrl()
                 }
-                if (!enqueue(
-                    OutboxEntry(
-                        clientId = localId,
-                        chatId = chatId,
-                        isGroup = isGroup(chatId),
-                        ownerId = myId,
-                        text = body,
-                        type = kind.wireType(),
-                        mediaUrl = uploadedUrl,
-                        thumbnailUrl = thumb,
-                        fileName = fileName,
-                        fileSize = media.fileSize?.toString()
-                    )
-                )) return@launch
+                val queuedEntry = OutboxEntry(
+                    clientId = localId,
+                    chatId = chatId,
+                    isGroup = isGroup(chatId),
+                    ownerId = myId,
+                    text = body,
+                    type = kind.wireType(),
+                    mediaUrl = uploadedUrl,
+                    thumbnailUrl = thumb,
+                    fileName = fileName,
+                    fileSize = media.fileSize?.toString()
+                )
+                // A view-once file is never put in the durable outbox; retrying it from disk
+                // would turn one-time media into persistent local storage.
+                if (!effectiveViewOnce && !enqueue(queuedEntry)) return@launch
                 var failure: Throwable? = null
                 val created = sendWithRetry(onFailure = { failure = it }) {
                     // Same as voice: the URL goes in `content` too, so a client that only reads
@@ -1391,9 +1397,10 @@ class RemoteChatRepository(
                 }
                 if (created == null) {
                     val transient = isTransientSendFailure(failure)
-                    if (transient && outbox != null) return@launch
-                    if (!transient) failAndDequeue(chatId, localId, failure)
-                    else markFailed(chatId, localId, failure?.describeSend())
+                    if (effectiveViewOnce && !transient) runCatching { api.deleteMedia(uploadedUrl) }
+                    if (transient && outbox != null && !effectiveViewOnce) return@launch
+                    if (effectiveViewOnce || transient) markFailed(chatId, localId, failure?.describeSend())
+                    else failAndDequeue(chatId, localId, failure)
                     return@launch
                 }
                 outbox?.remove(localId)
@@ -1509,7 +1516,7 @@ class RemoteChatRepository(
      * address with the key in the fragment ([SealedMedia]), so a retry — in a moment or after a
      * restart — sends the same file again instead of sealing and uploading another.
      */
-    private suspend fun uploadSealedFile(row: OutboxEntry, content: ByteArray): OutboxEntry {
+    private suspend fun uploadSealedFile(row: OutboxEntry, content: ByteArray, cacheOnDevice: Boolean = true): OutboxEntry {
         check(content.isNotEmpty()) { "the attachment is empty" }
         check(content.size <= E2eeAttachment.MAX_BYTES) { "this file is too large to send encrypted (the limit is 44 MB)" }
         val key = E2eeAttachment.newKey()
@@ -1529,8 +1536,9 @@ class RemoteChatRepository(
         val url = uploaded.url.shareableMediaUrl()?.takeIf { SealedMedia.isOn(mediaRoot, it) }
             ?: throw IOException("The upload did not return a usable address")
         val address = SealedMedia.address(url, key, content.size.toLong(), SealedMedia.extensionFor(row.mimeType, row.fileName))
-        // This phone has the file already: its own bubble need not download and open it.
-        MediaFiles.sealedFiles.seed(address, content)
+        // Ordinary chat media may be kept in NChat's visible media folders. View-once bytes must
+        // never enter that durable store — its viewer uses a separate disposable cache path.
+        if (cacheOnDevice) MediaFiles.sealedFiles.seed(address, content)
         return row.copy(mediaUrl = address, fileSize = content.size.toString())
     }
 
@@ -1587,7 +1595,7 @@ class RemoteChatRepository(
         val chatId = entry.chatId
         val localId = entry.clientId
         val row = try {
-            uploadSealedFile(entry, content)
+            uploadSealedFile(entry, content, cacheOnDevice = !viewOnce)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -1599,15 +1607,18 @@ class RemoteChatRepository(
         updateMessages(chatId) { messages ->
             messages.map { if (it.id == localId) it.copy(mediaUrl = row.mediaUrl, thumbnailUrl = row.thumbnailUrl) else it }
         }
-        if (!enqueue(row)) return
+        if (!viewOnce && !enqueue(row)) return
         var failure: Throwable? = null
         val created = sendWithRetry(onFailure = { failure = it }) { sendSealedFile(row, viewOnce) }
         if (created == null) {
             val transient = isTransientSendFailure(failure)
-            // Still queued, with its sealed file: the next flush sends the message alone.
-            if (transient && outbox != null) return
-            if (!transient) failAndDequeue(chatId, localId, failure)
-            else markFailed(chatId, localId, failure?.describeSend())
+            // If the message could not be created, the uploaded one-time blob has no recipient:
+            // remove it immediately rather than leaving an orphan on the server.
+            if (viewOnce && !transient) runCatching { api.deleteMedia(row.mediaUrl.orEmpty()) }
+            // Ordinary media is safely queued; view-once media is deliberately memory-only and fails visibly instead.
+            if (transient && outbox != null && !viewOnce) return
+            if (viewOnce || transient) markFailed(chatId, localId, failure?.describeSend())
+            else failAndDequeue(chatId, localId, failure)
             return
         }
         outbox?.remove(localId)
@@ -2507,6 +2518,7 @@ class RemoteChatRepository(
     override suspend fun openViewOnce(chatId: String, messageId: String): Result<String> = runCatching {
         val dto = api.openViewOnceMessage(messageId)
         val viewedAt = dto.viewedAt ?: utcNowIso()
+        stream(chatId).value.firstOrNull { it.id == messageId }?.let { forgetSealed(chatId, it) }
         updateMessages(chatId) { list ->
             list.map {
                 if (it.id == messageId) {
@@ -3530,6 +3542,9 @@ class RemoteChatRepository(
         val media = sealedAddress
             ?: mediaUrl?.takeIf { opened == null && it.isNotBlank() }
             ?: content.trim().takeIf { opened == null && kind != MessageKind.Text && it.isPlayableUrl() }
+        // Remove any legacy durable copy created by older app versions. View-once media is
+        // always fetched into its dedicated disposable cache, never this account media store.
+        if (viewOnce) MediaFiles.sealedFiles.forget(sealedAddress ?: media)
         // When `content` *is* the URL there is no caption to print under the bubble.
         val caption = when {
             isDeleted -> "This message was deleted"

@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { deletedAmong } from '../lib/deleted';
 import type { Env, Variables } from '../types';
 import { requireAuth } from '../middleware/auth';
 import { limitContact } from '../middleware/rate-limit';
@@ -246,7 +247,12 @@ friends.get('/', async (c) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = (results ?? []) as any[];
   const presenceMap = await getPresenceMap(c.env, rows.map((r) => r.id));
-  const profiles = await applyPrivacyToList(c.env, userId, rows.map((r) => profilePublic(r, presenceMap.get(r.id))));
+  const gone = await deletedAmong(c.env, rows.map((r) => r.id));
+  const profiles = await applyPrivacyToList(
+    c.env,
+    userId,
+    rows.map((r) => ({ ...profilePublic(r, presenceMap.get(r.id)), deleted: gone.has(r.id) }))
+  );
   const friendsList = rows.map((r, i) => ({ id: r.id, profile: profiles[i] }));
   return c.json({ friends: friendsList });
 });

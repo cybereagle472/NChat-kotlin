@@ -79,6 +79,33 @@ calls.post('/', limitContact, async (c) => {
     .first();
   if (blocked) return c.json({ error: 'Cannot call this user' }, 403);
 
+  /*
+   * Why this call will (or will not) ring, decided here rather than guessed on the phone.
+   *
+   * `busy` is a fact: they are already in a call. `offline` is a fact too — their personal realtime
+   * room holds no socket, so nothing can reach the phone. Everything else is `ringing`, even if they
+   * are asleep or the phone is on silent: that is a different thing, and the app must not tell the
+   * caller "offline" when somebody simply did not pick up.
+   */
+  const [roomOnline, busyRow] = await Promise.all([
+    c.env.REALTIME
+      .get(c.env.REALTIME.idFromName(userRoomId(receiver_id)))
+      .fetch('https://realtime.internal/online', { method: 'POST' })
+      .then((response) => response.json() as Promise<{ sockets?: number }>)
+      .catch(() => ({ sockets: 1 })),
+    c.env.DB.prepare(
+      `SELECT 1 AS busy FROM calls
+       WHERE (caller_id = ?1 OR receiver_id = ?1) AND status IN ('ringing', 'answered')`
+    )
+      .bind(receiver_id)
+      .first<{ busy: number }>(),
+  ]);
+  const reason: 'busy' | 'offline' | 'ringing' = busyRow
+    ? 'busy'
+    : (roomOnline.sockets ?? 1) > 0
+      ? 'ringing'
+      : 'offline';
+
   const id = newId();
   const created_at = nowIso();
   const inserted = await c.env.DB.prepare(
@@ -125,7 +152,10 @@ calls.post('/', limitContact, async (c) => {
     call: { id, caller_id: userId, receiver_id, call_type, status: 'ringing', created_at, offer_sdp, caller_profile: callerProfile },
   });
 
-  return c.json({ call: { id, caller_id: userId, receiver_id, call_type, status: 'ringing', created_at } }, 201);
+  return c.json(
+    { call: { id, caller_id: userId, receiver_id, call_type, status: 'ringing', created_at }, reason },
+    201
+  );
 });
 
 // Generic signaling passthrough (ICE candidates, renegotiation, etc.) — the

@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { isDeletedAccount } from '../lib/deleted';
 import type { Env, Variables } from '../types';
 import { requireAuth } from '../middleware/auth';
 import { attachmentProofs, attachmentProofGuard, guardedUserAvatarReferences } from '../lib/media-access';
@@ -199,7 +200,10 @@ users.get('/:id', async (c) => {
   const row = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
   if (!row) return c.json({ error: 'Not found' }, 404);
   const lastActiveAt = await getPresence(c.env, id);
-  let profile = profilePublic(row, lastActiveAt, id === viewerId);
+  // `deleted` is the difference between a name that vanished and a person who left: the app shows
+  // one sentence for the first and the other for the second.
+  const gone = await isDeletedAccount(c.env, id);
+  let profile = { ...profilePublic(row, lastActiveAt, id === viewerId), deleted: gone };
   if (id !== viewerId) {
     const [settings, isFriend] = await Promise.all([
       getPrivacySettings(c.env, id),

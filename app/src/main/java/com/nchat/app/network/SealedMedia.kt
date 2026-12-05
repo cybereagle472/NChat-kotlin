@@ -281,7 +281,16 @@ class SealedMediaStore(
         }
     }
 
-    private fun fileFor(ref: SealedMedia.Ref): File? = directory()?.let { File(it, nameOf(ref) + "." + ref.extension) }
+    private fun fileFor(ref: SealedMedia.Ref): File? = directory()?.let { root ->
+        val folderName = when {
+            ref.extension in IMAGE_EXTENSIONS -> "Images"
+            ref.extension in VIDEO_EXTENSIONS -> "Videos"
+            ref.extension in AUDIO_EXTENSIONS -> "Audio"
+            ref.extension in DOCUMENT_EXTENSIONS -> "Documents"
+            else -> "Other"
+        }
+        File(File(root, folderName), nameOf(ref) + "." + ref.extension)
+    }
 
     /** A name that says nothing of the address, and differs when the key does. */
     private fun nameOf(ref: SealedMedia.Ref): String {
@@ -310,9 +319,14 @@ class SealedMediaStore(
     }
 
     private companion object {
-        const val DEFAULT_BYTES = 256L * 1024 * 1024
+        // Received media in the public NChat media folder is a durable user copy, not a bounded cache.
+        const val DEFAULT_BYTES = Long.MAX_VALUE
         const val DEFAULT_THUMBNAIL_BYTES = 24L * 1024 * 1024
-        const val THUMBNAILS = "thumbs"
+        const val THUMBNAILS = ".thumbnails"
+        val IMAGE_EXTENSIONS = setOf("jpg", "png", "webp", "gif", "heic", "bmp")
+        val VIDEO_EXTENSIONS = setOf("mp4", "webm", "3gp", "mkv", "mov")
+        val AUDIO_EXTENSIONS = setOf("m4a", "aac", "ogg", "opus", "mp3", "wav", "amr", "flac")
+        val DOCUMENT_EXTENSIONS = setOf("pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "csv")
         const val SEALED_SUFFIX = ".sealed"
         const val OPENING_SUFFIX = ".part"
         const val NAME_BYTES = 16

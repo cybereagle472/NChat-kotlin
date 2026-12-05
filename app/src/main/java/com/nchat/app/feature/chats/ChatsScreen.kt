@@ -143,7 +143,9 @@ fun ChatsScreen(
 
         ChatFilterRow(filter = filter, onFilter = { filter = it })
 
-        if (visibleChats.isEmpty()) {
+        // Keep the archive entry visible even when every conversation is archived.
+        // Otherwise the list's empty state hides the only route back to those chats.
+        if (visibleChats.isEmpty() && archivedChats.isEmpty()) {
             NcGlassEmptyState(
                 emoji = when {
                     state.query.isNotEmpty() -> "🔍"

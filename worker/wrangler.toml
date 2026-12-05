@@ -34,11 +34,9 @@ class_name = "RealtimeRoom"
 tag = "v1"
 new_sqlite_classes = ["RealtimeRoom"]
 
-# ── Daily backup schedule (src/lib/backup.ts) ──
-# 03:17 UTC every night — off-peak, and off the hour so it never collides
-# with other hourly jobs.
+# Status media hard-expiry sweep every five minutes; full media cleanup + backup at 03:17 UTC.
 [triggers]
-crons = ["17 3 * * *"]
+crons = ["*/5 * * * *", "17 3 * * *"]
 
 [vars]
 # Public base URL this Worker is deployed at (used to build media URLs).

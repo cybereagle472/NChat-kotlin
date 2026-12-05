@@ -239,9 +239,13 @@ class EndToEnd(
      * so it is erased with the keys — by [LogOut.Erase], and when another
      * account signs in.
      */
-    fun mediaDirectory(): File? = synchronized(lock) {
+    fun mediaDirectory(publicMediaRoot: File? = null): File? = synchronized(lock) {
         val userId = current ?: return@synchronized null
-        if (account() == null) null else File(File(root, hashedName(userId)), MEDIA)
+        if (account() == null) null else if (publicMediaRoot != null) {
+            File(publicMediaRoot, hashedName(userId))
+        } else {
+            File(File(root, hashedName(userId)), MEDIA)
+        }
     }
 
     /**

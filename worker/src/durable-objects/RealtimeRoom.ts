@@ -39,6 +39,12 @@ export class RealtimeRoom {
     //
     // No media and no content: a session id the SFU issued, a user id, and the track names that are
     // always "audio" or "video".
+    // How many live sockets this room has. Used by the dial route to answer "are they even
+    // reachable?" — the difference between a phone that is ringing and a phone that is off.
+    if (url.pathname === '/online' && request.method === 'POST') {
+      return Response.json({ sockets: this.state.getWebSockets().length });
+    }
+
     if (url.pathname === '/sfu/publish' && request.method === 'POST') {
       const data = (await request.json().catch(() => ({}))) as {
         user_id?: string;

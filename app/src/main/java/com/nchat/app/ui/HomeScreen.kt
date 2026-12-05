@@ -114,6 +114,7 @@ fun HomeScreen(
     val pendingSent by ServiceLocator.friendRepository.pendingSent.collectAsStateWithLifecycle()
     val friendActionError by ServiceLocator.friendRepository.actionError.collectAsStateWithLifecycle()
     val friendSearchError by ServiceLocator.friendRepository.searchError.collectAsStateWithLifecycle()
+    val friendSearchLoading by ServiceLocator.friendRepository.searchLoading.collectAsStateWithLifecycle()
 
     /*
      * A completely empty home screen is the worst thing this app can show, because a failed
@@ -226,19 +227,22 @@ fun HomeScreen(
                     HomeTab.Status -> StatusScreen(
                         statuses = statuses,
                         listState = statusListState,
+                        friends = friends,
                         myAvatarUrl = me.avatarUrl,
                         postState = postState,
-                        onCreateText = { text, background, font ->
-                            ServiceLocator.statusRepository.createText(text, background, font)
+                        onCreateText = { text, background, font, privacy, audienceIds ->
+                            ServiceLocator.statusRepository.createText(text, background, font, privacy, audienceIds)
                         },
-                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs ->
+                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy, audienceIds ->
                             ServiceLocator.statusRepository.createMedia(
                                 bytes = bytes,
                                 mimeType = mimeType,
                                 contentType = contentType,
                                 caption = caption,
                                 fileName = fileName,
-                                durationMs = durationMs
+                                durationMs = durationMs,
+                                privacy = privacy,
+                                audienceIds = audienceIds
                             )
                         },
                         onClearPostError = { ServiceLocator.statusRepository.clearPostError() },
@@ -283,6 +287,7 @@ fun HomeScreen(
                         // Settings ▸ Privacy ▸ Blocked users or from the chat itself.
                         searchResults = findResults.filterNot { it.id in blockedIds },
                         searchError = friendSearchError,
+                        searchLoading = friendSearchLoading,
                         onSearch = { ServiceLocator.friendRepository.search(it) },
                         sentRequestIds = pendingSent,
                         loadError = friendGraphError,
@@ -411,7 +416,7 @@ fun HomeScreen(
             exit = slideOutHorizontally(tween(280)) { it } + fadeOut(tween(180)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            if (shown != null) {
+            if (shown != null && visibleGraph.firstOrNull { it.id == shown.id }?.deleted != true) {
                 ProfileViewScreen(
                     name = shown.name,
                     id = shown.id,

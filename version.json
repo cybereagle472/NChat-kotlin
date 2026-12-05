@@ -1,9 +1,9 @@
 {
-  "versionCode": 98,
-  "versionName": "1.0.90",
-  "releaseTag": "nchat-v1.0.90",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.90/nchat-ui-lab.apk",
+  "versionCode": 99,
+  "versionName": "1.0.91",
+  "releaseTag": "nchat-v1.0.91",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.91/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.90 is the calling release: four stages of work on how a call sounds, looks and survives.\n\n- **The numbers, live.** While you talk, the call screen shows its own health in three bars, and tapping them shows the detail: codec, loss, round trip, bits per second. When the call ends the numbers go to the server anonymously, so the next version can be tuned against real calls instead of guesses.\n- **Adaptive video.** The picture now climbs and drops in four steps (180p, 360p, 540p, 720p) on measured loss and delay. One bad sample drops a step immediately; three good ones climb one. No camera restart, so no freeze. Opus gained forward error correction and silence suppression, which is what makes a weak call stay intelligible.\n- **A call now survives leaving the app.** A foreground service is started once the line is live \u2014 never at the tap, which is what broke 1.0.82 and 1.0.83 \u2014 so you can lock the phone, switch chats or open another app and keep talking, with End in the notification shade.\n- **Bigger group calls.** Beyond eight people a group call now goes through an SFU, where each phone uploads one stream instead of one per person, up to fifteen. Those large calls are voice only and say so: fifteen decoded cameras do not fit in a handset. Eight or fewer keeps the direct connections and video.\n\nPackage identity and the verified signing key are unchanged."
+  "releaseNotes": "NChat 1.0.91 makes status sharing and chat organization easier.\n\n- **Status privacy:** Choose All friends, My contacts except, or Only share with when posting a status. The selected audience is enforced by the server for status feeds, views, and media.\n- **Status flow:** Start a text, photo, or video status directly from the Status screen, with a full-screen viewer for updates.\n- **Archived chats:** The Archived entry stays accessible even when every chat is archived, so you can open or unarchive conversations.\n- **Call experience:** Includes the call quality, adaptive media, background call, and group-call improvements from 1.0.90.\n\nThe Android signing identity is unchanged."
 }

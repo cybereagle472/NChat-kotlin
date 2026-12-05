@@ -308,7 +308,7 @@ class NChatApi(private val client: ApiClient) {
         decode(client.put("/messages/disappearing/$otherId", body { put("ttl_seconds", ttlSeconds) }))
 
     suspend fun openViewOnceMessage(messageId: String): ViewOnceOpenedDto =
-        decode(client.post("/messages/$messageId/view-once"))
+        decode(client.post("/messages/$messageId/view-once", body { put("downloaded", true) }))
 
     suspend fun createPoll(
         chatType: String,
@@ -617,6 +617,7 @@ class NChatApi(private val client: ApiClient) {
         contentUrl: String? = null,
         fontStyle: String? = null,
         durationMs: Long = 0L,
+        audienceIds: List<String> = emptyList(),
     ): StatusEnvelope = decode(
         client.post(
             "/status",
@@ -625,6 +626,7 @@ class NChatApi(private val client: ApiClient) {
                 put("content_type", contentType)
                 put("text_content", textContent)
                 put("privacy", privacy)
+                if (audienceIds.isNotEmpty()) putJsonArray("audience_ids") { audienceIds.forEach { add(it) } }
                 if (backgroundColor != null) put("background_color", backgroundColor)
                 if (caption != null) put("caption", caption)
                 if (contentUrl != null) put("content_url", contentUrl)
@@ -829,9 +831,14 @@ class NChatApi(private val client: ApiClient) {
         fileName: String,
         mimeType: String,
         bytes: ByteArray,
+        purpose: String? = null,
         onProgress: ((Float) -> Unit)? = null
-    ): MediaDto =
-        decode(client.upload("/media/upload", fileName, mimeType, bytes, onProgress))
+    ): MediaDto = decode(
+        client.upload(
+            "/media/upload", fileName, mimeType, bytes, onProgress,
+            purpose?.let { mapOf("purpose" to it) } ?: emptyMap()
+        )
+    )
 
     /**
      * Uploads a file that was sealed on this phone ([E2eeAttachment]) for one person

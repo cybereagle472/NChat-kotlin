@@ -93,7 +93,7 @@ class ChatUiRulesTest {
         assertTrue("a stranger is offered Add friend", profile.contains("\"Add friend\""))
 
         val gate = profile.indexOf("if (isFriend) {")
-        val strangerBranch = profile.indexOf("} else if (id.isNotBlank()) {")
+        val strangerBranch = profile.indexOf("} else if (!deleted && id.isNotBlank()) {")
         val firstAction = profile.indexOf("ProfileAction(Icons.Rounded.ChatBubbleOutline")
         val lastAction = profile.indexOf("ProfileAction(Icons.Rounded.Videocam")
         assertTrue("the three actions sit inside the friend branch", gate in 0..<firstAction && firstAction < lastAction)
@@ -137,7 +137,7 @@ class ChatUiRulesTest {
         )
         assertTrue(
             "the downloaded clip is deleted when the viewer closes",
-            viewer.contains("runCatching { tempVideoFile?.delete() }")
+            viewer.contains("runCatching { tempMediaFile?.delete() }")
         )
     }
 

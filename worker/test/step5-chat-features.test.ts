@@ -25,9 +25,10 @@ async function befriend(a: string, b: string) {
     .run();
 }
 
-async function uploadImage(token: string) {
+async function uploadImage(token: string, purpose?: 'status') {
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }), 'pic.jpg');
+  if (purpose) form.append('purpose', purpose);
   form.append('type', 'image');
   const res = await SELF.fetch('https://example.test/media/upload', {
     method: 'POST',
@@ -135,7 +136,88 @@ describe('Step 5: Disappearing Messages', () => {
   });
 });
 
+describe('Status audience validation', () => {
+  it('accepts only the supported per-update audience values', async () => {
+    const owner = await signup('status-audience');
+    const invalid = await SELF.fetch('https://example.test/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}`, 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({ content_type: 'text', text_content: 'Not posted', privacy: 'selected_contacts' }),
+    });
+    expect(invalid.status).toBe(400);
+
+    const valid = await SELF.fetch('https://example.test/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}`, 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({ content_type: 'text', text_content: 'Friends only', privacy: 'contacts' }),
+    });
+    expect(valid.status).toBe(201);
+    const { status } = await valid.json() as { status: { privacy: string } };
+    expect(status.privacy).toBe('contacts');
+  });
+});
+
 describe('Step 5: View-Once Photos & Videos', () => {
+  it('consumes the full-size asset as well when the thumbnail is the first URL fetched', async () => {
+    const [alice, bob] = await Promise.all([signup('alice'), signup('bob')]);
+    await befriend(alice.id, bob.id);
+    const media = await uploadImage(alice.token);
+    const thumbnail = await uploadImage(alice.token);
+    const sent = await SELF.fetch('https://example.test/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${alice.token}`, 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({
+        receiver_id: bob.id, content: '', type: 'image', media_url: media.url,
+        thumbnail_url: thumbnail.url, view_once: true,
+      }),
+    });
+    expect(sent.status).toBe(201);
+
+    const first = await SELF.fetch(`https://example.test/media/file/${thumbnail.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(first.status).toBe(200);
+    await first.arrayBuffer();
+    expect(await env.MEDIA.head(thumbnail.key)).toBeNull();
+    expect(await env.MEDIA.head(media.key)).toBeNull();
+    const remainingAttachments = await env.DB.prepare('SELECT file_path FROM media_attachments WHERE file_path IN (?, ?)')
+      .bind(thumbnail.key, media.key).all();
+    expect(remainingAttachments.results).toHaveLength(0);
+
+    const replayFullSize = await SELF.fetch(`https://example.test/media/file/${media.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(replayFullSize.status).toBe(404);
+  });
+
+  it('never grants an uploader direct access to an orphaned status asset', async () => {
+    const owner = await signup('status-owner');
+    const uploaded = await uploadImage(owner.token, 'status');
+    const posted = await SELF.fetch('https://example.test/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}`, 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({ content_type: 'image', content_url: uploaded.url, privacy: 'contacts' }),
+    });
+    expect(posted.status).toBe(201);
+    const { status } = await posted.json() as { status: { id: string } };
+
+    const liveRead = await SELF.fetch(`https://example.test/media/file/${uploaded.key}`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    expect(liveRead.status).toBe(200);
+    await liveRead.arrayBuffer();
+
+    // Model the failure window where the status row is gone but R2/attachment
+    // cleanup did not complete. Authorization must fail closed independently.
+    await env.DB.prepare('DELETE FROM statuses WHERE id = ?').bind(status.id).run();
+    expect(await env.MEDIA.head(uploaded.key)).not.toBeNull();
+    expect(await env.DB.prepare('SELECT 1 FROM media_attachments WHERE file_path = ?').bind(uploaded.key).first()).not.toBeNull();
+    const orphanRead = await SELF.fetch(`https://example.test/media/file/${uploaded.key}`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    expect(orphanRead.status).toBe(404);
+  });
+
   it('allows recipient to open once, wipes DB media + R2 blob, and rejects sender or second open', async () => {
     const [alice, bob, stranger] = await Promise.all([signup('alice'), signup('bob'), signup('stranger')]);
     await befriend(alice.id, bob.id);
@@ -179,6 +261,15 @@ describe('Step 5: View-Once Photos & Videos', () => {
     expect(message.viewed_at).toBeUndefined();
     expect(message.media_url).toBe(uploaded.url);
 
+    // The same R2 object cannot be given a second, durable message reference
+    // that would keep it alive after this one-time message is consumed.
+    const reuse = await SELF.fetch('https://example.test/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${alice.token}`, 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({ receiver_id: bob.id, content: 'Reuse attempt', type: 'image', media_url: uploaded.url }),
+    });
+    expect(reuse.status).toBe(403);
+
     // Sender cannot open their own view-once media (403); stranger gets 404.
     const senderOpen = await SELF.fetch(`https://example.test/messages/${message.id}/view-once`, {
       method: 'POST',
@@ -192,10 +283,27 @@ describe('Step 5: View-Once Photos & Videos', () => {
     });
     expect(strangerOpen.status).toBe(404);
 
-    // Recipient opens once -> 200, wipes media_url and deletes R2 blob.
+    // The media URL itself is single-use and recipient-only: the first authorized
+    // read claims it, strips message URLs, revokes the sealed audience, and deletes R2.
+    const senderRead = await SELF.fetch(`https://example.test/media/file/${uploaded.key}`, {
+      headers: { Authorization: `Bearer ${alice.token}` },
+    });
+    expect(senderRead.status).toBe(404);
+    const firstRead = await SELF.fetch(`https://example.test/media/file/${uploaded.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(firstRead.status).toBe(200);
+    expect(new Uint8Array(await firstRead.arrayBuffer())).toEqual(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+    const replay = await SELF.fetch(`https://example.test/media/file/${uploaded.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(replay.status).toBe(404);
+
+    // App confirms its successful local copy; endpoint is now an idempotent acknowledgement.
     const bobOpen = await SELF.fetch(`https://example.test/messages/${message.id}/view-once`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${bob.token}` },
+      headers: { Authorization: `Bearer ${bob.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ downloaded: true }),
     });
     expect(bobOpen.status).toBe(200);
     const openedBody = (await bobOpen.json()) as { ok: boolean; viewed_at: string };

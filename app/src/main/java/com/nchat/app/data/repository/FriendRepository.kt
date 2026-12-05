@@ -47,6 +47,7 @@ interface FriendRepository {
      */
     val searchResults: StateFlow<List<Friend>>
     val searchError: StateFlow<String?>
+    val searchLoading: StateFlow<Boolean>
     fun search(query: String)
 
     /**

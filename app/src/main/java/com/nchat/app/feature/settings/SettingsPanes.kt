@@ -1176,50 +1176,39 @@ private fun WallpaperTile(
  *
  * A phone that is new to an account, and one the account was erased from, hold none of the keys
  * its encrypted messages were opened with. This page is how the messages get there all the
- * same: one file, sealed under a passphrase, written and read through the system's file picker
- * — so the app asks for no storage permission and never learns where the file went.
+ * same: one file, sealed under a passphrase, stored at a predictable Download/NChat/Backups
+ * location so manual and scheduled backups use the same place. Older Android versions need
+ * the platform's legacy write permission; newer versions use MediaStore.
  *
- * What was typed lives in this page only, is never saved with it, and is cleared once it has
- * done its work. Leaving the page waits for a backup or a restore that is under way.
+ * A manual passphrase is cleared after the operation. The separately enabled daily backup
+ * keeps a protected passphrase copy on this phone. Leaving the page waits for backup or restore.
  */
 @Composable
 fun BackupPane(onBack: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val backup = ServiceLocator.chatBackup
     val scope = rememberCoroutineScope()
     var passphrase by remember { mutableStateOf("") }
     var repeated by remember { mutableStateOf("") }
     var restorePassphrase by remember { mutableStateOf("") }
+    var automaticPassphrase by remember { mutableStateOf("") }
+    var automaticRepeated by remember { mutableStateOf("") }
+    var automaticNotice by remember { mutableStateOf<String?>(null) }
+    var permissionNotice by remember { mutableStateOf<String?>(null) }
+    val signedInAccount = ServiceLocator.tokens.userId
+    var backupStatus by remember(signedInAccount) {
+        mutableStateOf(com.nchat.app.data.backup.AutomaticBackupWorker.statusText(context, signedInAccount))
+    }
+    val requestLegacyStorage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permissionNotice = if (granted) "Storage access granted. Tap your backup action again to continue."
+        else "Storage permission is needed on Android 9 and older to save backups in Downloads."
+    }
     var shown by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
     var saveNotice by remember { mutableStateOf<String?>(null) }
     var restoreNotice by remember { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = busy != null) { }
-
-    val saveTo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { target ->
-        if (target == null) return@rememberLauncherForActivityResult
-        val secret = passphrase
-        if (BackupText.passphraseProblem(secret, repeated) != null) {
-            // The app was restarted behind the file picker, and what was typed went with it.
-            saveNotice = BackupText.TYPE_AGAIN
-            scope.launch { backup.discard(target) }
-            return@rememberLauncherForActivityResult
-        }
-        scope.launch {
-            busy = BackupText.SAVING
-            saveNotice = try {
-                BackupText.written(backup.save(target, secret.toCharArray())).also {
-                    passphrase = ""
-                    repeated = ""
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                BackupText.NOT_SAVED
-            }
-            busy = null
-        }
-    }
 
     val restoreFrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { source ->
         if (source == null) return@rememberLauncherForActivityResult
@@ -1257,6 +1246,43 @@ fun BackupPane(onBack: () -> Unit) {
                     lineHeight = 17.sp,
                     modifier = Modifier.padding(14.dp)
                 )
+                if (com.nchat.app.data.backup.AutomaticBackupWorker.requiresLegacyStoragePermission()) {
+                    BackupNote("On Android 9 and older, Android will ask for storage permission so NChat can save the backup in Downloads. No other storage access is requested.")
+                }
+                backupStatus?.let { BackupNotice(it) }
+                permissionNotice?.let { BackupNotice(it) }
+            }
+        }
+
+        item(key = "automatic") {
+            PaneSection(title = "Automatic daily backup") {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    BackupNote("NChat keeps one encrypted backup in ${BackupText.BACKUP_LOCATION}, with a separate account folder. It remains available if NChat is uninstalled. Android runs the daily backup when it can; keep the passphrase safe because NChat cannot recover it.")
+                    PassphraseField("Backup passphrase", automaticPassphrase, shown, busy == null) { automaticPassphrase = it }
+                    PassphraseField("The same passphrase again", automaticRepeated, shown, busy == null) { automaticRepeated = it }
+                    PaneButton(label = "Turn on daily backup", modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                        val account = ServiceLocator.tokens.userId
+                        val problem = BackupText.passphraseProblem(automaticPassphrase, automaticRepeated)
+                        if (!ServiceLocator.tokens.signedIn.value || account.isNullOrBlank()) {
+                            automaticNotice = "Sign in before setting up automatic backup."
+                        } else if (problem != null) {
+                            automaticNotice = problem
+                        } else if (!com.nchat.app.data.backup.AutomaticBackupWorker.hasRequiredStoragePermission(context)) {
+                            requestLegacyStorage.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            automaticNotice = "Grant storage permission, then tap Turn on daily backup again."
+                        } else {
+                            automaticNotice = try {
+                                com.nchat.app.data.backup.AutomaticBackupWorker.enable(
+                                    context, account, automaticPassphrase
+                                )
+                                automaticPassphrase = ""
+                                automaticRepeated = ""
+                                "Daily encrypted backup is on. Find it in ${BackupText.BACKUP_LOCATION}."
+                            } catch (_: Throwable) { "Automatic backup could not be enabled on this device." }
+                        }
+                    }
+                    automaticNotice?.let { BackupNotice(it) }
+                }
             }
         }
 
@@ -1265,9 +1291,9 @@ fun BackupPane(onBack: () -> Unit) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     PassphraseField("Passphrase", passphrase, shown, busy == null) { passphrase = it }
                     PassphraseField("The same passphrase again", repeated, shown, busy == null) { repeated = it }
-                    BackupNote(BackupText.PASSPHRASE_ADVICE)
+                    BackupNote(BackupText.PASSPHRASE_ADVICE + " The latest copy is saved in ${BackupText.BACKUP_LOCATION}. It replaces this account's previous copy only after the new backup succeeds.")
                     PaneButton(
-                        label = "Save backup file…",
+                        label = "Back up now",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 10.dp)
@@ -1276,14 +1302,34 @@ fun BackupPane(onBack: () -> Unit) {
                         val problem = BackupText.passphraseProblem(passphrase, repeated)
                         saveNotice = problem
                         if (problem == null) {
-                            val today = java.util.Calendar.getInstance()
-                            saveTo.launch(
-                                BackupText.fileName(
-                                    today.get(java.util.Calendar.YEAR),
-                                    today.get(java.util.Calendar.MONTH) + 1,
-                                    today.get(java.util.Calendar.DAY_OF_MONTH)
-                                )
-                            )
+                            if (!com.nchat.app.data.backup.AutomaticBackupWorker.hasRequiredStoragePermission(context)) {
+                                requestLegacyStorage.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                saveNotice = "Grant storage permission, then tap Back up now again."
+                                return@PaneButton
+                            }
+                            val account = ServiceLocator.tokens.userId
+                            if (!ServiceLocator.tokens.signedIn.value || account.isNullOrBlank()) {
+                                saveNotice = "Sign in before creating a backup."
+                            } else {
+                                scope.launch {
+                                    busy = BackupText.SAVING
+                                    saveNotice = try {
+                                        BackupText.written(
+                                            com.nchat.app.data.backup.AutomaticBackupWorker.saveLatest(
+                                                context, account, passphrase.toCharArray()
+                                            )
+                                        )
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Throwable) {
+                                        BackupText.NOT_SAVED
+                                    }
+                                    backupStatus = com.nchat.app.data.backup.AutomaticBackupWorker.statusText(context, account)
+                                    passphrase = ""
+                                    repeated = ""
+                                    busy = null
+                                }
+                            }
                         }
                     }
                     saveNotice?.let { BackupNotice(it) }
@@ -1698,7 +1744,7 @@ fun AccountSecurityPane(onBack: () -> Unit) {
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Permanently deletes your NChat account, profile, messages, uploaded files, and encryption keys on this phone. This cannot be undone.",
+                        text = "Permanently deletes your account and profile, and erases NChat data and encryption keys from this phone. Other people keep their messages, shown as from a deleted account. This cannot be undone.",
                         color = PaneBody,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -1739,7 +1785,7 @@ fun AccountSecurityPane(onBack: () -> Unit) {
             text = {
                 Column {
                     Text(
-                        text = "Enter your password to confirm. Your account, direct messages, and encryption keys will be erased and cannot be recovered.",
+                        text = "Enter your password to confirm. Your account and NChat data on this phone will be erased and cannot be recovered. Other people keep their messages, shown as from a deleted account.",
                         fontSize = 13.sp,
                         color = PaneBody,
                         modifier = Modifier.padding(bottom = 12.dp)
@@ -1785,7 +1831,6 @@ fun AccountSecurityPane(onBack: () -> Unit) {
                             when (val res = auth.deleteAccount(deletePassword)) {
                                 is AuthResult.Success -> {
                                     showDeleteDialog = false
-                                    NcToaster.show("Account deleted")
                                 }
                                 is AuthResult.Failure -> {
                                     deleteError = res.message

@@ -2,7 +2,8 @@ import { Hono } from 'hono';
 import type { Env, Variables } from '../types';
 import { hashPassword, verifyPassword, passwordNeedsUpgrade } from '../lib/password';
 import { signJWT, verifyJWT } from '../lib/jwt';
-import { newId } from '../lib/id';
+import { newId, nowIso } from '../lib/id';
+import { isDeletedAccount } from '../lib/deleted';
 import { requireAuth } from '../middleware/auth';
 import { clientAddressBucket, consumeLimit } from '../lib/rate-limit';
 import { decodeExact, SPKI_BYTES } from '../lib/input';
@@ -143,6 +144,9 @@ auth.post('/login', async (c) => {
   const valid = await verifyPassword(password, row?.password_hash ?? DECOY_HASH);
   if (!row || !valid) {
     return c.json({ error: 'Invalid email or password' }, 401);
+  }
+  if (await isDeletedAccount(c.env, row.id)) {
+    return c.json({ error: 'This account was deleted' }, 403);
   }
 
   if (passwordNeedsUpgrade(row.password_hash)) {
@@ -424,18 +428,55 @@ auth.post('/delete-account', requireAuth, async (c) => {
     )
   );
 
-  // Clean every non-cascading foreign key reference to users(id), then delete
-  // the user row (cascading sessions, messages, friendships, keys, statuses, etc.).
+  /*
+   * Deletion is a tombstone, not an erasure of other people's history (owner, 2026-12-03).
+   *
+   * The account stops existing in every way that matters — no sign-in, no keys, no sessions, no
+   * statuses, no group memberships, no profile, no number to call — but the row stays, scrubbed,
+   * because other people's conversations point at it. Erasing the row used to cascade their
+   * messages away: deleting your account must not delete somebody else's chat.
+   *
+   * The marker table must exist before this runs; without it we refuse rather than quietly
+   * hard-delete, which is what the previous version of this route did.
+   */
+  const marker = await c.env.DB.prepare(
+    'CREATE TABLE IF NOT EXISTS deleted_accounts (user_id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL)'
+  )
+    .bind()
+    .run()
+    .catch(() => null);
+  if (!marker) {
+    return c.json({ error: 'Deletion is not available yet — try again shortly' }, 503);
+  }
+
   statements.push(
-    c.env.DB.prepare('DELETE FROM group_call_participants WHERE user_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM group_call_participants WHERE call_id IN (SELECT id FROM group_calls WHERE caller_id = ?1)').bind(userId),
-    c.env.DB.prepare('DELETE FROM group_calls WHERE caller_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM calls WHERE caller_id = ?1 OR receiver_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM group_messages WHERE sender_id = ?1').bind(userId),
+    c.env.DB.prepare(
+      'INSERT INTO deleted_accounts (user_id, deleted_at) VALUES (?1, ?2) ON CONFLICT(user_id) DO NOTHING'
+    ).bind(userId, nowIso())
+
+    // Everything that could act as this person goes.
+    ,
+    c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(userId),
+    c.env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ?1').bind(userId),
+    c.env.DB.prepare('DELETE FROM user_crypto_keys WHERE user_id = ?1').bind(userId),
+    c.env.DB.prepare('DELETE FROM one_time_prekeys WHERE user_id = ?1').bind(userId),
+    c.env.DB.prepare('DELETE FROM group_sender_keys WHERE sender_id = ?1 OR recipient_id = ?1').bind(userId),
+    c.env.DB.prepare('DELETE FROM statuses WHERE user_id = ?1').bind(userId),
     c.env.DB.prepare('DELETE FROM status_views WHERE viewer_id = ?1').bind(userId),
+    c.env.DB.prepare('DELETE FROM group_members WHERE user_id = ?1').bind(userId),
+    c.env.DB.prepare('DELETE FROM group_call_participants WHERE user_id = ?1').bind(userId),
+    c.env.DB.prepare('DELETE FROM presence WHERE user_id = ?1').bind(userId),
     c.env.DB.prepare('UPDATE notifications SET actor_id = NULL WHERE actor_id = ?1').bind(userId),
     c.env.DB.prepare('DELETE FROM media_attachments WHERE uploader_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(userId)
+
+    // The row itself: a tombstone with nothing personal left in it. `email` is unique and not
+    // null, so it gets a value nobody can sign in with; the password hash is replaced by one
+    // that verifies nothing; the username is freed for whoever wants it next.
+    c.env.DB.prepare(
+      `UPDATE users SET email = ?2, password_hash = ?3, full_name = 'Deleted account',
+         username = NULL, avatar_url = NULL, bio = NULL, is_admin = 0
+       WHERE id = ?1`
+    ).bind(userId, `deleted+${userId}@deleted.invalid`, await hashPassword(newId() + newId()))
   );
 
   await c.env.DB.batch(statements);
@@ -448,5 +489,7 @@ auth.post('/delete-account', requireAuth, async (c) => {
 
   return c.json({ success: true });
 });
+
+
 
 export default auth;

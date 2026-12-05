@@ -115,6 +115,7 @@ fun DiscoverScreen(
     sentRequestIds: Set<String> = emptySet(),
     /** Search failures are distinct from a successful query with no matches. */
     searchError: String? = null,
+    searchLoading: Boolean = false,
     /**
      * Why the friend graph could not be read, when it could not — see
      * `FriendRepository.graphError`. Shown instead of "No friends yet", which used to mean both
@@ -221,7 +222,7 @@ fun DiscoverScreen(
                                     message = if (query.isBlank()) {
                                         "Add friends to start chatting"
                                     } else {
-                                        "Try a different search"
+                                        "No matching account found on NChat. Try a different search."
                                     }
                                 )
                             }
@@ -320,7 +321,9 @@ fun DiscoverScreen(
 
                     if (visibleUsers.isEmpty()) {
                         item(key = "find-empty") {
-                            if (query.isNotBlank() && searchError != null) {
+                            if (query.isNotBlank() && searchLoading) {
+                                EmptyCard(emoji = "🔍", title = "Searching…", message = "Looking for people")
+                            } else if (query.isNotBlank() && searchError != null) {
                                 EmptyCard(
                                     emoji = "⚠️",
                                     title = "Search unavailable",
@@ -606,13 +609,13 @@ private fun FriendCard(
     /** Opens the confirm dialog; null hides the action (there is no other unfriend path). */
     onUnfriend: (() -> Unit)? = null
 ) {
-    GlassCard(onClick = onOpenProfile) {
+    GlassCard(onClick = if (friend.deleted) onMessage else onOpenProfile) {
         NcAvatar(
             name = friend.name,
             imageUrl = friend.avatarUrl,
             size = 56.dp,
             isOnline = friend.isOnline,
-            showPresence = true
+            showPresence = !friend.deleted
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -624,18 +627,20 @@ private fun FriendCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = friend.handle.ifBlank { "@user" },
+                text = if (friend.deleted) "This account was deleted" else friend.handle.ifBlank { "@user" },
                 color = Slate500,
                 fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            PresenceLabel(friend = friend)
+            if (!friend.deleted) PresenceLabel(friend = friend)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             RowAction(Icons.Rounded.ChatBubble, "Message", onMessage)
-            RowAction(Icons.Rounded.Phone, "Voice call") { onCall(false) }
-            RowAction(Icons.Rounded.Videocam, "Video call") { onCall(true) }
+            if (!friend.deleted) {
+                RowAction(Icons.Rounded.Phone, "Voice call") { onCall(false) }
+                RowAction(Icons.Rounded.Videocam, "Video call") { onCall(true) }
+            }
             if (onUnfriend != null) RowAction(Icons.Rounded.PersonRemove, "Unfriend", onUnfriend)
         }
     }

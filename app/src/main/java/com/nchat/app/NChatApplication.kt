@@ -87,6 +87,8 @@ class NChatApplication : Application(), ImageLoaderFactory {
             trace.callEnded()
         }
         ServiceLocator.init(this)
+        // A view-once viewer keeps its transient media only in cache; sweep files left by a process death.
+        runCatching { com.nchat.app.network.MediaFiles.clearTemporaryMedia(this) }
         // End-to-end encryption: confirm this phone's public keys with the server. Somebody
         // who was already signed in when this version arrived registers here for the first
         // time; a sign-in does the same for a new session.

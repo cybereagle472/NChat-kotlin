@@ -62,6 +62,14 @@ data class UserDto(
     @SerialName("username_last_changed") val usernameLastChanged: String? = null,
     @SerialName("username_change_allowed_at") val usernameChangeAllowedAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
+    /**
+     * This account was deleted.
+     *
+     * The server keeps a scrubbed row so other people's conversations still resolve; this flag is
+     * how the app knows to say "Deleted account" instead of showing a name that quietly lost its
+     * picture — and to close the composer, because there is nobody to write to.
+     */
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -311,7 +319,15 @@ data class CallDto(
 )
 
 @Serializable
-data class CallEnvelope(val call: CallDto? = null)
+data class CallEnvelope(
+    val call: CallDto? = null,
+    /**
+     * Why the call is ringing — or not. `ringing`, `busy` (already on a call), `offline` (their
+     * phone holds no socket, so nothing can reach it). Decided by the server; the app only chooses
+     * the tone that goes with it.
+     */
+    val reason: String? = null
+)
 
 @Serializable
 data class HistoryEnvelope(val history: List<CallDto> = emptyList())

@@ -3,8 +3,11 @@ import type { Env, Variables } from '../types';
 import { requireAuth } from '../middleware/auth';
 import { limitSend } from '../middleware/rate-limit';
 import { newId } from '../lib/id';
-import { canReadMedia } from '../lib/media-access';
+import { canReadMedia, localMediaKey } from '../lib/media-access';
 import { mayMessage } from '../lib/contacts';
+import { nowIso } from '../lib/id';
+import { broadcastToUser } from '../lib/realtime';
+import { deleteUnreferencedMediaKeys } from '../lib/media-cleanup';
 
 const media = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -71,6 +74,8 @@ media.post('/upload', requireAuth, limitSend, async (c) => {
     return c.json({ id: sealedId, url: sealedUrl, key: sealedKey, media_type: 'sealed', file_name: 'sealed', file_size: file.size }, 201);
   }
 
+  const purpose = form.get('purpose');
+  if (purpose !== null && purpose !== 'status') return c.json({ error: 'Invalid media purpose' }, 400);
   const suffix = file.name.includes('.') ? file.name.split('.').pop() ?? '' : '';
   const ext = /^[a-zA-Z0-9]{1,16}$/.test(suffix) ? suffix : '';
   const key = `${userId}/${newId()}${ext ? `.${ext}` : ''}`;
@@ -80,7 +85,13 @@ media.post('/upload', requireAuth, limitSend, async (c) => {
   });
 
   const id = newId();
-  const media_type = mediaTypeFromMime(file.type || '');
+  // Status uploads have a distinct lifecycle: uploader access ends with the status,
+  // unlike an ordinary unreferenced chat upload which the uploader may still inspect.
+  // A status upload is not yet an active status reference. Keep it in a
+  // one-way pending state so it can be attached by its owner, then the atomic
+  // status-write reference batch promotes it to 'status'. Once promoted it can
+  // never fall back to ordinary uploader-owned media after deletion/expiry.
+  const media_type = purpose === 'status' ? 'status_pending' : mediaTypeFromMime(file.type || '');
   await c.env.DB.prepare(
     `INSERT INTO media_attachments (id, uploader_id, file_path, file_name, file_size, mime_type, media_type)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -111,7 +122,65 @@ media.post('/upload', requireAuth, limitSend, async (c) => {
 // the HTTP spec (206 + Content-Range on a successful range request).
 media.get('/file/*', requireAuth, async (c) => {
   const key = c.req.path.replace(/^\/media\/file\//, '');
-  if (!(await canReadMedia(c.env, c.get('userId'), key))) return c.json({ error: 'Not found' }, 404);
+  const userId = c.get('userId');
+
+  // View-once is consumed by the first successful media read, not by a later
+  // UI callback. Claim before returning bytes so a second device or raw URL
+  // fetch cannot replay the same blob. The app's POST callback is only an ack.
+  const candidates = await c.env.DB.prepare(
+    `SELECT id, sender_id, receiver_id, media_url, thumbnail_url FROM messages
+     WHERE view_once = 1 AND viewed_at IS NULL
+       AND (instr(coalesce(media_url, ''), ?1) > 0 OR instr(coalesce(thumbnail_url, ''), ?1) > 0)`
+  ).bind(key).all<{ id: string; sender_id: string; receiver_id: string; media_url: string | null; thumbnail_url: string | null }>();
+  const oneTime = (candidates.results ?? []).find((row) =>
+    [row.media_url, row.thumbnail_url].some((address) => localMediaKey(c.env, address).key === key)
+  );
+  if (oneTime) {
+    if (oneTime.receiver_id !== userId) return c.json({ error: 'Not found' }, 404);
+    const viewedAt = nowIso();
+    // Consume every asset named by this message, not only the URL this request
+    // happened to fetch (which may be the thumbnail). Claiming the message and
+    // revoking all its attachments in one D1 batch makes concurrent reads lose
+    // atomically; cleanup below then purges every now-unreferenced R2 object.
+    const candidateKeys = [...new Set([oneTime.media_url, oneTime.thumbnail_url]
+      .map((address) => localMediaKey(c.env, address))
+      .filter((parsed) => parsed.local && parsed.key)
+      .map((parsed) => parsed.key!))];
+    const statements = [c.env.DB.prepare(
+      `UPDATE messages SET viewed_at = ?1, media_url = NULL, thumbnail_url = NULL, content = ''
+       WHERE id = ?2 AND receiver_id = ?3 AND view_once = 1 AND viewed_at IS NULL`
+    ).bind(viewedAt, oneTime.id, userId), ...candidateKeys.map((candidateKey) => c.env.DB.prepare(
+      `UPDATE media_attachments SET media_type = 'view_once_consumed', sealed_for_user = NULL,
+         sealed_for_group = NULL, created_at = '2000-01-01 00:00:00'
+       WHERE file_path = ?1`
+    ).bind(candidateKey))];
+    const claimed = await c.env.DB.batch(statements);
+    if (!claimed[0].meta.changes) return c.json({ error: 'This view-once media has already been opened' }, 410);
+
+    const object = await c.env.MEDIA.get(key);
+    if (!object) {
+      await deleteUnreferencedMediaKeys(c.env, candidateKeys);
+      return c.json({ error: 'This view-once media is no longer available' }, 410);
+    }
+    const headers = new Headers();
+    object.writeHttpMetadata(headers);
+    const served = safeResponseType(headers.get('content-type'));
+    headers.set('content-type', served.type);
+    headers.set('x-content-type-options', 'nosniff');
+    headers.set('content-security-policy', "sandbox; default-src 'none'");
+    headers.set('cache-control', 'private, no-store');
+    headers.set('accept-ranges', 'none');
+    const bytes = await object.arrayBuffer();
+    await deleteUnreferencedMediaKeys(c.env, candidateKeys);
+    const opened = { type: 'message:view-once-opened', id: oneTime.id, sender_id: oneTime.sender_id, receiver_id: oneTime.receiver_id, viewed_at: viewedAt };
+    await Promise.all([
+      broadcastToUser(c.env, oneTime.sender_id, opened),
+      broadcastToUser(c.env, oneTime.receiver_id, opened),
+    ]);
+    return new Response(bytes, { headers });
+  }
+
+  if (!(await canReadMedia(c.env, userId, key))) return c.json({ error: 'Not found' }, 404);
   const object = await c.env.MEDIA.get(key, { range: c.req.raw.headers });
   if (!object) return c.json({ error: 'Not found' }, 404);
 

@@ -369,12 +369,12 @@ fun ViewOnceViewerDialog(
     var captureRefused by remember(message.id) { mutableStateOf(false) }
     var error by remember(message.id) { mutableStateOf<String?>(null) }
     var imageBitmap by remember(message.id) { mutableStateOf<ImageBitmap?>(null) }
-    var tempVideoFile by remember(message.id) { mutableStateOf<File?>(null) }
+    var tempMediaFile by remember(message.id) { mutableStateOf<File?>(null) }
 
     DisposableEffect(message.id) {
         onDispose {
-            runCatching { tempVideoFile?.delete() }
-            tempVideoFile = null
+            runCatching { tempMediaFile?.delete() }
+            tempMediaFile = null
             imageBitmap = null
         }
     }
@@ -433,37 +433,39 @@ fun ViewOnceViewerDialog(
             loading = false
             return@LaunchedEffect
         }
-        val bytesResult = MediaFiles.bytes(url)
-        val bytes = bytesResult.getOrElse { err ->
+        val extension = message.fileName?.substringAfterLast('.', "")?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,5}")) }
+            ?: if (isVideo) "mp4" else "jpg"
+        val file = MediaFiles.ephemeralFile(url, extension).getOrElse { err ->
             error = err.message ?: "Could not load view-once media"
             loading = false
             return@LaunchedEffect
         }
-        if (isVideo) {
-            val file = withContext(Dispatchers.IO) {
-                // Sweep first: a clip left behind by a process that died mid-view must not sit in
-                // the cache folder, which is the one place a view-once file is ever written.
-                context.cacheDir.listFiles { f -> f.name.startsWith("nc_vo_") }
-                    ?.forEach { stale -> runCatching { stale.delete() } }
-                File.createTempFile("nc_vo_", ".mp4", context.cacheDir).apply { writeBytes(bytes) }
-            }
-            tempVideoFile = file
-        } else {
+        tempMediaFile = file
+        if (!isVideo) {
             val decoded = withContext(Dispatchers.Default) {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
             }
             if (decoded == null) {
+                file.delete()
+                tempMediaFile = null
                 error = "Could not decode image"
                 loading = false
                 return@LaunchedEffect
             }
             imageBitmap = decoded
         }
-        // Burn on the server immediately once loaded for display. A hiccup on the way must not
-        // leave a copy behind, so it is asked once more before the viewer is dismissed.
+        // The server must atomically consume the view-once message before any pixels are shown.
+        // Fail closed if both attempts fail; never display media whose one-time open is unconfirmed.
         if (onOpened().isFailure) {
             delay(500)
-            onOpened()
+            if (onOpened().isFailure) {
+                file.delete()
+                tempMediaFile = null
+                imageBitmap = null
+                error = "Could not securely open this one-time media. It was not displayed."
+                loading = false
+                return@LaunchedEffect
+            }
         }
         loading = false
     }
@@ -520,8 +522,8 @@ fun ViewOnceViewerDialog(
                         )
                     }
                 }
-                isVideo && tempVideoFile != null -> {
-                    val file = tempVideoFile!!
+                isVideo && tempMediaFile != null -> {
+                    val file = tempMediaFile!!
                     AndroidView(
                         factory = { ctx ->
                             VideoView(ctx).apply {

@@ -88,8 +88,10 @@ fun ProfileViewScreen(
     // Friendship is the server's answer, not the chat's existence: a conversation
     // survives unfriending, so only the graph decides whether Unfriend is offered.
     val friendGraph by ServiceLocator.friendRepository.friends.collectAsStateWithLifecycle()
-    val relation = friendGraph.firstOrNull { it.id == id }?.relation
-    val isFriend = id.isNotBlank() && relation == FriendRelation.Friend
+    val graphPerson = friendGraph.firstOrNull { it.id == id }
+    val relation = graphPerson?.relation
+    val deleted = graphPerson?.deleted == true
+    val isFriend = !deleted && id.isNotBlank() && relation == FriendRelation.Friend
     // A request this device sent is shown as sent at once; Discover does the same, and a tap
     // that waits for the round trip looks like a dead button.
     val pendingSent by ServiceLocator.friendRepository.pendingSent.collectAsStateWithLifecycle()
@@ -318,7 +320,7 @@ fun ProfileViewScreen(
                     ProfileAction(Icons.Rounded.Call, "Call", onClick = { onCall(false) })
                     ProfileAction(Icons.Rounded.Videocam, "Video", onClick = { onCall(true) })
                 }
-            } else if (id.isNotBlank()) {
+            } else if (!deleted && id.isNotBlank()) {
                 val requested = relation == FriendRelation.Outgoing || id in pendingSent
                 Row(
                     modifier = Modifier

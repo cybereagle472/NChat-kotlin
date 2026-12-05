@@ -155,7 +155,7 @@ describe('account safety lifecycle', () => {
     expect(stillAlive.status).toBe(200);
   });
 
-  it('deletes an account cleanly across all foreign-key tables, transfers shared groups, and removes owned R2 media', async () => {
+  it('tombstones an account, keeps the history of the people who knew them, transfers shared groups, and removes owned R2 media', async () => {
     const [alice, bob] = await Promise.all([signup('alice', 'delete-me-1'), signup('bob', 'bob-pass-1')]);
     await env.DB.prepare('INSERT INTO friendships (id, user1_id, user2_id) VALUES (?, ?, ?)')
       .bind(crypto.randomUUID(), alice.id, bob.id)
@@ -218,10 +218,37 @@ describe('account safety lifecycle', () => {
     expect(deleted.status).toBe(200);
     expect(await deleted.json()).toEqual({ success: true });
 
-    // User row, solo group, R2 upload are all gone.
-    expect(await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(alice.id).first()).toBeNull();
+    // The account is a tombstone: the row stays so a friend's conversation still resolves, but
+    // nothing personal is left in it and there is no way back in (owner, 2026-12-03).
+    const tombstone = await env.DB
+      .prepare('SELECT full_name, username, avatar_url, bio, email FROM users WHERE id = ?')
+      .bind(alice.id)
+      .first<{ full_name: string; username: string | null; avatar_url: string | null; bio: string | null; email: string }>();
+    expect(tombstone?.full_name).toBe('Deleted account');
+    expect(tombstone?.username).toBeNull();
+    expect(tombstone?.avatar_url).toBeNull();
+    expect(tombstone?.bio).toBeNull();
+    expect(tombstone?.email).not.toBe(alice.email);
+    expect(
+      await env.DB.prepare('SELECT 1 AS gone FROM deleted_accounts WHERE user_id = ?').bind(alice.id).first()
+    ).not.toBeNull();
+
+    // Everything that could act as Alice is gone.
+    expect(await env.DB.prepare('SELECT id FROM sessions WHERE user_id = ?').bind(alice.id).first()).toBeNull();
+    expect(await env.DB.prepare('SELECT user_id FROM user_crypto_keys WHERE user_id = ?').bind(alice.id).first()).toBeNull();
+    expect(await env.DB.prepare('SELECT id FROM statuses WHERE user_id = ?').bind(alice.id).first()).toBeNull();
+
+    // Her own solo group and her upload go.
     expect(await env.DB.prepare('SELECT id FROM groups WHERE id = ?').bind(soloGroupId).first()).toBeNull();
     expect(await env.MEDIA.head(uploaded.key)).toBeNull();
+
+    // But the message she sent Bob survives: deleting your account must not delete somebody
+    // else's history with you.
+    const kept = await env.DB
+      .prepare('SELECT content FROM messages WHERE sender_id = ? AND receiver_id = ?')
+      .bind(alice.id, bob.id)
+      .first<{ content: string }>();
+    expect(kept?.content).toBe('Bye soon');
 
     // Shared group survived and ownership transferred to Bob as admin.
     const sharedGroup = await env.DB.prepare('SELECT created_by FROM groups WHERE id = ?').bind(sharedGroupId).first<{ created_by: string }>();

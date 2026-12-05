@@ -6,6 +6,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -129,6 +131,62 @@ object MediaFiles {
             )
         }
         download(url)
+    }
+
+    /**
+     * A one-time file in app-private temporary storage only. It deliberately bypasses both the
+     * durable NChat media folder and the normal media cache; the viewer owns and deletes the
+     * returned file, and [clearTemporaryMedia] sweeps leftovers after a process restart.
+     */
+    suspend fun ephemeralFile(
+        url: String,
+        extension: String = "bin",
+        temporaryFolder: String = "view-once"
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val context = appContext ?: return@withContext Result.failure(MediaFileException("the downloader is not configured"))
+        val folderName = temporaryFolder.takeIf { it == "view-once" || it == "status" } ?: "view-once"
+        val folder = File(context.cacheDir, folderName)
+        if (!folder.isDirectory && !folder.mkdirs()) return@withContext Result.failure(MediaFileException("temporary storage is unavailable"))
+        val cleanExtension = extension.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }.take(5).ifBlank { "bin" }
+        var wire: File? = null
+        var opened: File? = null
+        try {
+            val sealed = SealedMedia.parse(url)
+            val wireFile = if (sealed != null) File.createTempFile("nc_vo_wire_", ".tmp", folder) else null
+            wire = wireFile
+            val openedFile = File.createTempFile("nc_vo_", ".$cleanExtension", folder)
+            opened = openedFile
+            if (sealed != null) {
+                if (!SealedMedia.isOn(root, url)) throw MediaFileException("this file is not on the NChat server")
+                val encryptedFile = wireFile ?: throw MediaFileException("temporary storage is unavailable")
+                FileOutputStream(encryptedFile).use { fetchSealed(sealed.url, it) }
+                val valid = FileInputStream(encryptedFile).use { input ->
+                    FileOutputStream(openedFile).use { output -> E2eeAttachment.open(sealed.key, input, sealed.size, output) }
+                }
+                if (!valid || openedFile.length() != sealed.size) throw MediaFileException("the one-time file could not be opened")
+            } else {
+                if (!url.startsWith("https://", true) && !url.startsWith("http://", true)) {
+                    throw MediaFileException("the one-time file address is invalid")
+                }
+                FileOutputStream(openedFile).use { fetchSealed(url, it) }
+                if (openedFile.length() <= 0) throw MediaFileException("the server sent an empty one-time file")
+            }
+            Result.success(openedFile)
+        } catch (error: Exception) {
+            opened?.delete()
+            Result.failure(error)
+        } finally {
+            wire?.delete()
+        }
+    }
+
+    /** Removes disposable status and view-once files left by a process that died while viewing. */
+    fun clearTemporaryMedia(context: Context) {
+        runCatching {
+            val cache = context.applicationContext.cacheDir
+            File(cache, "view-once").deleteRecursively()
+            File(cache, "status").deleteRecursively()
+        }
     }
 
     /**
