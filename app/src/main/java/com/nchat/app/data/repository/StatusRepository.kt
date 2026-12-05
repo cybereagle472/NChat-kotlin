@@ -48,7 +48,7 @@ interface StatusRepository {
     fun refresh()
 
     /** Posts a text status, with the background colour and font the author picked. */
-    fun createText(text: String, backgroundColor: String? = null, fontStyle: String? = null)
+    fun createText(text: String, backgroundColor: String? = null, fontStyle: String? = null, privacy: String = "contacts")
 
     /**
      * Posts a photo or a **video** status: upload the file, then `POST /status` with
@@ -60,7 +60,8 @@ interface StatusRepository {
         contentType: String,
         caption: String,
         fileName: String,
-        durationMs: Long = 0L
+        durationMs: Long = 0L,
+        privacy: String = "contacts"
     )
 
     /** Dismisses a failed post so the composer can be used again. */
@@ -136,7 +137,7 @@ class RemoteStatusRepository(
         if (_post.value is StatusPost.Failed) _post.value = StatusPost.Idle
     }
 
-    override fun createText(text: String, backgroundColor: String?, fontStyle: String?) {
+    override fun createText(text: String, backgroundColor: String?, fontStyle: String?, privacy: String) {
         val body = text.trim()
         if (body.isEmpty()) return
         scope.launch {
@@ -146,7 +147,8 @@ class RemoteStatusRepository(
                     textContent = body,
                     contentType = "text",
                     backgroundColor = backgroundColor,
-                    fontStyle = fontStyle
+                    fontStyle = fontStyle,
+                    privacy = privacy
                 )
             }.onFailure { error ->
                 _post.value = StatusPost.Failed(postError(error))
@@ -163,7 +165,8 @@ class RemoteStatusRepository(
         contentType: String,
         caption: String,
         fileName: String,
-        durationMs: Long
+        durationMs: Long,
+        privacy: String
     ) {
         scope.launch {
             _post.value = StatusPost.Busy(null)
@@ -181,7 +184,8 @@ class RemoteStatusRepository(
                     contentType = contentType,
                     caption = caption.takeIf { it.isNotBlank() },
                     contentUrl = media.url,
-                    durationMs = durationMs
+                    durationMs = durationMs,
+                    privacy = privacy
                 )
             }.onFailure { error ->
                 _post.value = StatusPost.Failed(postError(error))

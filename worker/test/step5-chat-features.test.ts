@@ -136,6 +136,27 @@ describe('Step 5: Disappearing Messages', () => {
   });
 });
 
+describe('Status audience validation', () => {
+  it('accepts only the supported per-update audience values', async () => {
+    const owner = await signup('status-audience');
+    const invalid = await SELF.fetch('https://example.test/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}`, 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({ content_type: 'text', text_content: 'Not posted', privacy: 'selected_contacts' }),
+    });
+    expect(invalid.status).toBe(400);
+
+    const valid = await SELF.fetch('https://example.test/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}`, 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({ content_type: 'text', text_content: 'Friends only', privacy: 'contacts' }),
+    });
+    expect(valid.status).toBe(201);
+    const { status } = await valid.json() as { status: { privacy: string } };
+    expect(status.privacy).toBe('contacts');
+  });
+});
+
 describe('Step 5: View-Once Photos & Videos', () => {
   it('consumes the full-size asset as well when the thumbnail is the first URL fetched', async () => {
     const [alice, bob] = await Promise.all([signup('alice'), signup('bob')]);

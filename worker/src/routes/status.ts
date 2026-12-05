@@ -32,6 +32,10 @@ status.post('/', limitSend, async (c) => {
   const userId = c.get('userId');
   const body = await c.req.json().catch(() => ({}));
   if (exceedsTextLimits(body, {text_content:4096, caption:4096, content_url:2048, thumbnail_url:65536, content_type:512, background_color:512, font_style:512, privacy:512})) return c.json({ error: 'Status field too long' }, 400);
+  const privacy = body.privacy ?? 'contacts';
+  if (privacy !== 'contacts' && privacy !== 'everyone' && privacy !== 'nobody') {
+    return c.json({ error: 'privacy must be contacts, everyone, or nobody' }, 400);
+  }
   const proofs = await attachmentProofs(c.env, userId, [body.content_url, body.thumbnail_url]);
   if (!proofs) return c.json({ error: 'Cannot attach this file' }, 403);
   const id = newId();
@@ -54,7 +58,7 @@ status.post('/', limitSend, async (c) => {
       body.thumbnail_url ?? null,
       body.duration ?? null,
       body.caption ?? null,
-      body.privacy ?? 'contacts',
+      privacy,
       created_at,
       expires_at,
       JSON.stringify(proofs)
@@ -72,7 +76,7 @@ status.post('/', limitSend, async (c) => {
     .first<{ full_name: string; username: string | null; avatar_url: string | null }>();
 
   const friendIds = await friendIdsOf(c.env, userId);
-  const visibility = await Promise.all(friendIds.map((friendId) => statusVisibleTo(c.env, userId, friendId, body.privacy ?? 'contacts')));
+  const visibility = await Promise.all(friendIds.map((friendId) => statusVisibleTo(c.env, userId, friendId, privacy)));
   await Promise.all(
     friendIds.filter((_, index) => visibility[index]).map(async (friendId) => {
       const [profile] = await applyPrivacyToList(c.env, friendId, [{ id: userId, avatar_url: poster?.avatar_url }]);

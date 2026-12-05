@@ -94,15 +94,16 @@ fun StatusScreen(
     myAvatarUrl: String? = null,
     /** Progress/error of the post being composed. */
     postState: StatusPost = StatusPost.Idle,
-    onCreateText: (text: String, background: String?, font: String?) -> Unit = { _, _, _ -> },
+    onCreateText: (text: String, background: String?, font: String?, privacy: String) -> Unit = { _, _, _, _ -> },
     onCreateMedia: (
         bytes: ByteArray,
         mimeType: String,
         contentType: String,
         caption: String,
         fileName: String,
-        durationMs: Long
-    ) -> Unit = { _, _, _, _, _, _ -> },
+        durationMs: Long,
+        privacy: String
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onClearPostError: () -> Unit = {},
     onDeleteStatus: (String) -> Unit = {},
     mutedAuthorIds: Set<String> = emptySet(),
@@ -223,11 +224,11 @@ fun StatusScreen(
                 postState = postState,
                 onClearPostError = onClearPostError,
                 onClose = { composing = false },
-                onPostText = { text, background, font ->
-                    onCreateText(text, background, font)
+                onPostText = { text, background, font, privacy ->
+                    onCreateText(text, background, font, privacy)
                 },
-                onPostMedia = { bytes, mime, type, caption, fileName, duration ->
-                    onCreateMedia(bytes, mime, type, caption, fileName, duration)
+                onPostMedia = { bytes, mime, type, caption, fileName, duration, privacy ->
+                    onCreateMedia(bytes, mime, type, caption, fileName, duration, privacy)
                 }
             )
         }
@@ -557,14 +558,15 @@ private fun StatusComposer(
     postState: StatusPost,
     onClearPostError: () -> Unit,
     onClose: () -> Unit,
-    onPostText: (text: String, background: String?, font: String?) -> Unit,
+    onPostText: (text: String, background: String?, font: String?, privacy: String) -> Unit,
     onPostMedia: (
         bytes: ByteArray,
         mimeType: String,
         contentType: String,
         caption: String,
         fileName: String,
-        durationMs: Long
+        durationMs: Long,
+        privacy: String
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -572,6 +574,8 @@ private fun StatusComposer(
     var text by remember { mutableStateOf("") }
     var background by remember { mutableStateOf(TEXT_BACKGROUNDS.first().first) }
     var font by remember { mutableStateOf(TEXT_FONTS.first().first) }
+    // Narrower audiences are the safe default; privacy is selected per update.
+    var privacy by remember { mutableStateOf("contacts") }
     var media by remember { mutableStateOf<PickedStatusMedia?>(null) }
     var preparing by remember { mutableStateOf(false) }
     var cameraTarget by remember { mutableStateOf<Uri?>(null) }
@@ -731,7 +735,7 @@ private fun StatusComposer(
                             onClearPostError()
                             val picked = media
                             if (picked == null) {
-                                onPostText(text.trim(), background, font)
+                                onPostText(text.trim(), background, font, privacy)
                             } else {
                                 onPostMedia(
                                     picked.bytes,
@@ -739,7 +743,8 @@ private fun StatusComposer(
                                     if (picked.isVideo) "video" else "image",
                                     text.trim(),
                                     picked.fileName,
-                                    picked.durationMs
+                                    picked.durationMs,
+                                    privacy
                                 )
                             }
                         }
@@ -753,6 +758,44 @@ private fun StatusComposer(
                     )
                 }
             }
+
+            // Audience is explicit for every post; selected/excluded-contact lists
+            // are intentionally deferred until the backend can persist that policy.
+            Text(
+                text = "Who can see this update?",
+                color = Color(0xCCFFFFFF),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = NcSpace.sm, bottom = NcSpace.xs)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+            ) {
+                listOf("contacts" to "My contacts", "everyone" to "Everyone", "nobody" to "Only me").forEach { (value, label) ->
+                    val selected = privacy == value
+                    TextButton(
+                        onClick = { privacy = value },
+                        enabled = !busy,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) Color(0xFF334155) else Color(0x1AFFFFFF))
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else Color(0xCCFFFFFF),
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "Your account privacy settings may limit this audience further.",
+                color = Color(0x99FFFFFF),
+                fontSize = 10.sp,
+                modifier = Modifier.padding(bottom = NcSpace.sm)
+            )
 
             // ------------------------------------------------------------ preview
             Box(
