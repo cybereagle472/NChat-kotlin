@@ -152,6 +152,35 @@ export function applyPrivacy<
   return result;
 }
 
+/**
+ * The caller profile an incoming-call screen may show for `callerId`, as seen by
+ * `receiverId` — the caller's own privacy settings decide (the same
+ * "contacts"/"nobody" rules as everywhere else), not just a bare caller_id.
+ * Shared by `POST /calls` (immediate ring) and waiting-call delivery
+ * (`lib/call-delivery`) so the two paths can never disagree about what the
+ * callee is allowed to see.
+ */
+export async function callerProfileFor(
+  env: Env,
+  callerId: string,
+  receiverId: string,
+): Promise<{ id: string; full_name: unknown; avatar_url?: unknown } | undefined> {
+  const [caller, settings, isFriend] = await Promise.all([
+    env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(callerId).first(),
+    getPrivacySettings(env, callerId),
+    areFriends(env, callerId, receiverId),
+  ]);
+  if (!caller) return undefined;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const row = caller as any;
+  return applyPrivacy(
+    { id: callerId, full_name: row.full_name, avatar_url: row.avatar_url ?? undefined },
+    receiverId,
+    settings,
+    isFriend,
+  );
+}
+
 /** Batch-apply applyPrivacy() to a list of other users' profiles for one viewer. */
 export async function applyPrivacyToList<
   T extends { id: string; avatar_url?: unknown; bio?: unknown; is_online?: unknown; last_seen?: unknown }

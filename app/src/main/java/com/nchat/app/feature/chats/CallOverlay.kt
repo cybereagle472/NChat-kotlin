@@ -260,7 +260,7 @@ fun CallOverlay(
                         color = when {
                             live -> Color(0xFF4ADE80)
                             call.state == CallState.Ended -> Color(0xFFFCA5A5)
-                            ringing && !call.note.isNullOrBlank() -> Color(0xFFFCA5A5)
+                            ringing && call.alertNote -> Color(0xFFFCA5A5)
                             else -> Color.White.copy(alpha = 0.8f)
                         },
                         fontSize = 17.sp,

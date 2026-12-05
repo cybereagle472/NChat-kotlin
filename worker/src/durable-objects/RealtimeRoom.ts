@@ -9,11 +9,14 @@
  * are answered at the edge without waking the object; only real broadcasts
  * wake it for a few milliseconds.
  */
+import type { Env } from '../types';
+import { deliverWaitingCalls } from '../lib/call-delivery';
+
 /** A publication older than this belongs to a call that has ended, however the process died. */
 const SFU_PUBLICATION_TTL_MS = 15 * 60 * 1000;
 
 export class RealtimeRoom {
-  constructor(private state: DurableObjectState) {
+  constructor(private state: DurableObjectState, private env?: Env) {
     // Answer text keepalive pings at the edge without waking the Durable Object.
     this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -121,6 +124,20 @@ export class RealtimeRoom {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.state.acceptWebSocket(server);
+
+    // A caller may be parked on "Calling…" waiting for this person (they were
+    // offline when the call was placed). Now that this room holds a socket, the
+    // phone is reachable: deliver any waiting calls (flip to ringing, or tell
+    // the caller busy) — see lib/call-delivery. Best-effort and guarded: a
+    // failure here must never refuse the connection itself, and non-user rooms
+    // (rate-limit buckets, group/call rooms) never look at calls.
+    const roomName = this.state.id?.name;
+    if (this.env?.DB && roomName?.startsWith('user:')) {
+      const userId = roomName.slice('user:'.length);
+      await deliverWaitingCalls(this.env, userId).catch((err) =>
+        console.error('[realtime] waiting-call delivery failed:', err),
+      );
+    }
 
     return new Response(null, { status: 101, webSocket: client });
   }

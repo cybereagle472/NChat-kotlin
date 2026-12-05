@@ -108,15 +108,19 @@ describe('POST /calls busy/offline reasons (2026-12-05 always-busy regression)',
     expect(body.reason).not.toBe('busy');
   });
 
-  it('offline callee (no socket, no live call): reason offline, no ringing row created', async () => {
+  it('offline callee (no socket, no live call): reason offline, call waits instead of ringing', async () => {
     const a = await makeUser('a');
     const b = await makeUser('b');
 
     const body = await startCall(a.token, b.id);
     expect(body.reason).toBe('offline');
-    expect(body.call.status).toBe('missed');
+    // 2026-12-05 follow-up: an offline attempt is parked as `waiting` (no ringing
+    // row, nothing broadcast) and delivered the moment the callee comes online —
+    // see calls-waiting.test.ts. It must never count as busy meanwhile.
+    expect(body.call.status).toBe('waiting');
     const row = await callRow(body.call.id);
-    expect(row?.ended_at).not.toBeNull();
+    expect(row?.status).toBe('waiting');
+    expect(row?.ended_at).toBeNull();
     expect(await ringingCountFor(b.id)).toBe(0);
   });
 });

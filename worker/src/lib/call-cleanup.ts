@@ -21,11 +21,16 @@ import { broadcastToRoom, userRoomId } from './realtime';
  *   and `answered` rows older than STALE_ANSWERED_MS as `ended`, so stale
  *   rows are cleaned up (and history stays truthful) within one cron tick
  *   of crossing the threshold, independent of the busy windows.
+ * - `waiting` rows (caller parked on "Calling…" while the callee is offline,
+ *   see lib/call-delivery) are swept as `missed` after STALE_WAITING_MS —
+ *   a safety net for callers who vanished mid-wait; a caller still watching
+ *   the screen is told the call ended like any other.
  */
 export const FRESH_RINGING_MS = 90_000;
 export const FRESH_ANSWERED_MS = 6 * 60 * 60_000;
 export const STALE_RINGING_MS = 2 * 60_000;
 export const STALE_ANSWERED_MS = 12 * 60 * 60_000;
+export const STALE_WAITING_MS = 12 * 60 * 60_000;
 
 export interface FreshCallCutoffs {
   /** ISO instant: ringing rows created at/after this still count as busy. */
@@ -59,17 +64,19 @@ interface StaleCallRow {
 export async function sweepStaleCalls(env: Env, now: Date = new Date()): Promise<number> {
   const ringingCutoff = new Date(now.getTime() - STALE_RINGING_MS).toISOString();
   const answeredCutoff = new Date(now.getTime() - STALE_ANSWERED_MS).toISOString();
+  const waitingCutoff = new Date(now.getTime() - STALE_WAITING_MS).toISOString();
 
   const stale = await env.DB.prepare(
     `SELECT id, caller_id, receiver_id, status FROM calls
      WHERE ended_at IS NULL
-       AND ((status = 'ringing' AND created_at < ?1) OR (status = 'answered' AND created_at < ?2))
+       AND ((status = 'ringing' AND created_at < ?1) OR (status = 'answered' AND created_at < ?2)
+         OR (status = 'waiting' AND created_at < ?3))
      ORDER BY created_at ASC LIMIT 100`,
-  ).bind(ringingCutoff, answeredCutoff).all<StaleCallRow>();
+  ).bind(ringingCutoff, answeredCutoff, waitingCutoff).all<StaleCallRow>();
 
   let swept = 0;
   for (const row of stale.results ?? []) {
-    const terminal = row.status === 'ringing' ? 'missed' : 'ended';
+    const terminal = row.status === 'answered' ? 'ended' : 'missed';
     const ended = await env.DB.prepare(
       `UPDATE calls SET status = ?, ended_at = datetime('now')
        WHERE id = ? AND ended_at IS NULL AND (caller_id = ? OR receiver_id = ?)`,
