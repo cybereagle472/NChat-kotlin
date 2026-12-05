@@ -845,34 +845,33 @@ class RemoteCallRepository(
             )).copy(id = id, state = CallState.Ringing)
 
             /*
-             * The tone that belongs to the truth the server just told us.
+             * The screen that belongs to the truth the server just told us.
              *
-             * `busy` and `offline` are not "ringing that has not been answered yet": nothing will
-             * happen, so the call is closed at once — with the tone for its reason — instead of
-             * leaving somebody listening to a ringing line for thirty seconds.
+             * `busy`: the line stays — busy tone looping, reason shown, hangup button on
+             * screen — until the user hangs up himself, the way a telephone busy line behaves
+             * (owner decision 2026-12-05, superseding the Dec-03 auto-close after one tone).
+             * `offline`: the server has parked the call as `waiting`; this screen says only
+             * "Calling…" in silence (the WhatsApp shape, owner follow-up 2026-12-05) and
+             * stays until the user hangs up or the callee comes online — the server then
+             * flips the call to ringing and the `call:ringing` event starts the ringback
+             * and the ring clock from that moment.
+             * Either way the state stays `Ringing` with the reason in `note` (so the overlay
+             * shows its Cancel button) and the ring-timeout job is not armed here, so nothing
+             * closes this screen from underneath the user.
              */
             when (envelope?.reason) {
                 "busy" -> {
                     com.nchat.app.core.diagnostics.CallTrace.step("dial: busy")
                     com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Busy)
-                    _active.value = _active.value?.copy(state = CallState.Ended, note = "They're on another call")
-                    scope.launch {
-                        delay(toneHoldMs(com.nchat.app.core.media.CallTonePlayer.Tone.Busy))
-                        com.nchat.app.core.media.CallTonePlayer.stop()
-                        finish(callId, "declined", 0L)
-                    }
+                    _active.value = _active.value?.copy(note = "They're on another call", alertNote = true)
                     return@safeCallLaunch
                 }
 
                 "offline" -> {
-                    com.nchat.app.core.diagnostics.CallTrace.step("dial: offline")
-                    com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Unreachable)
-                    _active.value = _active.value?.copy(state = CallState.Ended, note = "They're not reachable right now")
-                    scope.launch {
-                        delay(toneHoldMs(com.nchat.app.core.media.CallTonePlayer.Tone.Unreachable))
-                        com.nchat.app.core.media.CallTonePlayer.stop()
-                        finish(callId, "missed", 0L)
-                    }
+                    // Parked server-side as `waiting`: silent "Calling…" until they come
+                    // online (then `call:ringing` starts the ring), or the user hangs up here.
+                    com.nchat.app.core.diagnostics.CallTrace.step("dial: offline — calling, waiting for them to come online")
+                    _active.value = _active.value?.copy(note = "Calling…", awaitingCallee = true, alertNote = false)
                     return@safeCallLaunch
                 }
 
@@ -882,14 +881,7 @@ class RemoteCallRepository(
                 )
             }
 
-            // No voicemail: nobody picked up within the ring window, so record it as missed.
-            ringJob = scope.launch {
-                delay(RING_TIMEOUT_MS)
-                if (_active.value?.state == CallState.Ringing) {
-                    _active.value = _active.value?.copy(state = CallState.Ended, note = "No answer")
-                    finish(callId, "missed", 0L)
-                }
-            }
+            armRingTimeout()
         }
     }
 
@@ -972,6 +964,8 @@ class RemoteCallRepository(
             0L
         }
         stopTimeouts()
+        // Any hangup silences the ring/busy tone at once (tones loop until stopped).
+        com.nchat.app.core.media.CallTonePlayer.stop()
         // "Cancel" before the server even had an id: stop building the call, do not wait for it.
         if (call.id.isBlank()) dialJob?.cancel()
         _active.value = if (call.state == CallState.Ringing) {
@@ -1740,6 +1734,25 @@ class RemoteCallRepository(
         }
     }
 
+    /**
+     * Arms the no-answer clock: nobody picked up within the ring window, so the call is
+     * recorded as missed. Called when ringing *truly* starts — from [dial] for a direct
+     * ring, and from the `call:ringing` event when a parked ("Calling…") call is delivered
+     * because the callee just came online. The guard keeps a late fire from ever closing
+     * a screen that is still waiting for the callee to appear.
+     */
+    private fun armRingTimeout() {
+        ringJob?.cancel()
+        ringJob = scope.launch {
+            delay(RING_TIMEOUT_MS)
+            val current = _active.value
+            if (current?.state == CallState.Ringing && !current.awaitingCallee) {
+                _active.value = current.copy(state = CallState.Ended, note = "No answer")
+                finish(callId, "missed", 0L)
+            }
+        }
+    }
+
     private fun stopTimeouts() {
         ringJob?.cancel()
         connectingJob?.cancel()
@@ -1750,17 +1763,6 @@ class RemoteCallRepository(
     }
 
     /** Ends a call server-side, tears the media down, and lets the screen show the outcome. */
-    /**
-     * How long a busy or unreachable tone is heard before its call closes itself.
-     *
-     * One full pass of the file, never less than a moment and never more than the ring window — so
-     * a one-second busy tone does not disappear before it is heard, and a twenty-second tone is not
-     * cut off halfway through its own sentence.
-     */
-    private fun toneHoldMs(tone: com.nchat.app.core.media.CallTonePlayer.Tone): Long =
-        com.nchat.app.core.media.CallTonePlayer.durationMs(context, tone)
-            .coerceIn(REASON_TONE_MS, MAX_REASON_TONE_MS)
-
     private fun finish(id: String?, status: String, seconds: Long, media: Boolean = true) {
         if (terminated) return
         terminated = true
@@ -1934,15 +1936,49 @@ class RemoteCallRepository(
             "call:answered" -> {
                 val id = event.string("callId") ?: event.string("call_id") ?: return
                 if (id != _active.value?.id) return
+                // This call may have waited parked ("Calling…") for the callee to come
+                // online. Our ICE candidates gathered meanwhile were signalled to an
+                // empty room and lost, so after applying their answer we offer again
+                // (the existing restart path) to put fresh candidates in front of a
+                // phone that is finally here to receive them.
+                val wasAwaiting = _active.value?.awaitingCallee == true
                 ringJob?.cancel()
                 // Answered: the ringback has done its job, silence until the line is live.
                 com.nchat.app.core.media.CallTonePlayer.stop()
                 if (_active.value?.state == CallState.Ringing) {
-                    _active.update { it?.copy(state = CallState.Connecting) }
+                    _active.update { it?.copy(state = CallState.Connecting, awaitingCallee = false) }
                 }
                 val answer = event.objectOrNull("answer_sdp") ?: event.objectOrNull("answerSdp")
                 if (answer != null) engine?.applyAnswer(answer)
                 armConnectingTimeout()
+                if (wasAwaiting && isOfferer) beginRecovery()
+            }
+
+            "call:ringing" -> {
+                /*
+                 * The person we called was offline and we were parked on "Calling…".
+                 * They just came online and their phone is ringing now: the ringback
+                 * starts and the no-answer clock arms from this moment, not from the
+                 * first tap — the screen becomes the ordinary ringing screen at once.
+                 */
+                val id = event.string("callId") ?: event.string("call_id") ?: return
+                val current = _active.value ?: return
+                if (current.id != id || current.state != CallState.Ringing || !current.awaitingCallee) return
+                com.nchat.app.core.diagnostics.CallTrace.step("call: callee online, now ringing")
+                _active.value = current.copy(note = null, awaitingCallee = false)
+                com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Ringing)
+                armRingTimeout()
+            }
+
+            "call:busy" -> {
+                // We were parked on "Calling…" and the person came online already on a
+                // call: the busy line, until the user hangs up himself (as in dial).
+                val id = event.string("callId") ?: event.string("call_id") ?: return
+                val current = _active.value ?: return
+                if (current.id != id || current.state != CallState.Ringing || !current.awaitingCallee) return
+                com.nchat.app.core.diagnostics.CallTrace.step("call: callee online but busy")
+                _active.value = current.copy(note = "They're on another call", awaitingCallee = false, alertNote = true)
+                com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Busy)
             }
 
             "call:signal" -> {
@@ -2116,9 +2152,6 @@ class RemoteCallRepository(
         /** The reference's own numbers (`CallModal.tsx:18`, `:26`, `:33`). */
         const val RING_TIMEOUT_MS = 45_000L
 
-        /** The floor and the ceiling for a "busy" or "offline" tone before its call closes. */
-        const val REASON_TONE_MS = 2_600L
-        const val MAX_REASON_TONE_MS = 20_000L
         const val CONNECTING_TIMEOUT_MS = 20_000L
         /**
          * How long a live call may sit in `DISCONNECTED` before it is declared lost.

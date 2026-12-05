@@ -4,6 +4,7 @@ import type { Env, Variables } from './types';
 import { verifyAccessJWT } from './lib/jwt';
 import { runBackup } from './lib/backup';
 import { runExpiredStatusCleanup, runMediaCleanup } from './lib/media-cleanup';
+import { sweepStaleCalls } from './lib/call-cleanup';
 
 import authRoutes from './routes/auth';
 import userRoutes from './routes/users';
@@ -92,6 +93,7 @@ app.get('/realtime/connect', async (c) => {
     return runBackup(cronEnv);
   }
   await runExpiredStatusCleanup(cronEnv).catch((err) => console.error('[cron] status cleanup threw:', err));
+  await sweepStaleCalls(cronEnv).catch((err) => console.error('[cron] stale-call sweep threw:', err));
   return undefined;
 };
 

@@ -296,6 +296,16 @@ data class ActiveCall(
     val reconnecting: Boolean = false,
 
     /**
+     * Outgoing call parked on the silent "Calling…" screen because the other person is
+     * offline. The server flips the call to ringing the moment they come online
+     * (`call:ringing`), which clears this and starts the ringback + ring clock. While
+     * true, no ring timeout runs — the screen stays until the user hangs up.
+     */
+    val awaitingCallee: Boolean = false,
+    /** The [note] is bad news (the busy line), so the overlay colours it as an alert. */
+    val alertNote: Boolean = false,
+
+    /**
      * The phone's own bandwidth reading says the line is thin (fair or poor), so the camera has
      * been given a smaller budget and the screen says so — quietly, under the name.
      */

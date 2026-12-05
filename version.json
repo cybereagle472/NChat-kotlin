@@ -1,9 +1,9 @@
 {
-  "versionCode": 99,
-  "versionName": "1.0.91",
-  "releaseTag": "nchat-v1.0.91",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.91/nchat-ui-lab.apk",
+  "versionCode": 100,
+  "versionName": "1.0.92",
+  "releaseTag": "nchat-v1.0.92",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.92/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.91 makes status sharing and chat organization easier.\n\n- **Status privacy:** Choose All friends, My contacts except, or Only share with when posting a status. The selected audience is enforced by the server for status feeds, views, and media.\n- **Status flow:** Start a text, photo, or video status directly from the Status screen, with a full-screen viewer for updates.\n- **Archived chats:** The Archived entry stays accessible even when every chat is archived, so you can open or unarchive conversations.\n- **Call experience:** Includes the call quality, adaptive media, background call, and group-call improvements from 1.0.90.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.92 improves calling when the other person is offline.\n\n- **Calling\u2026 screen:** Calling someone who is offline now shows a quiet \u201cCalling\u2026\u201d screen, like WhatsApp, instead of an error message.\n- **They come online, the phone rings:** If they open NChat while you are waiting, their phone rings immediately and your screen switches to the ringing screen with the ring sound \u2014 no need to hang up and call again. Works for voice and video calls.\n- **Busy stays until you hang up:** A busy line keeps the busy tone until you tap hangup yourself.\n\nThe Android signing identity is unchanged."
 }

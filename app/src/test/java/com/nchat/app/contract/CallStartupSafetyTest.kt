@@ -336,7 +336,13 @@ class CallStartupSafetyTest {
 
         val repo = read("app/src/main/java/com/nchat/app/data/repository/CallRepository.kt")
         assertTrue("the caller hears why", repo.contains("CallTonePlayer.Tone.Busy"))
-        assertTrue(repo.contains("CallTonePlayer.Tone.Unreachable"))
+        // Offline is no longer an error message: a silent "Calling…" wait that becomes
+        // ringing the moment the callee comes online (owner follow-up 2026-12-05).
+        assertTrue("offline waits as Calling", repo.contains("awaitingCallee = true"))
+        assertTrue(repo.contains("\"Calling…\""))
+        assertFalse("the long unreachable text is gone", repo.contains("They're not reachable right now"))
+        assertTrue("callee-online starts the ringback", repo.contains("\"call:ringing\""))
+        assertTrue("and arms the ring clock then", repo.contains("armRingTimeout()"))
         assertTrue("and hears it ring", repo.contains("CallTonePlayer.Tone.Ringing"))
         assertTrue("answered silences it", repo.contains("// Answered: the ringback has done its job"))
         assertTrue("so does the end of the call", repo.contains("terminated = true\n        com.nchat.app.core.media.CallTonePlayer.stop()"))
@@ -348,6 +354,11 @@ class CallStartupSafetyTest {
 
         val worker = read("worker/src/routes/calls.ts")
         assertTrue("the server decides busy/offline", worker.contains(": 'offline'"))
+        // 2026-12-05 always-busy regression: busy/offline screens stay until hangup (no
+        // auto-close), and the server only counts fresh calls as busy.
+        assertFalse("busy no longer auto-closes after one tone", repo.contains("toneHoldMs"))
+        assertTrue("busy screen keeps its reason and stays ringing", repo.contains("note = \"They're on another call\""))
+        assertTrue("the server only counts fresh calls as busy", worker.contains("freshCallCutoffs"))
         assertTrue("and says so in the answer", worker.contains("created_at }, reason"))
         assertTrue(
             "presence is asked of the room, not guessed",
