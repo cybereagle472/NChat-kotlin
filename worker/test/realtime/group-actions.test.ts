@@ -668,7 +668,7 @@ describe('trusted media reference lifecycle', () => {
   it('releases status media immediately on self-delete and denies direct reads after expiry', async () => {
     const owner = await mediaAccount();
     const first = await mediaUpload(owner.token, 'status');
-    expect((await env.DB.prepare('SELECT media_type FROM media_attachments WHERE file_path = ?').bind(first.key).first<{ media_type: string }>())?.media_type).toBe('status');
+    expect((await env.DB.prepare('SELECT media_type FROM media_attachments WHERE file_path = ?').bind(first.key).first<{ media_type: string }>())?.media_type).toBe('status_pending');
     const posted = await post('/status', owner.token, { content_type: 'image', content_url: first.url, privacy: 'contacts' });
     expect(posted.status).toBe(201);
     const firstId = (await posted.json() as { status: { id: string } }).status.id;
@@ -710,13 +710,16 @@ describe('trusted media reference lifecycle', () => {
     expect((await mediaRead(file.key, recipient.token)).status).toBe(200);
     expect((await SELF.fetch(`https://example.test/status/${statusId}`, {method:'DELETE',headers:{Authorization:`Bearer ${peer.token}`}})).status).toBe(200);
     expect((await mediaRead(file.key, recipient.token)).status).toBe(404);
-    const groupRes = await post('/groups', peer.token, {name:'Shared',memberIds:[recipient.id],avatar_url:file.url});
+    // Status media cannot be repurposed as a durable group avatar after its
+    // status lifecycle ends; use a fresh ordinary upload for the avatar flow.
+    const groupAvatar = await mediaUpload(peer.token);
+    const groupRes = await post('/groups', peer.token, {name:'Shared',memberIds:[recipient.id],avatar_url:groupAvatar.url});
     expect(groupRes.status).toBe(201);
     const groupId = (await groupRes.json() as {group:{id:string}}).group.id;
-    expect((await mediaRead(file.key, recipient.token)).status).toBe(200);
+    expect((await mediaRead(groupAvatar.key, recipient.token)).status).toBe(200);
     const update = await SELF.fetch(`https://example.test/groups/${groupId}`, {method:'PATCH',headers:{Authorization:`Bearer ${peer.token}`,'Content-Type':'application/json'},body:JSON.stringify({avatar_url:''})});
     expect(update.status).toBe(200);
-    expect((await mediaRead(file.key, recipient.token)).status).toBe(404);
+    expect((await mediaRead(groupAvatar.key, recipient.token)).status).toBe(404);
   });
   it('fails closed for unverifiable old forwards and old group avatars', async () => {
     const owner = await mediaAccount(), peer = await mediaAccount(), recipient = await mediaAccount();
@@ -1962,6 +1965,17 @@ describe('direct media forwarding authorization at write time', () => {
         expect(created.status).toBe(201); sourceId = (await created.json() as {status:{id:string}}).status.id;
       }
       expect((await mediaRead(file.key,actor.token)).status).toBe(200);
+      if (source === 'status') {
+        // A status asset cannot be re-shared as durable chat media; otherwise
+        // its own 24-hour expiry would be defeated by the new reference.
+        const target = await inbox(receiver);
+        const forward = await post('/messages', actor.token, {receiver_id:receiver.id,type:'image',media_url:file.url});
+        expect(forward.status).toBe(403);
+        expect(await env.DB.prepare('SELECT 1 FROM messages WHERE sender_id=? AND receiver_id=?').bind(actor.id,receiver.id).first()).toBeNull();
+        await target.flush(); expect(target.events).toHaveLength(0); target.socket.close(1000,'finished');
+        expect((await mediaRead(file.key,receiver.token)).status).toBe(404);
+        return;
+      }
       const target = await inbox(receiver);
       let reached!:()=>void, resume!:()=>void;
       const ready = new Promise<void>(resolve=>{reached=resolve;}), gate = new Promise<void>(resolve=>{resume=resolve;});

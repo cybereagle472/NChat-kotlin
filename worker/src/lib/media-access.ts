@@ -55,7 +55,16 @@ async function readableMediaProof(env: Env, userId: string, key: string, purpose
   // Status assets are readable only through a currently live status reference.
   // Check status provenance even for pre-purpose-tag uploads, so legacy status
   // files cannot use the uploader's ordinary-upload direct-link bypass after expiry.
-  if (attachment.uploader_id === userId && attachment.media_type !== 'view_once_consumed') {
+  // A just-uploaded status asset may be attached by its owner, but cannot be
+  // fetched directly or attached to chat media. Status creation promotes it
+  // atomically to 'status'; promoted assets fail closed forever without a live
+  // status reference, including the orphan window after expiry/deletion.
+  if (attachment.media_type === 'status_pending') {
+    return purpose === 'attach' && attachment.uploader_id === userId ? { key, source: null } : null;
+  }
+  if (attachment.media_type === 'view_once_pending' || attachment.media_type === 'view_once_consumed') return null;
+  if (attachment.media_type === 'status' && purpose === 'attach') return null;
+  if (attachment.uploader_id === userId && attachment.media_type !== 'view_once_consumed' && attachment.media_type !== 'status') {
     const candidates = await env.DB.prepare(
       `SELECT content_url, thumbnail_url FROM statuses
        WHERE instr(coalesce(content_url, ''), ?1) > 0 OR instr(coalesce(thumbnail_url, ''), ?1) > 0`
@@ -142,7 +151,7 @@ export async function mayAttachMedia(env: Env, userId: string, addresses: unknow
  * Placeholders are trusted SQL fragments supplied by the caller. The source
  * URL was decoded/verified by attachmentProofs; compare that exact stored URL
  * here, and re-check current audience, provenance, blocks and expiry. */
-export function attachmentProofGuard(actor: string, proofs: string): string {
+export function attachmentProofGuard(actor: string, proofs: string, allowPendingStatus = false): string {
   const key = "json_extract(proof.value, '$.key')";
   const source = "json_extract(proof.value, '$.source')";
   const friend = (owner: string) => `EXISTS (SELECT 1 FROM friendships f WHERE
@@ -151,8 +160,12 @@ export function attachmentProofGuard(actor: string, proofs: string): string {
       (b.user_id = ${owner} AND b.blocked_user_id = ${actor}) OR (b.user_id = ${actor} AND b.blocked_user_id = ${owner})))`;
   const trusted = (kind: string, id: string) => `EXISTS (SELECT 1 FROM trusted_media_references r
     WHERE r.file_path = ${key} AND r.kind = '${kind}' AND r.reference_id = ${id})`;
+  const lifecycleGuard = allowPendingStatus
+    ? `(a.media_type NOT IN ('status', 'status_pending', 'view_once_pending', 'view_once_consumed') OR
+       (a.media_type = 'status_pending' AND a.uploader_id = ${actor}))`
+    : `a.media_type NOT IN ('status', 'status_pending', 'view_once_pending', 'view_once_consumed')`;
   return `NOT EXISTS (SELECT 1 FROM json_each(${proofs}) proof WHERE NOT EXISTS (
-    SELECT 1 FROM media_attachments a WHERE a.file_path = ${key} AND (
+    SELECT 1 FROM media_attachments a WHERE a.file_path = ${key} AND ${lifecycleGuard} AND (
       a.uploader_id = ${actor}
       OR EXISTS (SELECT 1 FROM messages m WHERE (m.sender_id = ${actor} OR m.receiver_id = ${actor}) AND m.is_deleted = 0
         AND (m.media_url = ${source} OR m.thumbnail_url = ${source})
@@ -182,18 +195,26 @@ export type MediaReferenceKind = 'message' | 'group_message' | 'status' | 'user_
 
 /** Prepare evidence for a just-authorized write; execute in the same D1 batch
  * as the referencing row. Never backfill untrusted historical references. */
-export function mediaReferenceStatements(env: Env, kind: MediaReferenceKind, referenceId: string, actorId: string, addresses: unknown[]): D1PreparedStatement[] {
+export function mediaReferenceStatements(env: Env, kind: MediaReferenceKind, referenceId: string, actorId: string, addresses: unknown[], viewOnce = false): D1PreparedStatement[] {
   const keys = new Set(addresses.map(a => localMediaKey(env, a)).filter(a => a.local && a.key).map(a => a.key!));
   return [...keys].flatMap(key => {
     const insert = env.DB.prepare(`INSERT OR REPLACE INTO trusted_media_references (file_path, kind, reference_id, actor_id)
       SELECT file_path, ?2, ?3, ?4 FROM media_attachments WHERE file_path = ?1
       ${kind === 'group_message' ? 'AND EXISTS (SELECT 1 FROM group_messages WHERE id = ?3 AND sender_id = ?4)' : kind === 'message' ? 'AND EXISTS (SELECT 1 FROM messages WHERE id = ?3 AND sender_id = ?4)' : kind === 'status' ? 'AND EXISTS (SELECT 1 FROM statuses WHERE id = ?3 AND user_id = ?4)' : kind === 'group_avatar' ? 'AND EXISTS (SELECT 1 FROM groups WHERE id = ?3 AND created_by = ?4)' : ''} LIMIT 1`)
       .bind(key, kind, referenceId, actorId);
-    if (kind !== 'status') return [insert];
-    const markLifecycle = env.DB.prepare(`UPDATE media_attachments SET media_type = 'status' WHERE file_path = ?1
-      AND EXISTS (SELECT 1 FROM statuses WHERE id = ?2 AND user_id = ?3)`)
-      .bind(key, referenceId, actorId);
-    return [insert, markLifecycle];
+    if (kind === 'status') {
+      const markLifecycle = env.DB.prepare(`UPDATE media_attachments SET media_type = 'status' WHERE file_path = ?1
+        AND EXISTS (SELECT 1 FROM statuses WHERE id = ?2 AND user_id = ?3)`)
+        .bind(key, referenceId, actorId);
+      return [insert, markLifecycle];
+    }
+    if (kind === 'message' && viewOnce) {
+      const markLifecycle = env.DB.prepare(`UPDATE media_attachments SET media_type = 'view_once_pending'
+        WHERE file_path = ?1 AND EXISTS (SELECT 1 FROM messages WHERE id = ?2 AND sender_id = ?3 AND view_once = 1)`)
+        .bind(key, referenceId, actorId);
+      return [insert, markLifecycle];
+    }
+    return [insert];
   });
 }
 
@@ -227,8 +248,8 @@ export function guardedGroupAvatarReferences(env: Env, groupId: string, actorId:
   return statements;
 }
 
-export async function writeWithMediaReferences(env: Env, write: D1PreparedStatement, kind: MediaReferenceKind, referenceId: string, actorId: string, addresses: unknown[]): Promise<D1Result> {
-  const references = mediaReferenceStatements(env, kind, referenceId, actorId, addresses);
+export async function writeWithMediaReferences(env: Env, write: D1PreparedStatement, kind: MediaReferenceKind, referenceId: string, actorId: string, addresses: unknown[], viewOnce = false): Promise<D1Result> {
+  const references = mediaReferenceStatements(env, kind, referenceId, actorId, addresses, viewOnce);
   if (references.length) return (await env.DB.batch([write, ...references]))[0];
   return write.run();
 }

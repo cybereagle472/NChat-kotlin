@@ -87,7 +87,11 @@ media.post('/upload', requireAuth, limitSend, async (c) => {
   const id = newId();
   // Status uploads have a distinct lifecycle: uploader access ends with the status,
   // unlike an ordinary unreferenced chat upload which the uploader may still inspect.
-  const media_type = purpose === 'status' ? 'status' : mediaTypeFromMime(file.type || '');
+  // A status upload is not yet an active status reference. Keep it in a
+  // one-way pending state so it can be attached by its owner, then the atomic
+  // status-write reference batch promotes it to 'status'. Once promoted it can
+  // never fall back to ordinary uploader-owned media after deletion/expiry.
+  const media_type = purpose === 'status' ? 'status_pending' : mediaTypeFromMime(file.type || '');
   await c.env.DB.prepare(
     `INSERT INTO media_attachments (id, uploader_id, file_path, file_name, file_size, mime_type, media_type)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -134,23 +138,30 @@ media.get('/file/*', requireAuth, async (c) => {
   if (oneTime) {
     if (oneTime.receiver_id !== userId) return c.json({ error: 'Not found' }, 404);
     const viewedAt = nowIso();
-    const claimed = await c.env.DB.batch([
-      c.env.DB.prepare(
-        `UPDATE messages SET viewed_at = ?1, media_url = NULL, thumbnail_url = NULL, content = ''
-         WHERE id = ?2 AND receiver_id = ?3 AND view_once = 1 AND viewed_at IS NULL`
-      ).bind(viewedAt, oneTime.id, userId),
-      // Revoke the sealed audience in the same transaction as consuming the message.
-      // If R2 deletion later fails, neither participant can replay this object.
-      c.env.DB.prepare(
-        `UPDATE media_attachments SET media_type = 'view_once_consumed', sealed_for_user = NULL,
-           sealed_for_group = NULL, created_at = '2000-01-01 00:00:00'
-         WHERE file_path = ?1`
-      ).bind(key),
-    ]);
+    // Consume every asset named by this message, not only the URL this request
+    // happened to fetch (which may be the thumbnail). Claiming the message and
+    // revoking all its attachments in one D1 batch makes concurrent reads lose
+    // atomically; cleanup below then purges every now-unreferenced R2 object.
+    const candidateKeys = [...new Set([oneTime.media_url, oneTime.thumbnail_url]
+      .map((address) => localMediaKey(c.env, address))
+      .filter((parsed) => parsed.local && parsed.key)
+      .map((parsed) => parsed.key!))];
+    const statements = [c.env.DB.prepare(
+      `UPDATE messages SET viewed_at = ?1, media_url = NULL, thumbnail_url = NULL, content = ''
+       WHERE id = ?2 AND receiver_id = ?3 AND view_once = 1 AND viewed_at IS NULL`
+    ).bind(viewedAt, oneTime.id, userId), ...candidateKeys.map((candidateKey) => c.env.DB.prepare(
+      `UPDATE media_attachments SET media_type = 'view_once_consumed', sealed_for_user = NULL,
+         sealed_for_group = NULL, created_at = '2000-01-01 00:00:00'
+       WHERE file_path = ?1`
+    ).bind(candidateKey))];
+    const claimed = await c.env.DB.batch(statements);
     if (!claimed[0].meta.changes) return c.json({ error: 'This view-once media has already been opened' }, 410);
 
     const object = await c.env.MEDIA.get(key);
-    if (!object) return c.json({ error: 'This view-once media is no longer available' }, 410);
+    if (!object) {
+      await deleteUnreferencedMediaKeys(c.env, candidateKeys);
+      return c.json({ error: 'This view-once media is no longer available' }, 410);
+    }
     const headers = new Headers();
     object.writeHttpMetadata(headers);
     const served = safeResponseType(headers.get('content-type'));
@@ -160,7 +171,7 @@ media.get('/file/*', requireAuth, async (c) => {
     headers.set('cache-control', 'private, no-store');
     headers.set('accept-ranges', 'none');
     const bytes = await object.arrayBuffer();
-    await deleteUnreferencedMediaKeys(c.env, [key]);
+    await deleteUnreferencedMediaKeys(c.env, candidateKeys);
     const opened = { type: 'message:view-once-opened', id: oneTime.id, sender_id: oneTime.sender_id, receiver_id: oneTime.receiver_id, viewed_at: viewedAt };
     await Promise.all([
       broadcastToUser(c.env, oneTime.sender_id, opened),

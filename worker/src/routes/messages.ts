@@ -317,16 +317,18 @@ messages.post('/', limitSend, async (c) => {
   if (type === 'e2ee' && (typeof client_message_id !== 'string' || !client_message_id)) return c.json({ error: 'Sealed messages must carry a client_message_id' }, 400);
   if (receiver_id === userId) return c.json({ error: 'Cannot message yourself' }, 400);
   if (!(await mayMessage(c.env, userId, receiver_id))) return c.json({ error: 'Direct messaging is unavailable for this user' }, 403);
-  const mediaProofs = await attachmentProofs(c.env, userId, [body.media_url, body.thumbnail_url]);
-  if (!mediaProofs) return c.json({ error: 'Cannot attach this file' }, 403);
-
-  // Idempotent retry support via client_message_id.
+  // Idempotent retry support must run before attachment proofs: a successful
+  // view-once send permanently reserves its asset, so a safe retry no longer
+  // has ordinary upload permission to prove but must still return the original.
   if (client_message_id) {
     const existing = await c.env.DB.prepare('SELECT * FROM messages WHERE sender_id = ? AND client_message_id = ?')
       .bind(userId, client_message_id)
       .first();
     if (existing) return c.json({ message: messageJson(existing) });
   }
+
+  const mediaProofs = await attachmentProofs(c.env, userId, [body.media_url, body.thumbnail_url]);
+  if (!mediaProofs) return c.json({ error: 'Cannot attach this file' }, 403);
 
   // Sealed for an identity key the recipient no longer has (reinstall, new
   // phone) or never had: nobody could ever open it. Refuse instead of storing
@@ -401,7 +403,7 @@ messages.post('/', limitSend, async (c) => {
       created_at,
       JSON.stringify(mediaProofs)
     );
-    inserted = await writeWithMediaReferences(c.env, write, 'message', id, userId, [body.media_url, body.thumbnail_url]);
+    inserted = await writeWithMediaReferences(c.env, write, 'message', id, userId, [body.media_url, body.thumbnail_url], viewOnce);
   } catch (err) {
     if (!isMissingStep5Schema(err)) throw err;
     const legacyWrite = c.env.DB.prepare(
@@ -428,7 +430,7 @@ messages.post('/', limitSend, async (c) => {
       created_at,
       JSON.stringify(mediaProofs)
     );
-    inserted = await writeWithMediaReferences(c.env, legacyWrite, 'message', id, userId, [body.media_url, body.thumbnail_url]);
+    inserted = await writeWithMediaReferences(c.env, legacyWrite, 'message', id, userId, [body.media_url, body.thumbnail_url], viewOnce);
   }
   if (!inserted.meta.changes) return c.json({ error: 'Direct messaging is unavailable for this user' }, 403);
   // Fan out only after the row is durable.

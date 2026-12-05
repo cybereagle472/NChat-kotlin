@@ -87,8 +87,10 @@ describe('daily R2 media and expired status cleanup', () => {
     await seedUser(owner);
     const expiredKey = `${owner}/expired-now.jpg`;
     const stillSharedKey = `${owner}/shared.jpg`;
+    const consumedViewOnceKey = `${owner}/consumed-view-once.jpg`;
     await seedAttachment({ key: expiredKey, uploaderId: owner, createdAtMs: now - 60_000 });
     await seedAttachment({ key: stillSharedKey, uploaderId: owner, createdAtMs: now - 60_000 });
+    await seedAttachment({ key: consumedViewOnceKey, uploaderId: owner, mediaType: 'view_once_consumed', createdAtMs: now - 60_000 });
     await env.DB.prepare(
       `INSERT INTO statuses (id, user_id, content_type, content_url, expires_at) VALUES (?, ?, 'image', ?, ?), (?, ?, 'image', ?, ?)`
     ).bind(
@@ -101,6 +103,8 @@ describe('daily R2 media and expired status cleanup', () => {
     expect(await runExpiredStatusCleanup(env, new Date(now))).toBe(1);
     expect(await env.MEDIA.head(expiredKey)).toBeNull();
     expect(await env.DB.prepare('SELECT 1 FROM media_attachments WHERE file_path = ?').bind(expiredKey).first()).toBeNull();
+    expect(await env.MEDIA.head(consumedViewOnceKey)).toBeNull();
+    expect(await env.DB.prepare('SELECT 1 FROM media_attachments WHERE file_path = ?').bind(consumedViewOnceKey).first()).toBeNull();
     expect(await env.MEDIA.head(stillSharedKey)).not.toBeNull();
     expect(await env.DB.prepare('SELECT 1 FROM statuses WHERE id = ?').bind('status-live-shared').first()).not.toBeNull();
   });

@@ -41,7 +41,7 @@ status.post('/', limitSend, async (c) => {
   const write = c.env.DB.prepare(
     `INSERT INTO statuses (id, user_id, content_type, content_url, text_content, background_color, font_style, thumbnail_url, duration, caption, privacy, created_at, expires_at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
-     WHERE ${attachmentProofGuard('?2', '?14')}`
+     WHERE ${attachmentProofGuard('?2', '?14', true)}`
   )
     .bind(
       id,

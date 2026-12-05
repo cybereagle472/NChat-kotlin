@@ -174,8 +174,12 @@ export async function runExpiredStatusCleanup(env: Env, now: Date = new Date(), 
   ).bind(nowIso).all<{ id: string }>();
 
   const { liveKeys } = await collectLiveReferences(env, nowIso);
-  const tracked = await env.DB.prepare("SELECT file_path FROM media_attachments WHERE media_type = 'status'")
-    .all<{ file_path: string }>();
+  // Consumed view-once assets are tagged and timestamped before any R2 delete.
+  // Include them in this frequent retry sweep so an R2 outage cannot leave an
+  // opened file waiting for the broader daily cleanup pass.
+  const tracked = await env.DB.prepare(
+    "SELECT file_path FROM media_attachments WHERE media_type IN ('status', 'view_once_consumed')"
+  ).all<{ file_path: string }>();
   for (const row of tracked.results ?? []) candidates.add(row.file_path);
   const dead = [...candidates].filter((key) => !liveKeys.has(key)).slice(0, Math.max(0, maxDeletes));
   if (dead.length) {
