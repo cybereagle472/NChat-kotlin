@@ -133,19 +133,27 @@ Excluded/retired: Supabase, Firebase/FCM, paid email/SMS/push, Google Play ($25 
 1. **R2 rollback on unsealed upload failure** — `worker/src/routes/media.ts` writes the R2 object before the D1 insert with no delete on failure; failed uploads orphan blobs against the 10 GB tier.
 2. **`db:migrate:*` scripts cover only 0001–0002** (`worker/package.json`) while migrations reach 0015 — fix them to cover every file or delete them and state the D1-console process (Rule 8) is the only way. Related debt from 0001: unused `notifications` / `push_subscriptions` tables and write-only `notification_settings`.
 3. **Signing-key rotation** — builds still use the committed `.github/nchat-demo-keystore.b64` (`build-apk.yaml:45`); the repo being private lowers exposure but rotates nothing. Any rotation breaks existing installs without a migration plan (ADR-012).
-4. **A phone-test report per release** — none recorded for 1.0.90/1.0.91. Calling on Android 10 (TECNO KD7) remains the live risk area (Part II, chapter 9).
+4. **A phone-test report per release** — none recorded for 1.0.90/1.0.91. Calling on Android 10 (TECNO KD7) remains the live risk area (Part II, chapter 9). The same report must cover the built-but-unverified pieces: an SFU group call (Chapter 10, when secrets exist), disappearing messages and view-once (0011), and polls — all in code and CI-tested, none yet owner-reported from a phone (Master Prompt §13/§18 evidence rule).
 
 **Next (P1):**
 
 5. Missed-event cursor / durable sequence for realtime recovery (Phase 3 design decision, deferred since 2026-11-10).
 6. R2 cleanup jobs for expired statuses and deleted-for-everyone media.
-7. Account lifecycle (Phase 2): password change/reset, e-mail verification, generic signup error (signup still discloses existence via 409), 2FA/passkeys, session list/revoke. Self-service deletion now exists server-side as tombstone (migration 0014, Part II chapter 10); the app-side deleted-account conversation UI is still to do.
+7. Account lifecycle — **owner decided 2026-12-05: leave as-is.** No phone/OTP registration, password change/reset, e-mail verification, 2FA/passkeys, generic-signup-error change or session/device-list work is on the roadmap; a forgotten password remains manual recovery by the owner in D1 (Part III). Revisit only on the owner's new word. (Not part of this decision: self-service deletion already exists server-side as tombstone, migration 0014 — Chapter 10 — and its app-side conversation UI, banner/composer-off for a deleted friend and “not on NChat” for a username that never existed, remains to do.)
 8. Tighten `GET /users` — still returns the 100 newest profiles to any signed-in user (`users.ts:218-232`); e-mail is already stripped for non-self profiles.
 9. Abuse reporting, admin moderation/suspension UI, group-add privacy.
 10. Decide whether 24-hour Status should be E2EE (today plaintext, server-enforced audiences).
 11. Help row is still a “coming soon” toast (`SettingsScreen.kt:302`) — stub, not dead.
+12. **Group completeness** (Master Prompt §6I): invite links, join requests/approval, ownership transfer, group announcements, finer permissions beyond admin/member, group-add permission, member search.
+13. **Message/search completeness** (§6G/H/N): link previews, server-side message search with history/filters (today: user search on server, in-chat search local only), chat export, edit history.
+14. **Report & moderation** (§6H/P): report user/message flows, admin moderation/suspension UI — beyond today's rate limits and block-as-pause.
+15. **Media hardening** (§6J, beyond item 1): storage quotas, duplicate-upload handling, upload-cancellation completeness.
+16. **Contact sync** (§6F): permission-based, privacy-preserving (hashed) matching at $0. No phone-number search — identity stays e-mail/username (item 7 decision).
+17. **Onboarding completeness** (§6A): splash/welcome, privacy-policy and terms screens, permission-explanation audit. (Auth/profile-setup screens exist.)
+18. **Production proof** (Master Prompt §§8, 12, 13, Phase 11 remainder): migration runner + staging-copy migration tests (item 2 covers the broken scripts), monitoring/alerting, audit logs, controlled load tests with measured figures, startup/battery/memory/network profiling, accessibility audit, tablet/foldable check.
+19. **Security debt** (§9 Finding 8 + Phase 9 wording): raise PBKDF2 toward current guidance via the stored-prefix upgrade plan, tested on a copy of real hashes first — auth-adjacent, so owner go-ahead first (item 7's leave-as-is covers lifecycle *features*; this is transparent hardening, not a new login method); formal external security/crypto review (internal reviews are done, external is not).
 
-**Later (P2):** disappearing messages and view-once exist in migration 0011 (verify phone behaviour end-to-end); polls landed (`worker/src/routes/polls.ts`); link previews, GIFs/stickers, group invite links; frame-level call E2EE (SFrame/MLS); formal external security/crypto review. **Out of scope by owner decision (Rule 13):** multi-device, FCM/APNs push, automatic cloud chat backups, home-screen battery prompt changes.
+**Later (P2):** disappearing messages and view-once exist in migration 0011 (verify phone behaviour end-to-end); polls landed (`worker/src/routes/polls.ts`); link previews, GIFs/stickers, group invite links; frame-level call E2EE (SFrame/MLS); formal external security/crypto review. **Future roadmap — owner kept these on 2026-12-05, do NOT build now:** multi-device / linked companions with device keys and sync (Master Prompt §6Q/§11), and real push notifications (FCM or equivalent: token registration/refresh/cleanup, killed-app wake, dedupe — §6O/Phase 6). Rule 13's “one phone per account stays” still governs today, and the $0 rule still gates both: neither starts without the owner's new word and a $0-compatible (or explicitly approved paid) plan. **Out of scope by owner decision (Rule 13, unchanged):** automatic cloud chat backups, home-screen battery prompt changes.
 
 **Done and verified in code (do not redo):** group-call `participant-left` handling + `declineGroupCall` caller; block-as-pause redesign; all six privacy controls wired; Appearance/dark mode; true `delivered_at` receipts (0010); WebSocket Hibernation; Worker+R2 updater; Proprietary `worker/LICENSE`. Detail: Part II.
 
@@ -277,6 +285,13 @@ A sequence of owner-driven rounds (app-side unless noted), each merged only on t
 **Status now.** The next agent reads: `AGENTS.md` → §0 → §1/§2 → the story chapter for its task → Part III reference, verifying against code. Open work is §2. The file's own rule remains: keep the top true in the same commit as any change to reality.
 
 ---
+## Chapter 12 — 2026-12-05: Master Prompt vs code — the explicit comparison recorded
+
+**Does this reach users? No.** Documentation only. At the owner's request, the Master Prompt (`NChat_Master_Prompt.txt`) was compared section by section against the code on `main` at `885a78e`, and every Master Prompt requirement was marked ✅ done / 🟡 partial / 🔀 built differently by owner choice. The full table is **Appendix B**; the unfinished items (minus owner-denied ones) were added to §2 as roadmap items 12–19, and phone verification was widened (item 4).
+
+**Owner's decisions recorded the same day (asked before editing, per Rule 16):** (1) multi-device and real push stay in the *future* roadmap — not denied forever, not built now, $0-gated; (2) the account system stays **email-only as-is** — no phone/OTP, password-reset or session-list work on the roadmap (item 7 rewritten accordingly); (3) all other remaining Prompt items enter the roadmap. **Verdict in one line:** built according to the Prompt's *method* almost fully, and its *core features* mostly — the gaps are account lifecycle (owner-declined), push/multi-device (owner-deferred), and production-proof depth (cursor, load tests, monitoring, external review).
+
+---
 # Part III — How it works now (reference; verify against live code before relying on detail)
 
 ## Architecture and stack
@@ -403,3 +418,43 @@ Worker secrets: `JWT_SECRET` (required), `CF_TURN_KEY_ID`/`CF_TURN_KEY_API_TOKEN
 **Evidence milestones (command → result):** Phase 0 baseline merged PR #87 (`a867fdd`, checks green); Rust Phase 1 red→green runs `42790409920` → `42794684951`; first Cloudflare build from this repo `c2b3e7c` success 2026-11-11 17:47 UTC; Worker Phase 1 PR #93 `b0cf659e` checks green 2026-11-23 03:16 UTC + live probes; incident fix red `319d651` → green `8718981`; PR #98 merged 2026-11-24 (backend 18:29 UTC); owner phone test “everything worked” 2026-11-25; PR #101 merge deployed backend + 1.0.78 released 2026-11-27; `gh release view nchat-v1.0.91` published 2026-12-05T06:04:59Z; checks on `beb77d0` all success; PR #130 merged 2026-12-05 (`302806a`, docs-only, no checks ran, backend not deployed). The exhaustive per-commit evidence log of the previous file version is in git history (`beb77d0:agent.md` §36) and is not repeated here.
 
 **External references:** competitor facts in the previous §0.2 table (fact-checked 2026-11-29) are preserved in git history and must be re-verified live before any new comparison (§0 Rule 16.3) — they are deliberately not carried forward as current truth. Cloudflare Workers Builds / D1 / R2 / Durable Objects (Hibernation) / Realtime pricing and limits: official Cloudflare docs, re-check before relying on §1 figures for a new design.
+
+## Appendix B — Master Prompt vs code on `main`: explicit comparison (2026-12-05)
+
+Compared section by section against `NChat_Master_Prompt.txt` and the code at `885a78e` (app 1.0.91). Verdicts: ✅ done · 🟡 partial · 🔀 built differently by owner choice. **Owner decisions recorded 2026-12-05 (asked before editing):** multi-device + real push → future roadmap, not built now, $0-gated; account system → email-only, leave as-is (no phone/OTP, password-reset or session-list roadmap); all other unfinished items → §2 roadmap items 12–19.
+
+| Master Prompt area | Verdict | Evidence / gap |
+|---|---|---|
+| §2 Non-negotiable rules | ✅ Followed | Preserve-project, evidence-first, no fabricated completion (status vocabulary, red→green) |
+| §3 Discover & map first | ✅ Done | Phase 0 audit 2026-11-09 (archive: old §§1–8) |
+| §4 Permanent memory file | ✅ Done, improved | Created per prescribed 36 sections; restructured to flow 2026-12-05 + verbatim archive |
+| §5 Competitor parity (6 apps) | ✅ Analysed, selective | Matrix fact-checked 2026-11-29 (archive); owner/$0 priorities chose what was built. No channels/communities, bots, payments, servers — deliberately out |
+| §6A Onboarding | 🟡 Partial | Auth/profile-setup screens exist; no splash/welcome, privacy-policy or terms screens → roadmap item 17 |
+| §6B Registration (phone/OTP) | 🔀 Email-only by owner decision | Email+password, username choice + 7-day change, defaults ✓; OTP/phone ✗ declined for now (item 7) |
+| §6C Login/sessions | ✅ Core | Sessions, 15-min access + rotating refresh ✓; device list UI ✗ (leave-as-is, item 7) |
+| §6D Profile | ✅ Done | Photo/name/username/bio, all 6 privacy controls backend-enforced, block/mute ✓ |
+| §6E Home screen | ✅ Done | Chat list, unread, previews, pin/archive/mute, groups, search, states ✓ |
+| §6F Contacts/friends | 🟡 Mostly | Requests lifecycle, username search, deleted/not-found ✓; contact sync ✗ → item 16; phone search N/A (email identity) |
+| §6G 1:1 messaging | ✅ Done | Idempotency, sent/delivered/read (0010), typing, reply/forward/edit/delete, reactions, media, offline queue/retry ✓; link previews ✗ → item 13 |
+| §6H Advanced chat | 🟡 Mostly | Star/pin/quote/react/search-in-chat/archive/mute/clear ✓; edit history ✗, report ✗, export ✗ → items 13–14 |
+| §6I Groups | 🟡 Core done | Server-enforced admin/member roles, add/remove/leave, mute, replies/reactions/media ✓; invite links, join requests, ownership transfer, announcements ✗ → item 12 |
+| §6J Media/files | 🟡 Core done | Capture/gallery, compression, thumbnails, transcode, progress/retry, private audience access, cleanup ✓; quotas/duplicates ✗ → item 15; R2 rollback ✗ → item 1 |
+| §6K Voice messages | ✅ Done | Record/pause/resume/cancel/preview, seek/speed/waveform, interruption handling ✓ |
+| §6L Calls | 🟡 Built, unverified on phone | Lifecycle, TURN/STUN, busy/offline verdict, history, quality rows (0012), SFU path ✓; real-device verification incomplete (Ch. 9–10) → item 4 |
+| §6M Status | ✅ Done | Text/photo/video, expiry, backend privacy incl. custom audiences (0015), viewers, mute ✓ |
+| §6N Search | 🟡 Partial | User/username/conversation/in-chat ✓; server message search + history ✗ → item 13 |
+| §6O Notifications | 🔀 Local-only by owner choice | Local notifications/channels/prefs/deep links ✓; FCM/push tokens/killed-app wake ✗ → future roadmap ($0-gated). Never claimed as push ✓ |
+| §6P Privacy/security settings | 🟡 Mostly | Block, 6 controls, deletion tombstone ✓; group-add permission, session mgmt, 2-step, login alerts, report ✗ → items 7 (leave-as-is), 12, 14 |
+| §6Q E2EE | ✅ Core, 🔀 single-device | P-256 X3DH + Double Ratchet, group sender keys, rotation, safety numbers/QR, sealed attachments, encrypted backup ✓; device keys/linking/multi-device ✗ → future roadmap |
+| §6R Logout/re-entry | ✅ Done (owner's way) | Revoke/invalidate/disconnect ✓, Keep/Erase logout ✓, re-login sync ✓; second-device login ✗ by design |
+| §7 Realtime | 🟡 Mostly | Fail-closed rooms, presence/typing/receipts, reconnect, Hibernation ✓; missed-event cursor ✗ → §2 item 5 |
+| §8 Backend/database | 🟡 Mostly | Indexes/FK/unique/idempotency, additive migrations, encrypted backups + restore test ✓; migration runner ✗ → items 2, 18; audit logs ✗ → item 18 |
+| §9 Security findings 1–10 | ✅ 8 fixed, 2 partial | 1 media ✓ 2 rooms ✓ 3 persist-then-broadcast ✓ (cursor remains) 4 groups ✓ 5 status ✓ 6 views ✓ 7 reactions ✓ 9 SFU built ✓; partial: 8 PBKDF2 100k (→ item 19), 10 migration scripts (→ item 2) |
+| §10 Android quality | 🟡 Mostly | Dark+light ✓, offline startup, caches, deep links ✓; measured startup/battery/memory ✗, accessibility audit ✗, tablet/foldable ✗ → item 18 |
+| §11 Offline/multi-device | ✅ / 🔀 | Offline-first tested ✓; multi-device ✗ owner-deferred → future roadmap |
+| §12 Performance/scale | 🟡 Partial | Call quality measured, free-tier headroom tracked, no unevidenced capacity claims ✓; load tests ✗ → item 18 |
+| §13 Testing | 🟡 Strong, incomplete | 616 unit + ~280 Worker + emulator suite + security scenario ✓; UI tests thin (4), performance tests ✗, OTP/multi-device journeys N/A by owner decisions → item 18 |
+| §14 Phases 0–11 order | 🟡 Mostly in order | 0✅ 1✅ (env sign-off remains, §0 Rule 5) 2🔀 email-only 3✅ (cursor remains) 4✅ core 5✅ 6🔀 local-not-push 7🟡 built/unverified 8✅ 9✅ core (pulled early by owner) 10🟡 11🟡 (backups/restore/deploy/rollback ✓; monitoring/load ✗ → item 18) |
+| §§15–20 Process/DoD/honest reporting | ✅ Followed | One memory file, handovers, evidence rule. One recorded exception: 1.0.78 raised before phone testing, on the owner's word (Ch. 6) |
+
+**Remaining work from the Prompt (roadmap §2):** items 1–6, 8–19 as listed there, plus the $0-gated future pair (multi-device, real push). Account lifecycle (phone/OTP, password reset, e-mail verification, 2FA, session list) is **not** roadmap — owner decision 2026-12-05 to leave as-is (item 7).
