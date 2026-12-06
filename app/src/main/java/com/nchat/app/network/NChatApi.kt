@@ -615,6 +615,7 @@ class NChatApi(private val client: ApiClient) {
         caption: String? = null,
         privacy: String = "contacts",
         contentUrl: String? = null,
+        thumbnailUrl: String? = null,
         fontStyle: String? = null,
         durationMs: Long = 0L,
         audienceIds: List<String> = emptyList(),
@@ -630,6 +631,7 @@ class NChatApi(private val client: ApiClient) {
                 if (backgroundColor != null) put("background_color", backgroundColor)
                 if (caption != null) put("caption", caption)
                 if (contentUrl != null) put("content_url", contentUrl)
+                if (thumbnailUrl != null) put("thumbnail_url", thumbnailUrl)
                 // Both columns exist on the row; sending them is what makes a text status keep
                 // its colour and font for everybody who opens it, not just its author.
                 if (fontStyle != null) put("font_style", fontStyle)
@@ -833,12 +835,19 @@ class NChatApi(private val client: ApiClient) {
         bytes: ByteArray,
         purpose: String? = null,
         onProgress: ((Float) -> Unit)? = null
-    ): MediaDto = decode(
-        client.upload(
-            "/media/upload", fileName, mimeType, bytes, onProgress,
-            purpose?.let { mapOf("purpose" to it) } ?: emptyMap()
-        )
-    )
+    ): MediaDto {
+        val fields = purpose?.let { mapOf("purpose" to it) } ?: emptyMap()
+        // The server caps one upload at 49 MiB (one chunked session); a larger file must not
+        // even try — the old single-shot path would be refused with 413 anyway.
+        require(bytes.size <= MAX_MEDIA_UPLOAD_BYTES) { "The file is too large to send" }
+        if (bytes.size > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+            // Large files travel in resumable chunks (see ChunkedUploader); null means the
+            // chunked attempt gave up, and the single-shot upload below runs instead.
+            val raw = ChunkedUploader(client).upload(bytes, fileName, mimeType, fields, onProgress)
+            if (raw != null) return decode(raw)
+        }
+        return decode(client.upload("/media/upload", fileName, mimeType, bytes, onProgress, fields))
+    }
 
     /**
      * Uploads a file that was sealed on this phone ([E2eeAttachment]) for one person
@@ -854,7 +863,14 @@ class NChatApi(private val client: ApiClient) {
         onProgress: ((Float) -> Unit)? = null
     ): MediaDto {
         require((forUser == null) != (forGroup == null)) { "a sealed file has one audience" }
+        require(bytes.size <= MAX_MEDIA_UPLOAD_BYTES) { "The file is too large to send" }
         val audience = if (forUser != null) mapOf("sealed_for_user" to forUser) else mapOf("sealed_for_group" to forGroup!!)
+        if (bytes.size > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+            // Same chunked-with-fallback shape as uploadMedia: the sealed bytes are opaque to
+            // both paths, so chunking changes nothing about the sealing.
+            val raw = ChunkedUploader(client).upload(bytes, "sealed", "application/octet-stream", audience, onProgress)
+            if (raw != null) return decode(raw)
+        }
         return decode(client.upload("/media/upload", "sealed", "application/octet-stream", bytes, onProgress, audience))
     }
 
@@ -904,6 +920,13 @@ class NChatApi(private val client: ApiClient) {
          * is no end-to-end encryption to wait for.
          */
         const val KEYS_NOT_SET_UP = 501
+
+        /**
+         * The largest file this server accepts — one chunked session (`MAX_UPLOAD_BYTES` in
+         * `worker/src/lib/chunked-media.ts`). Checked here so an oversized pick is refused
+         * with a sentence, not by a 413 half a minute into sending it.
+         */
+        const val MAX_MEDIA_UPLOAD_BYTES = 49L * 1024 * 1024
     }
 
     private fun body(block: JsonObjectBuilder.() -> Unit): JsonObject = buildJsonObject(block)

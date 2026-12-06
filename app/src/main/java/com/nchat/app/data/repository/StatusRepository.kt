@@ -62,7 +62,9 @@ interface StatusRepository {
         fileName: String,
         durationMs: Long = 0L,
         privacy: String = "contacts",
-        audienceIds: List<String> = emptyList()
+        audienceIds: List<String> = emptyList(),
+        /** Small preview frame, uploaded beside the media so viewers see something instantly. */
+        thumbnailBytes: ByteArray? = null
     )
 
     /** Dismisses a failed post so the composer can be used again. */
@@ -169,7 +171,8 @@ class RemoteStatusRepository(
         fileName: String,
         durationMs: Long,
         privacy: String,
-        audienceIds: List<String>
+        audienceIds: List<String>,
+        thumbnailBytes: ByteArray?
     ) {
         scope.launch {
             _post.value = StatusPost.Busy(null)
@@ -181,12 +184,20 @@ class RemoteStatusRepository(
                 _post.value = StatusPost.Failed(postError(error))
                 return@launch
             }
+            // Best effort: a thumbnail that fails to upload must never lose the status
+            // itself — viewers simply wait for the media, as they always did.
+            val thumbnailUrl = thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                runCatching {
+                    api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url
+                }.getOrNull()
+            }
             runCatching {
                 api.createStatus(
                     textContent = caption,
                     contentType = contentType,
                     caption = caption.takeIf { it.isNotBlank() },
                     contentUrl = media.url,
+                    thumbnailUrl = thumbnailUrl,
                     durationMs = durationMs,
                     privacy = privacy,
                     audienceIds = audienceIds
@@ -288,6 +299,7 @@ class RemoteStatusRepository(
         authorId = userId,
         contentType = contentType,
         contentUrl = contentUrl,
+        thumbnailUrl = thumbnailUrl,
         viewCount = viewCount,
         caption = textContent?.takeIf { it.isNotBlank() }
             ?: caption?.takeIf { it.isNotBlank() }

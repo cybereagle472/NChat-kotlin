@@ -233,7 +233,7 @@ fun HomeScreen(
                         onCreateText = { text, background, font, privacy, audienceIds ->
                             ServiceLocator.statusRepository.createText(text, background, font, privacy, audienceIds)
                         },
-                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy, audienceIds ->
+                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy, audienceIds, thumbnailBytes ->
                             ServiceLocator.statusRepository.createMedia(
                                 bytes = bytes,
                                 mimeType = mimeType,
@@ -242,7 +242,8 @@ fun HomeScreen(
                                 fileName = fileName,
                                 durationMs = durationMs,
                                 privacy = privacy,
-                                audienceIds = audienceIds
+                                audienceIds = audienceIds,
+                                thumbnailBytes = thumbnailBytes
                             )
                         },
                         onClearPostError = { ServiceLocator.statusRepository.clearPostError() },

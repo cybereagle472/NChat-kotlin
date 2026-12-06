@@ -46,6 +46,17 @@ object MediaFiles {
     /** Everything downloaded here is disposable: cap it and evict oldest-first. */
     private const val CACHE_BYTES = 192L * 1024 * 1024
 
+    /** One ranged request of a chunked download (mirrors the upload chunk size). */
+    private const val CHUNK_BYTES = 1024L * 1024L
+    // Six tries with a growing pause: on a phone, a few drops per megabyte are normal, and a
+    // download that gives up at the third is a download that never finishes on a slow link.
+    private const val MAX_CHUNK_ATTEMPTS = 6
+    private const val CHUNK_RETRY_DELAY_MS = 400L
+
+    /** A chunked upload session that has not resumed within a day is dead on the server anyway. */
+    private const val CHUNKED_SESSION_TTL_MS = 24L * 60 * 60 * 1000
+    private const val MAX_REMEMBERED_SESSIONS = 32
+
     private var appContext: Context? = null
     private var client: OkHttpClient? = null
 
@@ -92,7 +103,93 @@ object MediaFiles {
             .build()
     }
 
-    /** The file behind a `file://` URL already on this device (a clip recorded here). */
+    /** The authenticated HTTP client, for players that stream over HTTP (status video). */
+    fun httpClient(): OkHttpClient? = client
+
+    // ------------------------------------------------- chunked-upload sessions
+    //
+    // Sessions remembered across send attempts and app restarts, keyed by a hash of
+    // the content + audience (see ChunkedUploader). One line per session in a tiny
+    // file; every failure here degrades to "start a fresh session", never to a failed
+    // send. Plain text rather than JSONObject because the store is also covered by a
+    // JVM test, where `org.json` is only a stub.
+    //
+    // The file's mtime is the day the newest session was remembered; sessions from an
+    // older day are dropped on load (the server sweeps idle sessions after a day).
+
+    /** Test seam: point the session store at a plain directory (no Android Context needed). */
+    internal var chunkedSessionsDirectoryForTest: File? = null
+
+    private fun sessionsFile(): File? {
+        chunkedSessionsDirectoryForTest?.let { return File(it, "chunked-sessions.txt") }
+        return appContext?.let { File(it.filesDir, "chunked-sessions.txt") }
+    }
+
+    private fun loadSessions(file: File): MutableMap<String, String> {
+        val sessions = mutableMapOf<String, String>()
+        if (!file.isFile) return sessions
+        if (System.currentTimeMillis() - file.lastModified() > CHUNKED_SESSION_TTL_MS) {
+            file.delete()
+            return sessions
+        }
+        runCatching {
+            file.readLines().forEach { line ->
+                val separator = line.indexOf(' ')
+                if (separator > 0) {
+                    val key = line.substring(0, separator)
+                    val id = line.substring(separator + 1).trim()
+                    if (key.isNotBlank() && id.isNotBlank()) sessions[key] = id
+                }
+            }
+        }
+        return sessions
+    }
+
+    private fun writeSessions(file: File, sessions: Map<String, String>) {
+        val text = sessions.entries.joinToString("\n") { (key, id) -> "$key $id" }
+        if (sessions.isEmpty()) {
+            file.delete()
+            return
+        }
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text)
+            tmp.delete()
+        }
+    }
+
+    fun chunkedSession(key: String): String? = runCatching {
+        val file = sessionsFile() ?: return null
+        loadSessions(file)[key]
+    }.getOrNull()
+
+    fun rememberChunkedSession(key: String, sessionId: String) {
+        if (key.isBlank() || sessionId.isBlank()) return
+        runCatching {
+            val file = sessionsFile() ?: return
+            val sessions = loadSessions(file)
+            sessions[key] = sessionId
+            // Bounded: a phone should never carry a thousand dead session ids.
+            val trimmed = if (sessions.size > MAX_REMEMBERED_SESSIONS) {
+                sessions.entries.toList().takeLast(MAX_REMEMBERED_SESSIONS).associate { it.key to it.value }
+            } else {
+                sessions
+            }
+            writeSessions(file, trimmed)
+        }
+    }
+
+    fun forgetChunkedSession(key: String) {
+        runCatching {
+            val file = sessionsFile() ?: return
+            val sessions = loadSessions(file)
+            if (!sessions.containsKey(key)) return
+            sessions.remove(key)
+            writeSessions(file, sessions)
+        }
+    }
+
     /** True when [error] means the file is gone from the server for good (404). */
     fun isGone(error: Throwable?): Boolean = error is MediaFileException && error.gone
 
@@ -110,7 +207,9 @@ object MediaFiles {
         if (SealedMedia.isSealed(url)) return sealedFiles.cached(url)
         val dir = cacheDir() ?: return null
         return dir.listFiles()
-            ?.firstOrNull { it.name.startsWith(key(url)) && it.isFile && it.length() > 0 }
+            ?.firstOrNull {
+                it.name.startsWith(key(url)) && it.isFile && !it.name.endsWith(".part") && it.length() > 0
+            }
     }
 
     /**
@@ -119,7 +218,7 @@ object MediaFiles {
      * Runs entirely on [Dispatchers.IO]: nothing here may touch the main thread, because the
      * caller is a tap on a play button.
      */
-    suspend fun local(url: String): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun local(url: String, onProgress: ((Float) -> Unit)? = null): Result<File> = withContext(Dispatchers.IO) {
         if (SealedMedia.isSealed(url)) return@withContext sealedLocal(url)
         existingLocal(url)?.let { return@withContext Result.success(it) }
         cached(url)?.let { return@withContext Result.success(it) }
@@ -130,7 +229,7 @@ object MediaFiles {
                 MediaFileException("this recording is no longer on this device")
             )
         }
-        download(url)
+        download(url, onProgress)
     }
 
     /**
@@ -159,7 +258,10 @@ object MediaFiles {
             if (sealed != null) {
                 if (!SealedMedia.isOn(root, url)) throw MediaFileException("this file is not on the NChat server")
                 val encryptedFile = wireFile ?: throw MediaFileException("temporary storage is unavailable")
-                FileOutputStream(encryptedFile).use { fetchSealed(sealed.url, it) }
+                // Chunked and resumable within this attempt: a dropped connection
+                // retries the missing ranges instead of the whole sealed blob.
+                fetchToFile(sealed.url, encryptedFile, E2eeAttachment.sealedSize(E2eeAttachment.MAX_BYTES))
+                    .getOrElse { throw it }
                 val valid = FileInputStream(encryptedFile).use { input ->
                     FileOutputStream(openedFile).use { output -> E2eeAttachment.open(sealed.key, input, sealed.size, output) }
                 }
@@ -168,7 +270,8 @@ object MediaFiles {
                 if (!url.startsWith("https://", true) && !url.startsWith("http://", true)) {
                     throw MediaFileException("the one-time file address is invalid")
                 }
-                FileOutputStream(openedFile).use { fetchSealed(url, it) }
+                fetchToFile(url, openedFile, E2eeAttachment.sealedSize(E2eeAttachment.MAX_BYTES))
+                    .getOrElse { throw it }
                 if (openedFile.length() <= 0) throw MediaFileException("the server sent an empty one-time file")
             }
             Result.success(openedFile)
@@ -282,75 +385,228 @@ object MediaFiles {
         }
     }
 
-    private fun download(url: String): Result<File> {
-        val http = client
-            ?: return Result.failure(MediaFileException("the downloader is not configured"))
+    private fun download(url: String, onProgress: ((Float) -> Unit)? = null): Result<File> {
         val dir = cacheDir()
             ?: return Result.failure(MediaFileException("this device has no cache directory"))
+        val name = key(url) + extensionOf(url, null)
+        val target = File(dir, name)
+        val temp = File(dir, "$name.part")
+        // Chunked and resumable: a leftover `.part` from an interrupted attempt is
+        // continued where it stopped instead of starting the file over. On failure
+        // the partial file stays for that resume (the cache prune still bounds disk).
+        val bytes = fetchToFile(url, temp, MAX_BYTES, onProgress).getOrElse { error ->
+            return Result.failure(error)
+        }
+        if (bytes == 0L) {
+            temp.delete()
+            return Result.failure(MediaFileException("the download stopped before it finished"))
+        }
+        if (!looksLikeAudio(temp)) {
+            temp.delete()
+            return Result.failure(MediaFileException("the server did not return audio"))
+        }
+        if (target.exists()) target.delete()
+        temp.renameTo(target)
+        prune(keep = target)
+        return Result.success(target)
+    }
+
+    /** Test seam: run the ranged download engine against [http] with no global state. */
+    internal fun fetchToFileForTest(
+        http: OkHttpClient,
+        url: String,
+        target: File,
+        maxBytes: Long,
+        onProgress: ((Float) -> Unit)? = null,
+    ): Result<Long> = fetchToFileWith(http, url, target, maxBytes, onProgress)
+
+    /**
+     * Downloads [url] into [target] in ranged chunks, resuming from whatever bytes are
+     * already there and retrying each chunk — the download half of chunked transfer
+     * (the server answers `Range` with 206, see `GET /media/file/…`).
+     *
+     * Bytes are written to [target] as they arrive, and every retry asks for the range that
+     * starts at the current file length: a connection that drops halfway through a chunk
+     * resumes from the last byte received, not from the start of the chunk, and an interrupted
+     * attempt leaves a prefix the next attempt continues. (Status video does not wait for this
+     * at all — it streams over HTTP, see `StatusViewer`; this path is for the players that need
+     * a whole local file, like `VideoView` in a chat.)
+     *
+     * Runs on the caller's IO thread. Returns the total byte count.
+     */
+    private fun fetchToFile(
+        url: String,
+        target: File,
+        maxBytes: Long,
+        onProgress: ((Float) -> Unit)? = null,
+    ): Result<Long> {
+        val http = client
+            ?: return Result.failure(MediaFileException("the downloader is not configured"))
+        return fetchToFileWith(http, url, target, maxBytes, onProgress)
+    }
+
+    private fun fetchToFileWith(
+        http: OkHttpClient,
+        url: String,
+        target: File,
+        maxBytes: Long,
+        onProgress: ((Float) -> Unit)? = null,
+    ): Result<Long> {
         val started = System.currentTimeMillis()
-        val request = runCatching { Request.Builder().url(url).get().build() }.getOrElse {
-            ApiLog.record("GET", pathOf(url), null, 0, "that link cannot be opened")
-            return Result.failure(MediaFileException("that link cannot be opened"))
-        }
-        val response = runCatching { http.newCall(request).execute() }.getOrElse { error ->
+        if (target.isFile && target.length() > maxBytes) target.delete()
+        var offset = if (target.isFile) target.length() else 0L
+        var total = -1L
+        var restarted = false
+        var wholeBodyDone = false
+
+        fun fail(error: Throwable): Result<Long> {
             ApiLog.record("GET", pathOf(url), null, System.currentTimeMillis() - started, error.short())
-            return Result.failure(MediaFileException(error.short()))
+            return Result.failure(error)
         }
-        response.use { answer ->
-            val millis = System.currentTimeMillis() - started
-            if (!answer.isSuccessful) {
-                ApiLog.record("GET", pathOf(url), answer.code, millis, "media read refused")
-                return Result.failure(
-                    MediaFileException(
+
+        while (true) {
+            var attempt = 0
+            var advanced = false
+            while (!advanced) {
+                attempt += 1
+                try {
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("Range", "bytes=$offset-${offset + CHUNK_BYTES - 1}")
+                        .get()
+                        .build()
+                    http.newCall(request).execute().use { answer ->
                         when (answer.code) {
-                            401, 403 -> "the file is not shared with you"
-                            404 -> "the file is no longer on the server"
-                            else -> "the server answered ${answer.code}"
-                        },
-                        gone = answer.code == 404
-                    )
-                )
+                            206 -> {
+                                parseContentRangeTotal(answer.header("Content-Range"))?.let { total = it }
+                                val body = answer.body
+                                    ?: throw MediaFileException("the server sent no file")
+                                var received = 0L
+                                // Written as it arrives: an interruption keeps the prefix.
+                                FileOutputStream(target, true).use { sink ->
+                                    body.byteStream().use { source ->
+                                        val buffer = ByteArray(16 * 1024)
+                                        while (true) {
+                                            val read = source.read(buffer)
+                                            if (read <= 0) break
+                                            if (offset + read > maxBytes) {
+                                                throw MediaFileException("the file is too large to play")
+                                            }
+                                            sink.write(buffer, 0, read)
+                                            offset += read
+                                            received += read
+                                            if (total > 0) onProgress?.invoke(offset.toFloat() / total)
+                                        }
+                                        sink.flush()
+                                    }
+                                }
+                                if (received == 0L) {
+                                    // An empty range answer: if there is nothing on disk either,
+                                    // the server had nothing to send.
+                                    if (offset == 0L) throw MediaFileException("the server sent no file")
+                                    // Otherwise the file is as long as the server let it be.
+                                    if (total > 0 && offset < total) {
+                                        throw IOException("the server sent an empty range")
+                                    }
+                                    total = offset
+                                }
+                                advanced = true
+                            }
+
+                            200 -> {
+                                // The range was ignored (or nothing was there to resume):
+                                // take the whole body from the start, streamed to disk.
+                                val body = answer.body
+                                    ?: throw MediaFileException("the server sent no file")
+                                val declared = body.contentLength()
+                                if (declared > maxBytes) throw MediaFileException("the file is too large to play")
+                                target.delete()
+                                offset = 0
+                                val written = FileOutputStream(target).use { sink ->
+                                    copyCapped(body.byteStream(), sink, maxBytes)
+                                }
+                                offset = written
+                                if (declared > 0) total = declared else total = written
+                                wholeBodyDone = true
+                                advanced = true
+                            }
+
+                            416 -> {
+                                // Range not satisfiable. If everything was already on disk this
+                                // is the normal end of a resumed download; otherwise the partial
+                                // copy cannot be trusted and is started over once.
+                                val knownTotal = probeTotal(http, url)
+                                if (knownTotal != null && offset >= knownTotal) {
+                                    if (knownTotal > 0) total = knownTotal
+                                    onProgress?.invoke(1f)
+                                    return Result.success(offset)
+                                }
+                                if (restarted) throw MediaFileException("the server refused the download range")
+                                restarted = true
+                                target.delete()
+                                offset = 0
+                                total = -1
+                                advanced = true
+                            }
+
+                            401, 403 -> return fail(MediaFileException("the file is not shared with you"))
+                            404 -> return fail(
+                                MediaFileException("the file is no longer on the server", gone = true)
+                            )
+
+                            else -> throw IOException("the server answered ${answer.code}")
+                        }
+                    }
+                } catch (error: MediaFileException) {
+                    return fail(error)
+                } catch (error: Exception) {
+                    if (attempt >= MAX_CHUNK_ATTEMPTS) return fail(MediaFileException(error.short()))
+                    // The offset has moved with every byte written, so the retry resumes there.
+                    if (offset > 0 && total > 0 && offset >= total) {
+                        return Result.success(offset)
+                    }
+                    Thread.sleep(CHUNK_RETRY_DELAY_MS * attempt)
+                }
             }
-            val body = answer.body
-                ?: return Result.failure(MediaFileException("the server sent no file"))
-            val declared = body.contentLength()
-            if (declared > MAX_BYTES) {
-                ApiLog.record("GET", pathOf(url), answer.code, millis, "media too large")
-                return Result.failure(MediaFileException("the file is too large to play"))
+            if (wholeBodyDone) {
+                ApiLog.record("GET", pathOf(url), 200, System.currentTimeMillis() - started, null)
+                return Result.success(offset)
             }
-            val name = key(url) + extensionOf(url, answer.header("Content-Type"))
-            val target = File(dir, name)
-            val temp = File(dir, "$name.part")
-            val written = runCatching {
-                temp.outputStream().use { sink -> copyCapped(body.byteStream(), sink) }
+            if (total > 0 && offset >= total) {
+                ApiLog.record("GET", pathOf(url), 206, System.currentTimeMillis() - started, null)
+                return Result.success(offset)
             }
-            val bytes = written.getOrNull()
-            if (written.isFailure || bytes == null || bytes == 0L) {
-                temp.delete()
-                ApiLog.record("GET", pathOf(url), answer.code, millis, "media transfer failed")
-                return Result.failure(MediaFileException("the download stopped before it finished"))
-            }
-            if (!looksLikeAudio(temp)) {
-                temp.delete()
-                ApiLog.record("GET", pathOf(url), answer.code, millis, "not audio")
-                return Result.failure(MediaFileException("the server did not return audio"))
-            }
-            temp.renameTo(target)
-            ApiLog.record("GET", pathOf(url), answer.code, millis, null)
-            prune(keep = target)
-            return Result.success(target)
         }
     }
 
-    /** Streams [source] to [sink], refusing to write past [MAX_BYTES]; returns the byte count. */
-    private fun copyCapped(source: InputStream, sink: OutputStream): Long {
+    /** `bytes 0-1048575/12345` → 12345; `*` or malformed → null. */
+    private fun parseContentRangeTotal(header: String?): Long? {
+        val total = header?.substringAfterLast('/')?.trim() ?: return null
+        if (total == "*") return null
+        return total.toLongOrNull()
+    }
+
+    /** The file's full size, asked for with a one-byte range; null when the server will not say. */
+    private fun probeTotal(http: OkHttpClient, url: String): Long? = runCatching {
+        val request = Request.Builder().url(url).header("Range", "bytes=0-0").get().build()
+        http.newCall(request).execute().use { answer ->
+            when (answer.code) {
+                206 -> parseContentRangeTotal(answer.header("Content-Range"))
+                416 -> 0L
+                else -> null
+            }
+        }
+    }.getOrNull()
+
+    /** Streams [source] to [sink], refusing to write past [limit]; returns the byte count. */
+    private fun copyCapped(source: InputStream, sink: OutputStream, limit: Long = MAX_BYTES): Long {
         val buffer = ByteArray(16 * 1024)
         var total = 0L
         while (true) {
             val read = source.read(buffer)
             if (read <= 0) break
             total += read
-            if (total > MAX_BYTES) throw IOException("the file is too large to play")
+            if (total > limit) throw IOException("the file is too large to play")
             sink.write(buffer, 0, read)
         }
         sink.flush()
@@ -439,8 +695,10 @@ object MediaFiles {
     }
 
     /** The log line — the path only, the same shape `ApiLog` prints for REST calls. */
-    private fun pathOf(url: String): String =
-        runCatching { android.net.Uri.parse(url).encodedPath ?: url }.getOrDefault(url)
+    private fun pathOf(url: String): String = runCatching {
+        val parsed = java.net.URI(url)
+        parsed.path ?: url
+    }.getOrDefault(url)
 
     private fun Throwable.short(): String = when (this) {
         is java.net.UnknownHostException -> "no connection"
@@ -450,7 +708,6 @@ object MediaFiles {
     }
 }
 
-/** A media fetch that failed for a reason worth showing: [message] is already user-sized. */
 /**
  * A media read that did not work.
  *

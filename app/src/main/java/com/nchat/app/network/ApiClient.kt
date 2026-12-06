@@ -126,6 +126,26 @@ class ApiClient(
         return ensureSuccess(first)
     }
 
+    /**
+     * One raw chunk of a chunked upload (`PUT /media/chunked/:id/part/:n`) — the
+     * octet-stream sibling of [upload], with the same expired-token retry.
+     */
+    suspend fun putBytes(path: String, bytes: ByteArray): String {
+        check(isConfigured) { "No backend configured" }
+        fun request(token: String?) = Request.Builder()
+            .url(url(path, emptyMap()))
+            .apply { if (token != null) header("authorization", "Bearer $token") }
+            .put(bytes.toRequestBody("application/octet-stream".toMediaType()))
+            .build()
+        val attemptedToken = tokens.accessToken
+        val first = execute(request(attemptedToken))
+        if (first.status == 401) {
+            val refreshed = refreshAccessToken(attemptedToken)
+            if (refreshed != null) return ensureSuccess(execute(request(refreshed)))
+        }
+        return ensureSuccess(first)
+    }
+
     private suspend fun send(
         method: String,
         path: String,

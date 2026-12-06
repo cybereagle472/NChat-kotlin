@@ -161,6 +161,12 @@ dependencies {
     implementation 'androidx.media3:media3-transformer:1.3.1'
     implementation 'androidx.media3:media3-effect:1.3.1'
     implementation 'androidx.media3:media3-common:1.3.1'
+    // Status video playback: ExoPlayer streams progressively over the authenticated
+    // OkHttp client (ranged requests, disk cache in front) instead of downloading first.
+    implementation 'androidx.media3:media3-exoplayer:1.3.1'
+    implementation 'androidx.media3:media3-datasource-okhttp:1.3.1'
+    implementation 'androidx.media3:media3-datasource:1.3.1'
+    implementation 'androidx.media3:media3-database:1.3.1'
     // Call media: `org.webrtc` itself (the maintained Maven Central build of libwebrtc).
     // Signalling was already real in 1.0.40; this is what carries the voice and video.
     // Pinned deliberately, and not to the newest build.
