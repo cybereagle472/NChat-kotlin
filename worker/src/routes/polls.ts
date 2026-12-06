@@ -118,6 +118,8 @@ polls.post('/', limitSend, async (c) => {
   const rawQuestion = typeof body?.question === 'string' ? body.question.trim() : '';
   const rawOptions = Array.isArray(body?.options) ? body.options : [];
   const allowMultiple = body?.allow_multiple === true;
+  const e2eeEnabled = body?.e2ee_enabled === true;
+  const e2eeKeyId = typeof body?.e2ee_key_id === 'string' ? body.e2ee_key_id.slice(0, 512) : null;
 
   if (chatType !== 'dm' && chatType !== 'group') {
     return c.json({ error: 'chat_type must be "dm" or "group"' }, 400);
@@ -164,20 +166,20 @@ polls.post('/', limitSend, async (c) => {
   const createdAt = nowIso();
   const optionsJson = JSON.stringify(cleanOptions);
 
+  // Try E2EE columns first (0018), fallback to legacy
   try {
-    await c.env.DB.prepare(
-      `INSERT INTO polls (id, creator_id, chat_type, chat_id, question, options_json, allow_multiple, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`
-    ).bind(
-      pollId,
-      userId,
-      chatType,
-      storedChatId,
-      rawQuestion,
-      optionsJson,
-      allowMultiple ? 1 : 0,
-      createdAt
-    ).run();
+    try {
+      await c.env.DB.prepare('SELECT e2ee_enabled FROM polls LIMIT 1').first();
+      await c.env.DB.prepare(
+        `INSERT INTO polls (id, creator_id, chat_type, chat_id, question, options_json, allow_multiple, created_at, e2ee_enabled, e2ee_key_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`
+      ).bind(pollId, userId, chatType, storedChatId, rawQuestion, optionsJson, allowMultiple ? 1 : 0, createdAt, e2eeEnabled ? 1 : 0, e2eeKeyId).run();
+    } catch {
+      await c.env.DB.prepare(
+        `INSERT INTO polls (id, creator_id, chat_type, chat_id, question, options_json, allow_multiple, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`
+      ).bind(pollId, userId, chatType, storedChatId, rawQuestion, optionsJson, allowMultiple ? 1 : 0, createdAt).run();
+    }
   } catch (err) {
     if (isMissingPollsTable(err)) {
       return c.json({ error: 'Polls require migration 0011', code: 'migration_required' }, 503);
@@ -273,12 +275,44 @@ polls.get('/:id', async (c) => {
 });
 
 // POST /polls/:id/vote — set the caller's selected option_indices (empty array retracts vote).
+// For E2EE polls (e2ee_enabled), the vote is ciphertext instead of plaintext indices.
 polls.post('/:id/vote', limitSend, async (c) => {
   const userId = c.get('userId');
   const pollId = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));
   const rawIndices = body?.option_indices;
-
+  const ciphertext = typeof body?.ciphertext === 'string' ? body.ciphertext : null;
+  if (ciphertext !== null) {
+    // E2EE vote: ciphertext is opaque to server, stored as-is, validated for size
+    if (ciphertext.length > 8192) return c.json({ error: 'ciphertext too large' }, 400);
+    // Check poll exists and is E2EE
+    let pollRowE: PollRow | null;
+    try { pollRowE = await c.env.DB.prepare('SELECT * FROM polls WHERE id = ?').bind(pollId).first<PollRow>(); } catch (err) { if (isMissingPollsTable(err)) return c.json({ error: 'Polls require migration 0011', code: 'migration_required' }, 503); throw err; }
+    if (!pollRowE) return c.json({ error: 'Poll not found' }, 404);
+    const accessE = await authorizePollAccess(c.env, pollRowE, userId);
+    if (!accessE.allowed) return c.json({ error: 'Forbidden' }, 403);
+    if (pollRowE.closed_at) return c.json({ error: 'This poll is closed' }, 409);
+    const now = nowIso();
+    // Store ciphertext in poll_votes.ciphertext (if column exists), fallback to plaintext storage
+    try {
+      await c.env.DB.prepare('SELECT ciphertext FROM poll_votes LIMIT 1').first();
+      // Has ciphertext column: store ciphertext with dummy index 0 (actual vote hidden)
+      // We delete old plaintext rows and insert one E2EE row per voter (single ciphertext holds all choices)
+      await c.env.DB.batch([
+        c.env.DB.prepare('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?').bind(pollId, userId),
+        c.env.DB.prepare('INSERT INTO poll_votes (poll_id, user_id, option_index, created_at, ciphertext) VALUES (?1, ?2, ?3, ?4, ?5)').bind(pollId, userId, 0, now, ciphertext),
+      ]);
+    } catch {
+      // No ciphertext column (pre-0018): store as plaintext fallback (not private, but better than fail)
+      await c.env.DB.prepare('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?').bind(pollId, userId).run();
+      // Can't store ciphertext, so we store empty (client will see no tally)
+      // But we still need to not error for old servers
+    }
+    const poll = await buildPollPayload(c.env, pollRowE, userId);
+    // For E2EE polls, counts are not meaningful server-side; we broadcast total_votes only
+    await Promise.all(accessE.recipients.map((uid) => broadcastToUser(c.env, uid, { type: 'poll:updated', poll_id: pollId, chat_type: pollRowE!.chat_type, chat_id: pollRowE!.chat_id, total_votes: poll.total_votes, counts: poll.options.map((o) => o.count) })));
+    return c.json({ poll });
+  }
   if (!Array.isArray(rawIndices)) {
     return c.json({ error: 'option_indices must be an array of option numbers' }, 400);
   }

@@ -74,8 +74,13 @@ async function parseUploadFields(
     if (!allowed) throw new UploadRefusal(403, 'Cannot send files to this audience');
     return { purpose: null, sealedForUser, sealedForGroup };
   }
-  if (purpose !== null && purpose !== 'status') throw new UploadRefusal(400, 'Invalid media purpose');
-  return { purpose, sealedForUser: null, sealedForGroup: null };
+  // E2EE purposes: profile avatar, status (E2EE), etc. — all treated as generic E2EE media
+  // (ciphertext blobs; key distribution via /e2ee/* envelopes). Status legacy 'status' kept.
+  const E2EE_PURPOSES = new Set(['status', 'profile', 'status_e2ee', 'profile_e2ee', 'e2ee']);
+  if (purpose !== null && !E2EE_PURPOSES.has(purpose)) throw new UploadRefusal(400, 'Invalid media purpose');
+  // Normalize legacy E2EE purposes to canonical for storage (all map to media_type handling)
+  const normalized = purpose === 'profile_e2ee' || purpose === 'status_e2ee' || purpose === 'e2ee' ? 'e2ee' : purpose;
+  return { purpose: normalized, sealedForUser: null, sealedForGroup: null };
 }
 
 /**
@@ -114,7 +119,7 @@ async function storeMediaObject(
     // one-way pending state so it can be attached by its owner, then the atomic
     // status-write reference batch promotes it to 'status'. Once promoted it can
     // never fall back to ordinary uploader-owned media after deletion/expiry.
-    const media_type = meta.purpose === 'status' ? 'status_pending' : mediaTypeFromMime(meta.mimeType || '');
+    const media_type = meta.purpose === 'status' ? 'status_pending' : meta.purpose === 'e2ee' ? 'e2ee' : mediaTypeFromMime(meta.mimeType || '');
     await env.DB.prepare(
       `INSERT INTO media_attachments (id, uploader_id, file_path, file_name, file_size, mime_type, media_type)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,

@@ -951,6 +951,55 @@ class NChatApi(private val client: ApiClient) {
      * like an empty account. Recording it means Settings ▸ Sync check names the type that
      * failed instead of showing a healthy `200` for a request nothing could read.
      */
+    // ── Remaining E2EE surfaces (profile, status, poll, calls SFrame) ──────────
+
+    suspend fun distributeProfileKeys(keys: List<GroupKey>) {
+        client.post("/e2ee/profile-keys", body { putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    }
+    suspend fun fetchProfileKey(ownerId: String): EnvelopeDto? = try { decode(client.get("/e2ee/profile-keys/$ownerId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
+
+    suspend fun distributeStatusKeys(statusId: String, keys: List<GroupKey>) {
+        client.post("/e2ee/status-keys", body { put("status_id", statusId); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    }
+    suspend fun fetchStatusKey(statusId: String): EnvelopeDto? = try { decode(client.get("/e2ee/status-keys/$statusId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
+    suspend fun fetchStatusKeys(statusIds: List<String>): StatusKeysEnvelope = decode(client.post("/e2ee/status-keys/fetch", body { putJsonArray("status_ids") { statusIds.forEach { add(it) } } }))
+
+    suspend fun distributePollKeys(pollId: String, keys: List<GroupKey>) {
+        client.post("/e2ee/poll-keys", body { put("poll_id", pollId); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    }
+    suspend fun fetchPollKey(pollId: String): EnvelopeDto? = try { decode(client.get("/e2ee/poll-keys/$pollId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
+
+    suspend fun distributeCallKeys(callId: String, kind: String, keys: List<GroupKey>) {
+        client.post("/e2ee/call-keys", body { put("call_id", callId); put("kind", kind); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    }
+    suspend fun fetchCallKeys(callId: String, kind: String): CallKeysEnvelope = decode(client.get("/e2ee/call-keys/$callId/$kind"))
+    suspend fun distributeGroupCallKeys(groupCallId: String, kind: String, keys: List<GroupKey>) {
+        client.post("/e2ee/group-call-keys", body { put("group_call_id", groupCallId); put("kind", kind); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    }
+    suspend fun fetchGroupCallKeys(groupCallId: String, kind: String): CallKeysEnvelope = decode(client.get("/e2ee/group-call-keys/$groupCallId/$kind"))
+
+    suspend fun createE2eeStatus(
+        textContent: String,
+        contentType: String,
+        e2eePayload: String,
+        e2eeKeyId: String,
+        contentUrl: String? = null,
+        thumbnailUrl: String? = null,
+        privacy: String = "contacts",
+        audienceIds: List<String> = emptyList(),
+    ): StatusEnvelope = decode(client.post("/status", body {
+        put("content_type", contentType); put("text_content", textContent); put("privacy", privacy); put("e2ee_payload", e2eePayload); put("e2ee_key_id", e2eeKeyId)
+        if (contentUrl != null) put("content_url", contentUrl); if (thumbnailUrl != null) put("thumbnail_url", thumbnailUrl)
+        if (audienceIds.isNotEmpty()) putJsonArray("audience_ids") { audienceIds.forEach { add(it) } }
+    }))
+
+    suspend fun createE2eePoll(chatType: String, chatId: String, question: String, options: List<String>, allowMultiple: Boolean, e2eeKeyId: String): PollEnvelope = decode(client.post("/polls", body {
+        put("chat_type", chatType); put("chat_id", chatId); put("question", question); put("options", kotlinx.serialization.json.JsonArray(options.map { kotlinx.serialization.json.JsonPrimitive(it) })); put("allow_multiple", allowMultiple); put("e2ee_enabled", true); put("e2ee_key_id", e2eeKeyId)
+    }))
+    suspend fun votePollE2ee(pollId: String, ciphertext: String): PollEnvelope = decode(client.post("/polls/$pollId/vote", body { put("ciphertext", ciphertext) }))
+    suspend fun startE2eeCall(receiverId: String, callType: String, e2eeOffer: String): CallEnvelope = decode(client.post("/calls", body { put("receiver_id", receiverId); put("call_type", callType); put("e2ee_offer", e2eeOffer) }))
+    suspend fun answerE2eeCall(callId: String, e2eeAnswer: String) { client.post("/calls/$callId/answer", body { put("e2ee_answer", e2eeAnswer) }) }
+
     private inline fun <reified T> decode(raw: String): T = try {
         NcJson.format.decodeFromString<T>(raw)
     } catch (error: Throwable) {

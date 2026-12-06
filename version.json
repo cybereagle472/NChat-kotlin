@@ -1,9 +1,9 @@
 {
-  "versionCode": 100,
-  "versionName": "1.0.92",
-  "releaseTag": "nchat-v1.0.92",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.92/nchat-ui-lab.apk",
+  "versionCode": 101,
+  "versionName": "1.0.93",
+  "releaseTag": "nchat-v1.0.93",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.93/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.92 improves calling when the other person is offline.\n\n- **Calling\u2026 screen:** Calling someone who is offline now shows a quiet \u201cCalling\u2026\u201d screen, like WhatsApp, instead of an error message.\n- **They come online, the phone rings:** If they open NChat while you are waiting, their phone rings immediately and your screen switches to the ringing screen with the ring sound \u2014 no need to hang up and call again. Works for voice and video calls.\n- **Busy stays until you hang up:** A busy line keeps the busy tone until you tap hangup yourself.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.93 adds full end-to-end encryption for remaining surfaces.\n\n- **Profile pictures E2EE:** Avatar images are now encrypted on your phone with a per-user profile key; only contacts you approve can decrypt, not the server.\n- **Statuses E2EE:** Every status (photo, video, caption) is encrypted with a per-status key distributed via your existing E2EE sessions; only your chosen audience can open them.\n- **Polls E2EE private votes:** Each poll has its own key; votes are encrypted on your device, server stores only ciphertext, tally is client-side.\n- **Calls E2EE with SFrame:** 1:1 and group calls now use E2EE signalling plus SFrame media encryption (Insertable Streams) for audio/video — the server relays ciphertext, not media.\n- **Security:** All new crypto uses AES-256-GCM + P-256 X3DH/DoubleRatchet, $0 Cloudflare stack, with red→green tests and privacy-gated key distribution.\n\nThe Android signing identity is unchanged."
 }

@@ -31,7 +31,12 @@ async function friendIdsOf(env: Env, userId: string): Promise<string[]> {
 status.post('/', limitSend, async (c) => {
   const userId = c.get('userId');
   const body = await c.req.json().catch(() => ({}));
-  if (exceedsTextLimits(body, {text_content:4096, caption:4096, content_url:2048, thumbnail_url:65536, content_type:512, background_color:512, font_style:512, privacy:512})) return c.json({ error: 'Status field too long' }, 400);
+  // E2EE fields: e2ee_payload is ciphertext (caption + media pointers) encrypted with per-status key
+  if (exceedsTextLimits(body, {text_content:4096, caption:4096, content_url:2048, thumbnail_url:65536, content_type:512, background_color:512, font_style:512, privacy:512, e2ee_payload:131072, e2ee_key_id:512})) return c.json({ error: 'Status field too long' }, 400);
+  const e2eePayload = typeof body.e2ee_payload === 'string' ? body.e2ee_payload : null;
+  const e2eeKeyId = typeof body.e2ee_key_id === 'string' ? body.e2ee_key_id : null;
+  if (e2eePayload && e2eePayload.length > 131072) return c.json({ error: 'e2ee_payload too large' }, 400);
+  if (e2eeKeyId && !/^[A-Za-z0-9+/=_-]{1,512}$/.test(e2eeKeyId)) return c.json({ error: 'Invalid e2ee_key_id' }, 400);
   const privacy = body.privacy ?? 'contacts';
   const audienceIds: string[] = Array.isArray(body.audience_ids)
     ? [...new Set((body.audience_ids as unknown[]).filter((id): id is string => typeof id === 'string' && id.length > 0))]
@@ -53,12 +58,15 @@ status.post('/', limitSend, async (c) => {
   const created_at = nowIso();
   const expires_at = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
 
-  const write = c.env.DB.prepare(
-    `INSERT INTO statuses (id, user_id, content_type, content_url, text_content, background_color, font_style, thumbnail_url, duration, caption, privacy, created_at, expires_at)
+  // Try E2EE columns first (migration 0018); fall back to legacy insert if not present
+  let write: D1PreparedStatement;
+  const e2eeInsert = `INSERT INTO statuses (id, user_id, content_type, content_url, text_content, background_color, font_style, thumbnail_url, duration, caption, privacy, created_at, expires_at, e2ee_payload, e2ee_key_id)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16
+     WHERE ${attachmentProofGuard('?2', '?14', true)}`;
+  const legacyInsert = `INSERT INTO statuses (id, user_id, content_type, content_url, text_content, background_color, font_style, thumbnail_url, duration, caption, privacy, created_at, expires_at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
-     WHERE ${attachmentProofGuard('?2', '?14', true)}`
-  )
-    .bind(
+     WHERE ${attachmentProofGuard('?2', '?14', true)}`;
+  const baseBind = [
       id,
       userId,
       body.content_type ?? 'text',
@@ -72,8 +80,15 @@ status.post('/', limitSend, async (c) => {
       privacy,
       created_at,
       expires_at,
-      JSON.stringify(proofs)
-    );
+  ] as unknown[];
+  // Choose insert based on whether E2EE columns exist (0018)
+  let hasE2ee = false;
+  try { await c.env.DB.prepare('SELECT e2ee_payload FROM statuses LIMIT 1').first(); hasE2ee = true; } catch { hasE2ee = false; }
+  if (hasE2ee) {
+    write = c.env.DB.prepare(e2eeInsert).bind(...baseBind, JSON.stringify(proofs), e2eePayload, e2eeKeyId);
+  } else {
+    write = c.env.DB.prepare(legacyInsert).bind(...baseBind, JSON.stringify(proofs));
+  }
   const inserted = await writeWithMediaReferences(c.env, write, 'status', id, userId, [body.content_url, body.thumbnail_url]);
   if (!inserted.meta.changes) return c.json({ error: 'Cannot attach this file' }, 403);
   if (audienceIds.length > 0) {

@@ -63,6 +63,17 @@ async function readableMediaProof(env: Env, userId: string, key: string, purpose
     return purpose === 'attach' && attachment.uploader_id === userId ? { key, source: null } : null;
   }
   if (attachment.media_type === 'view_once_pending' || attachment.media_type === 'view_once_consumed') return null;
+  // E2EE blobs (profile/status/poll/call media encrypted client-side) — server cannot
+  // read them, so serving ciphertext to any authenticated caller is not a leak.
+  // Decryption requires the per-object key distributed via /e2ee/* envelopes.
+  // Keep privacy for metadata (who posted) via status/feed checks, but allow
+  // the ciphertext blob itself to be fetched by anyone with the URL.
+  if (attachment.media_type === 'e2ee') {
+    // E2EE blobs are ciphertext; any authenticated read is not a leak (key is client-side).
+    // For attach, only the uploader may attach their own e2ee blob as avatar/status.
+    if (purpose === 'attach') return attachment.uploader_id === userId ? { key, source: null } : null;
+    if (purpose === 'read') return { key, source: null };
+  }
   if (attachment.media_type === 'status' && purpose === 'attach') return null;
   if (attachment.uploader_id === userId && attachment.media_type !== 'view_once_consumed' && attachment.media_type !== 'status') {
     const candidates = await env.DB.prepare(
@@ -161,6 +172,8 @@ export function attachmentProofGuard(actor: string, proofs: string, allowPending
       (b.user_id = ${owner} AND b.blocked_user_id = ${actor}) OR (b.user_id = ${actor} AND b.blocked_user_id = ${owner})))`;
   const trusted = (kind: string, id: string) => `EXISTS (SELECT 1 FROM trusted_media_references r
     WHERE r.file_path = ${key} AND r.kind = '${kind}' AND r.reference_id = ${id})`;
+  // E2EE blobs are ciphertext (media_type='e2ee'); original NOT IN list already
+  // allows them (e2ee not in the blocked set) so no special case needed.
   const lifecycleGuard = allowPendingStatus
     ? `(a.media_type NOT IN ('status', 'status_pending', 'view_once_pending', 'view_once_consumed') OR
        (a.media_type = 'status_pending' AND a.uploader_id = ${actor}))`
