@@ -1,9 +1,7 @@
 package com.nchat.app.network
 
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import java.io.File
-import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -20,15 +18,18 @@ import org.junit.Test
  * This is the half of chunked transfer that decides whether a video status *starts playing on a
  * slow connection*: it must ask for the next range, continue a half-written file instead of
  * restarting it, and hand a torn connection back to the same offset. The tests run it against a
- * real HTTP server on localhost (the JDK's own, no extra dependency) that speaks ranges the way
- * `GET /media/file/…` does.
+ * real HTTP server on localhost that speaks ranges the way `GET /media/file/…` does.
+ *
+ * A tiny `ServerSocket` server is used instead of the JDK's `com.sun.net.httpserver.HttpServer`
+ * so the test compiles without adding the `jdk.httpserver` module on CI's JDK 17.
  */
 class ChunkedDownloadTest {
 
-    private lateinit var server: HttpServer
+    private lateinit var server: TinyRangeServer
     private lateinit var base: String
     private lateinit var dir: File
     private val requests = AtomicInteger()
+
     /** What the server holds; set by each test before the request runs. */
     private var payload: ByteArray = ByteArray(0)
     /** When true the server ignores `Range` and answers 200 with the whole body. */
@@ -50,82 +51,70 @@ class ChunkedDownloadTest {
     fun setUp() {
         dir = File(System.getProperty("java.io.tmpdir"), "nchat-chunk-test-${System.nanoTime()}")
         dir.mkdirs()
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/media/file/test") { exchange -> serve(exchange) }
-        server.createContext("/media/file/absent") { exchange ->
-            exchange.sendResponseHeaders(404, 0)
-            exchange.responseBody.close()
-            exchange.close()
+        server = TinyRangeServer(requests) { headers, output ->
+            serve(headers, output)
         }
         server.start()
-        base = "http://127.0.0.1:${server.address.port}/media/file/test"
+        base = "http://127.0.0.1:${server.port}/media/file/test"
     }
 
     @After
     fun tearDown() {
-        server.stop(0)
+        server.stop()
         dir.deleteRecursively()
     }
 
-    private fun serve(exchange: HttpExchange) {
-        requests.incrementAndGet()
+    // ------------------------------------------------------------------ server logic
+
+    private fun serve(headers: Map<String, String>, output: ResponseWriter) {
+        // The absent path: always 404.
+        if (headers[":path"] == "/media/file/absent") {
+            output.writeHead(404, emptyMap(), 0)
+            return
+        }
         val total = payload.size
-        val requested = exchange.requestHeaders.getFirst("Range")
+        val requested = headers["range"] ?: headers["Range"]
         val range = requested?.takeIf { it.startsWith("bytes=") }?.removePrefix("bytes=")
         val start = range?.substringBefore('-')?.toIntOrNull()
         val endInclusive = range?.substringAfter('-', "")?.toIntOrNull()?.coerceAtMost(total - 1)
         if (refuseRanges && start != null && start > 0) {
-            // No total named: the client may only trust what is on disk (or ask for the lot).
-            exchange.sendResponseHeaders(416, 0)
-            exchange.responseBody.close()
-            exchange.close()
+            output.writeHead(416, emptyMap(), 0)
             return
         }
         if (refuseRanges && start == 0) {
-            // Byte zero is never unsatisfiable for a file that exists: answer the whole body.
-            exchange.sendResponseHeaders(200, total.toLong())
-            exchange.responseBody.write(payload)
-            exchange.responseBody.close()
-            exchange.close()
+            output.writeRaw(200, mapOf("Content-Length" to total.toString()), payload)
             return
         }
         val useRange = !ignoreRanges && start != null && start < total
         if (!ignoreRanges && start != null && start >= total && total > 0) {
-            exchange.sendResponseHeaders(416, 0)
-            exchange.responseBody.close()
-            exchange.close()
+            output.writeHead(416, emptyMap(), 0)
             return
         }
         val from = if (useRange) start!! else 0
         val to = if (useRange && endInclusive != null) endInclusive else total - 1
-        if (useRange) {
-            exchange.responseHeaders.add("Content-Range", "bytes $from-$to/$total")
-        }
+        val extraHeaders = mutableMapOf<String, String>()
+        if (useRange) extraHeaders["Content-Range"] = "bytes $from-$to/$total"
         val body = if (useRange && overrunEnd) {
             payload.copyOfRange(from, total)
         } else {
             payload.copyOfRange(from, (to + 1).coerceAtMost(total))
         }
-        exchange.sendResponseHeaders(if (useRange) 206 else 200, body.size.toLong())
+        val status = if (useRange) 206 else 200
         val cut = if (breaksRemaining > 0) {
             breaksRemaining -= 1
             breakAfter.takeIf { it in 1 until body.size } ?: body.size
+        } else body.size
+
+        if (cut < body.size) {
+            // Declare the full length but send only a prefix then drop the socket — the client
+            // sees a torn response (OkHttp keeps the prefix before throwing).
+            extraHeaders["Content-Length"] = body.size.toString()
+            output.writeHead(status, extraHeaders, body.size.toLong())
+            output.writeBytes(body, 0, cut)
+            output.abort()
         } else {
-            body.size
-        }
-        try {
-            if (cut < body.size) {
-                // A declared body that stops early: the client sees a torn response.
-                exchange.responseBody.write(body, 0, cut)
-                exchange.responseBody.flush()
-                exchange.close()
-                throw java.io.IOException("deliberate cut")
-            } else {
-                exchange.responseBody.write(body)
-                exchange.close()
-            }
-        } catch (_: java.io.IOException) {
-            // Either the deliberate cut above or the client hanging up; nothing to do.
+            extraHeaders["Content-Length"] = body.size.toString()
+            output.writeRaw(status, extraHeaders, body)
         }
     }
 
@@ -145,7 +134,6 @@ class ChunkedDownloadTest {
     fun aPartialFileContinuesFromWhereItStopped() {
         payload = ByteArray(3 * 1024 * 1024) { (it % 200).toByte() }
         val target = File(dir, "resume.bin")
-        // First half is already on disk, as after an interrupted attempt.
         target.writeBytes(payload.copyOfRange(0, 1024 * 1024 + 500))
         val progress = mutableListOf<Float>()
         val written = MediaFiles.fetchToFileForTest(
@@ -153,7 +141,6 @@ class ChunkedDownloadTest {
         ) { fraction -> progress += fraction }.getOrThrow()
         assertEquals(payload.size.toLong(), written)
         assertArrayEquals(payload, target.readBytes())
-        // The first request asked for the bytes that were missing, not the whole file.
         assertTrue(progress.isNotEmpty())
         assertTrue(progress.last() > 0.99f)
     }
@@ -165,8 +152,6 @@ class ChunkedDownloadTest {
         target.writeBytes(payload)
         val written = download(target).getOrThrow()
         assertEquals(payload.size.toLong(), written)
-        // The first range is past the end, the server says 416, and the engine concludes
-        // "already complete" without fetching a byte.
         assertEquals(1, requests.get())
     }
 
@@ -175,7 +160,7 @@ class ChunkedDownloadTest {
         payload = ByteArray(700_000) { (it * 13 % 256).toByte() }
         ignoreRanges = true
         val target = File(dir, "noranges.bin")
-        target.writeBytes(ByteArray(1000)) // a stale partial must be replaced, not appended to
+        target.writeBytes(ByteArray(1000))
         val written = download(target).getOrThrow()
         assertEquals(payload.size.toLong(), written)
         assertArrayEquals(payload, target.readBytes())
@@ -184,8 +169,6 @@ class ChunkedDownloadTest {
     @Test
     fun aTornConnectionResumesFromTheLastByteReceived() {
         payload = ByteArray(2 * 1024 * 1024) { (it * 7 % 251).toByte() }
-        // The first two answers are cut 300 KB in; the retry must continue from the bytes that
-        // did arrive — this is the mobile case: a drop mid-chunk is not a failed transfer.
         breakAfter = 300_000
         breaksRemaining = 2
         val target = File(dir, "torn.bin")
@@ -200,14 +183,13 @@ class ChunkedDownloadTest {
         val target = File(dir, "cap.bin")
         val result = MediaFiles.fetchToFileForTest(OkHttpClient(), base, target, 100_000)
         assertTrue(result.isFailure)
-        // The engine never wrote past the cap (whatever partial bytes it kept for a resume).
         assertTrue(target.length() <= 100_000)
     }
 
     @Test
     fun bytesPastTheRequestedRangeEndAreNotTrusted() {
         payload = ByteArray(2 * 1024 * 1024 + 77) { (it * 11 % 239).toByte() }
-        overrunEnd = true // every 206 carries the rest of the file, not the requested megabyte
+        overrunEnd = true
         val target = File(dir, "overrun.bin")
         val written = download(target).getOrThrow()
         assertEquals(payload.size.toLong(), written)
@@ -217,9 +199,6 @@ class ChunkedDownloadTest {
     @Test
     fun aServedRangeThatIsTooShortIsCompletedNotAssumedDone() {
         payload = ByteArray(3 * 1024 * 1024) { (it * 5 % 251).toByte() }
-        // Only 1 KB is on disk, but the server refuses every non-zero range and will not say
-        // how long the file is. That must not read as "complete": the engine asks for the whole
-        // file instead, and the result is the real bytes.
         val target = File(dir, "short-partial.bin")
         target.writeBytes(payload.copyOfRange(0, 1024))
         refuseRanges = true
@@ -233,12 +212,111 @@ class ChunkedDownloadTest {
         payload = ByteArray(10) { 1 }
         val target = File(dir, "missing.bin")
         val result = MediaFiles.fetchToFileForTest(
-            OkHttpClient(), "http://127.0.0.1:${server.address.port}/media/file/absent", target, 1024
+            OkHttpClient(), "http://127.0.0.1:${server.port}/media/file/absent", target, 1024
         )
-        // No handler for /media/file/absent: the JDK server answers 404 → "gone".
         assertTrue(result.isFailure)
         val error = result.exceptionOrNull()
         assertTrue(error is MediaFileException && error.gone)
         assertFalse(target.exists() && target.length() > 0)
     }
+}
+
+/**
+ * A minimal HTTP/1.1 server that speaks just enough to test ranged `GET`s: it reads the
+ * request line + headers, hands them to [handler], and lets the handler write the response.
+ * One thread per connection; blocking I/O is fine for a test with a single client.
+ */
+private class TinyRangeServer(
+    private val counter: AtomicInteger,
+    private val handler: (Map<String, String>, ResponseWriter) -> Unit
+) {
+    private var socket: ServerSocket? = null
+    private var thread: Thread? = null
+    @Volatile private var running = false
+
+    val port: Int get() = socket?.localPort ?: 0
+
+    fun start() {
+        socket = ServerSocket(0)
+        running = true
+        thread = Thread({
+            while (running) {
+                try {
+                    val conn = socket!!.accept()
+                    Thread { handle(conn) }.also { it.isDaemon = true; it.start() }
+                } catch (_: Exception) { if (!running) break }
+            }
+        }, "tiny-range-server").also { it.isDaemon = true; it.start() }
+    }
+
+    fun stop() {
+        running = false
+        try { socket?.close() } catch (_: Exception) {}
+        thread?.interrupt()
+    }
+
+    private fun handle(conn: java.net.Socket) {
+        try {
+            conn.soTimeout = 5000
+            val input = conn.getInputStream().bufferedReader(Charsets.US_ASCII)
+            val requestLine = input.readLine() ?: return
+            val path = requestLine.split(" ").getOrNull(1) ?: "/"
+            val headers = mutableMapOf<String, String>()
+            headers[":path"] = path
+            while (true) {
+                val line = input.readLine() ?: break
+                if (line.isEmpty()) break
+                val idx = line.indexOf(':')
+                if (idx > 0) {
+                    val name = line.substring(0, idx).trim()
+                    val value = line.substring(idx + 1).trim()
+                    headers[name] = value
+                    headers[name.lowercase()] = value
+                }
+            }
+            counter.incrementAndGet()
+            val writer = ResponseWriter(conn)
+            handler(headers, writer)
+            // If the handler already aborted (torn connection), do not close gracefully.
+            if (!writer.aborted) writer.closeQuietly()
+            else try { conn.close() } catch (_: Exception) {}
+        } catch (_: Exception) {
+            try { conn.close() } catch (_: Exception) {}
+        }
+    }
+}
+
+private class ResponseWriter(private val conn: java.net.Socket) {
+    private val out = conn.getOutputStream()
+    var aborted = false
+        private set
+
+    fun writeHead(status: Int, headers: Map<String, String>, contentLength: Long) {
+        val reason = when (status) { 200 -> "OK"; 206 -> "Partial Content"; 404 -> "Not Found"; 416 -> "Range Not Satisfiable"; else -> "OK" }
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 $status $reason\r\n")
+        // Always close after each response so the client knows the body is done.
+        sb.append("Connection: close\r\n")
+        for ((k, v) in headers) sb.append("$k: $v\r\n")
+        if (!headers.containsKey("Content-Length") && !headers.containsKey("content-length")) {
+            sb.append("Content-Length: $contentLength\r\n")
+        }
+        sb.append("\r\n")
+        out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+        out.flush()
+    }
+
+    fun writeBytes(bytes: ByteArray, off: Int, len: Int) {
+        out.write(bytes, off, len)
+        out.flush()
+    }
+
+    fun writeRaw(status: Int, headers: Map<String, String>, body: ByteArray) {
+        writeHead(status, headers, body.size.toLong())
+        if (body.isNotEmpty()) { out.write(body); out.flush() }
+    }
+
+    fun abort() { aborted = true; try { conn.close() } catch (_: Exception) {} }
+
+    fun closeQuietly() { try { out.flush(); conn.close() } catch (_: Exception) {} }
 }
