@@ -29,7 +29,7 @@ class ChunkedUploadTest {
 
     private lateinit var dir: File
 
-    /** A tiny in-memory server that speaks exactly the `/media/chunked/*` contract. */
+    /** A tiny in-memory server that speaks exactly the `/media/chunked` contract. */
     private class FakeServer : ChunkedUploadClient {
         val parts = sortedMapOf<Int, ByteArray>()
         var sessionId = "session-1"

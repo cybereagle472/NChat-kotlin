@@ -39,6 +39,12 @@ class ChunkedDownloadTest {
     /** When > 0, the next this many answers are cut short (silently truncating the body). */
     @Volatile
     private var breaksRemaining: Int = 0
+    /** When true a 206 body carries the whole tail, ignoring the range's end (an eager server). */
+    @Volatile
+    private var overrunEnd = false
+    /** When true every ranged request is refused with an empty 416, naming no total. */
+    @Volatile
+    private var refuseRanges = false
 
     @Before
     fun setUp() {
@@ -68,6 +74,21 @@ class ChunkedDownloadTest {
         val range = requested?.takeIf { it.startsWith("bytes=") }?.removePrefix("bytes=")
         val start = range?.substringBefore('-')?.toIntOrNull()
         val endInclusive = range?.substringAfter('-', "")?.toIntOrNull()?.coerceAtMost(total - 1)
+        if (refuseRanges && start != null && start > 0) {
+            // No total named: the client may only trust what is on disk (or ask for the lot).
+            exchange.sendResponseHeaders(416, 0)
+            exchange.responseBody.close()
+            exchange.close()
+            return
+        }
+        if (refuseRanges && start == 0) {
+            // Byte zero is never unsatisfiable for a file that exists: answer the whole body.
+            exchange.sendResponseHeaders(200, total.toLong())
+            exchange.responseBody.write(payload)
+            exchange.responseBody.close()
+            exchange.close()
+            return
+        }
         val useRange = !ignoreRanges && start != null && start < total
         if (!ignoreRanges && start != null && start >= total && total > 0) {
             exchange.sendResponseHeaders(416, 0)
@@ -80,7 +101,11 @@ class ChunkedDownloadTest {
         if (useRange) {
             exchange.responseHeaders.add("Content-Range", "bytes $from-$to/$total")
         }
-        val body = payload.copyOfRange(from, (to + 1).coerceAtMost(total))
+        val body = if (useRange && overrunEnd) {
+            payload.copyOfRange(from, total)
+        } else {
+            payload.copyOfRange(from, (to + 1).coerceAtMost(total))
+        }
         exchange.sendResponseHeaders(if (useRange) 206 else 200, body.size.toLong())
         val cut = if (breaksRemaining > 0) {
             breaksRemaining -= 1
@@ -177,6 +202,30 @@ class ChunkedDownloadTest {
         assertTrue(result.isFailure)
         // The engine never wrote past the cap (whatever partial bytes it kept for a resume).
         assertTrue(target.length() <= 100_000)
+    }
+
+    @Test
+    fun bytesPastTheRequestedRangeEndAreNotTrusted() {
+        payload = ByteArray(2 * 1024 * 1024 + 77) { (it * 11 % 239).toByte() }
+        overrunEnd = true // every 206 carries the rest of the file, not the requested megabyte
+        val target = File(dir, "overrun.bin")
+        val written = download(target).getOrThrow()
+        assertEquals(payload.size.toLong(), written)
+        assertArrayEquals(payload, target.readBytes())
+    }
+
+    @Test
+    fun aServedRangeThatIsTooShortIsCompletedNotAssumedDone() {
+        payload = ByteArray(3 * 1024 * 1024) { (it * 5 % 251).toByte() }
+        // Only 1 KB is on disk, but the server refuses every non-zero range and will not say
+        // how long the file is. That must not read as "complete": the engine asks for the whole
+        // file instead, and the result is the real bytes.
+        val target = File(dir, "short-partial.bin")
+        target.writeBytes(payload.copyOfRange(0, 1024))
+        refuseRanges = true
+        val written = download(target).getOrThrow()
+        assertEquals(payload.size.toLong(), written)
+        assertArrayEquals(payload, target.readBytes())
     }
 
     @Test

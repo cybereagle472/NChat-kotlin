@@ -73,6 +73,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.designsystem.NcSpace
 import com.nchat.app.core.designsystem.NcToaster
@@ -529,47 +530,41 @@ fun StatusViewer(
 private fun StatusPhoto(url: String, thumbnailUrl: String?, onReady: () -> Unit) {
     // Loading can report several states; the clock starts once and the toast is said once.
     var settled by remember(url) { mutableStateOf(false) }
+    var state by remember(url) { mutableStateOf<AsyncImagePainter.State?>(null) }
     fun settle(error: Boolean) {
         if (settled) return
         settled = true
         if (error) NcToaster.show("Couldn't load this status")
         onReady()
     }
+    // `onState` belongs to the slot-less overload, so the three situations are drawn from the
+    // one content slot: the thumbnail (or a spinner) while the full picture loads, the picture
+    // when it is here, and a sentence — over the thumbnail if there is one — if it failed.
     SubcomposeAsyncImage(
         model = url,
         contentDescription = null,
         contentScale = ContentScale.Fit,
         modifier = Modifier.fillMaxSize(),
-        onState = { state ->
-            when (state) {
+        onState = { reported ->
+            state = reported
+            when (reported) {
                 is AsyncImagePainter.State.Success -> settle(error = false)
                 is AsyncImagePainter.State.Error -> settle(error = true)
                 else -> Unit
             }
-        },
-        loading = {
-            if (!thumbnailUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = thumbnailUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+        }
+    ) {
+        when (val current = state) {
+            is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
+            is AsyncImagePainter.State.Error -> {
+                if (!thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = thumbnailUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
-            }
-        },
-        error = {
-            if (!thumbnailUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = thumbnailUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "Couldn't load this status",
@@ -578,8 +573,22 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, onReady: () -> Unit)
                     )
                 }
             }
+            else -> {
+                if (!thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = thumbnailUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                    }
+                }
+            }
         }
-    )
+    }
 }
 
 /**

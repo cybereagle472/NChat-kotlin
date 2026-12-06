@@ -34,7 +34,7 @@ private const val MAX_PART_ATTEMPTS = 3
 private const val PART_RETRY_DELAY_MS = 400L
 
 /**
- * Chunked (resumable) uploads — the client half of `/media/chunked/*`.
+ * Chunked (resumable) uploads — the client half of the `/media/chunked` endpoints.
  *
  * The file is sent as fixed-size parts the server stores under a session.
  * Each part is retried on its own, so one dropped connection costs one part,

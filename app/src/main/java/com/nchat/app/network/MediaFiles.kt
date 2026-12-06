@@ -470,9 +470,17 @@ object MediaFiles {
             while (!advanced) {
                 attempt += 1
                 try {
+                    // Ask for at most what is left: a range that ends past the file's end is
+                    // legal, but some servers answer it with a body longer than asked, which
+                    // would move `offset` past the real end.
+                    val lastByte = if (total > 0) {
+                        minOf(offset + CHUNK_BYTES - 1, total - 1)
+                    } else {
+                        offset + CHUNK_BYTES - 1
+                    }
                     val request = Request.Builder()
                         .url(url)
-                        .header("Range", "bytes=$offset-${offset + CHUNK_BYTES - 1}")
+                        .header("Range", "bytes=$offset-$lastByte")
                         .get()
                         .build()
                     http.newCall(request).execute().use { answer ->
@@ -487,14 +495,25 @@ object MediaFiles {
                                     body.byteStream().use { source ->
                                         val buffer = ByteArray(16 * 1024)
                                         while (true) {
+                                            // A 206 body never belongs past the requested last
+                                            // byte; a server that sends more is not trusted with
+                                            // it — the next request asks for those bytes instead.
                                             val read = source.read(buffer)
                                             if (read <= 0) break
-                                            if (offset + read > maxBytes) {
+                                            val wanted = if (lastByte >= offset) {
+                                                (lastByte - offset + 1).toInt()
+                                            } else {
+                                                read
+                                            }
+                                            val take = minOf(read, wanted)
+                                            if (take <= 0) break
+                                            if (offset + take > maxBytes) {
                                                 throw MediaFileException("the file is too large to play")
                                             }
-                                            sink.write(buffer, 0, read)
-                                            offset += read
-                                            received += read
+                                            sink.write(buffer, 0, take)
+                                            offset += take
+                                            received += take
+                                            if (take < read) break
                                             if (total > 0) onProgress?.invoke(offset.toFloat() / total)
                                         }
                                         sink.flush()
@@ -532,17 +551,46 @@ object MediaFiles {
                             }
 
                             416 -> {
-                                // Range not satisfiable. If everything was already on disk this
-                                // is the normal end of a resumed download; otherwise the partial
-                                // copy cannot be trusted and is started over once.
-                                val knownTotal = probeTotal(http, url)
-                                if (knownTotal != null && offset >= knownTotal) {
-                                    if (knownTotal > 0) total = knownTotal
+                                // Range not satisfiable. Only two situations are "done": a
+                                // resumed file that is exactly as long as the server says, and
+                                // a request sent from byte 0 carrying a whole body (see below).
+                                // Everything else is either stale disk state or a server that
+                                // will not serve ranges, and both are recovered from once.
+                                val known = parseContentRange(answer.header("Content-Range"))?.third
+                                    ?.takeIf { it > 0 }
+                                    ?: probeTotal(http, url)?.takeIf { it > 0 }
+                                    ?: total.takeIf { it > 0 }
+
+                                if (known != null && offset == known) {
+                                    // The normal end of a resumed download: every byte is here.
+                                    total = known
                                     onProgress?.invoke(1f)
                                     return Result.success(offset)
                                 }
                                 if (restarted) throw MediaFileException("the server refused the download range")
+
+                                if (offset == 0L) {
+                                    // The very first request was refused. A range that starts at
+                                    // zero is never "unsatisfiable" for a file that exists, so
+                                    // either this server does not do ranges — take one whole
+                                    // response instead — or there is no file, which the whole
+                                    // request then says plainly.
+                                    val whole = wholeBody(http, url, target, maxBytes, onProgress)
+                                    if (whole.isSuccess) return whole
+                                    throw MediaFileException(whole.exceptionOrNull()?.short() ?: "the server sent no file")
+                                }
+
+                                // The request resumed from a non-zero offset. The server either
+                                // refuses ranges entirely (send everything once, from zero) or
+                                // the file on disk is longer than the file on the server (stale:
+                                // start over). Either way the answer is one more attempt, and a
+                                // second refusal ends the download honestly.
                                 restarted = true
+                                if (known == null) {
+                                    val whole = wholeBody(http, url, target, maxBytes, onProgress)
+                                    if (whole.isSuccess) return whole
+                                    throw MediaFileException(whole.exceptionOrNull()?.short() ?: "the server sent no file")
+                                }
                                 target.delete()
                                 offset = 0
                                 total = -1
@@ -579,11 +627,52 @@ object MediaFiles {
         }
     }
 
+    /**
+     * The file in one response, from byte zero — the path for a server that will not serve
+     * ranges. Everything already on disk is replaced: a partial copy cannot be trusted against
+     * a server that does not answer ranges, and this is the slow-but-correct route.
+     */
+    private fun wholeBody(
+        http: OkHttpClient,
+        url: String,
+        target: File,
+        maxBytes: Long,
+        onProgress: ((Float) -> Unit)?,
+    ): Result<Long> = runCatching {
+        val request = Request.Builder().url(url).get().build()
+        http.newCall(request).execute().use { answer ->
+            when (answer.code) {
+                200 -> {
+                    val body = answer.body ?: throw MediaFileException("the server sent no file")
+                    val declared = body.contentLength()
+                    if (declared > maxBytes) throw MediaFileException("the file is too large to play")
+                    target.delete()
+                    val written = FileOutputStream(target).use { sink ->
+                        copyCapped(body.byteStream(), sink, maxBytes)
+                    }
+                    if (declared > 0) onProgress?.invoke(written.toFloat() / declared)
+                    written
+                }
+                401, 403 -> throw MediaFileException("the file is not shared with you")
+                404 -> throw MediaFileException("the file is no longer on the server", gone = true)
+                else -> throw IOException("the server answered ${answer.code}")
+            }
+        }
+    }
+
     /** `bytes 0-1048575/12345` → 12345; `*` or malformed → null. */
-    private fun parseContentRangeTotal(header: String?): Long? {
-        val total = header?.substringAfterLast('/')?.trim() ?: return null
-        if (total == "*") return null
-        return total.toLongOrNull()
+    private fun parseContentRangeTotal(header: String?): Long? =
+        parseContentRange(header)?.third
+
+    /** `bytes 0-1048575/12345` → (0, 1048575, 12345); anything unreadable → null. */
+    private fun parseContentRange(header: String?): Triple<Long, Long, Long>? {
+        val value = header?.trim()?.removePrefix("bytes")?.trim() ?: return null
+        val range = value.substringBefore('/').trim()
+        val total = value.substringAfter('/', "").trim().toLongOrNull() ?: return null
+        val from = range.substringBefore('-').trim().toLongOrNull() ?: return null
+        val to = range.substringAfter('-', "").trim().toLongOrNull() ?: return null
+        if (from < 0 || to < from) return null
+        return Triple(from, to, total)
     }
 
     /** The file's full size, asked for with a one-byte range; null when the server will not say. */

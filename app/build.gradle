@@ -167,6 +167,8 @@ dependencies {
     implementation 'androidx.media3:media3-datasource-okhttp:1.3.1'
     implementation 'androidx.media3:media3-datasource:1.3.1'
     implementation 'androidx.media3:media3-database:1.3.1'
+    // The plain surface the status player is shown in (`PlayerView` without its controller).
+    implementation 'androidx.media3:media3-ui:1.3.1'
     // Call media: `org.webrtc` itself (the maintained Maven Central build of libwebrtc).
     // Signalling was already real in 1.0.40; this is what carries the voice and video.
     // Pinned deliberately, and not to the newest build.
