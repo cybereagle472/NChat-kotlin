@@ -8,6 +8,8 @@ import { mayMessage } from '../lib/contacts';
 import { nowIso } from '../lib/id';
 import { broadcastToUser } from '../lib/realtime';
 import { deleteUnreferencedMediaKeys } from '../lib/media-cleanup';
+import { CHUNK_SIZE_BYTES, MAX_UPLOAD_BYTES, deleteSessionParts, listReceivedParts, partKey } from '../lib/chunked-media';
+import type { MediaUploadSession } from '../lib/chunked-media';
 
 const media = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -27,6 +29,120 @@ function safeResponseType(stored: string | null): { type: string; inline: boolea
   return safeImage.has(type) || safeAudioVideo ? { type, inline: true } : { type: 'application/octet-stream', inline: false };
 }
 
+/** An upload that cannot proceed, carrying the HTTP shape the route answers with. */
+class UploadRefusal extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public code?: string,
+  ) {
+    super(message);
+  }
+}
+
+interface UploadMeta {
+  fileName: string;
+  mimeType: string;
+  size: number;
+  purpose: string | null;
+  sealedForUser: string | null;
+  sealedForGroup: string | null;
+}
+
+type ParsedUploadFields = Pick<UploadMeta, 'purpose' | 'sealedForUser' | 'sealedForGroup'>;
+
+/**
+ * The audience rules both upload paths share — the single-shot multipart
+ * `POST /upload` and the chunked `POST /chunked/init` — so a file can never be
+ * admitted under one path and refused under the other. Throws UploadRefusal
+ * with the exact answers the single-shot route has always given.
+ */
+async function parseUploadFields(
+  env: Env,
+  userId: string,
+  fields: ParsedUploadFields,
+): Promise<ParsedUploadFields> {
+  const { purpose, sealedForUser, sealedForGroup } = fields;
+  if (sealedForUser !== null || sealedForGroup !== null) {
+    const audience = sealedForUser !== null ? sealedForUser : sealedForGroup;
+    if (sealedForUser !== null && sealedForGroup !== null) throw new UploadRefusal(400, 'A sealed file has one audience');
+    if (typeof audience !== 'string' || !audience || audience.length > 512) throw new UploadRefusal(400, 'Invalid audience');
+    if (sealedForUser !== null && audience === userId) throw new UploadRefusal(400, 'Cannot seal a file for yourself');
+    const allowed = sealedForUser !== null
+      ? await mayMessage(env, userId, audience)
+      : !!(await env.DB.prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?').bind(audience, userId).first());
+    if (!allowed) throw new UploadRefusal(403, 'Cannot send files to this audience');
+    return { purpose: null, sealedForUser, sealedForGroup };
+  }
+  if (purpose !== null && purpose !== 'status') throw new UploadRefusal(400, 'Invalid media purpose');
+  return { purpose, sealedForUser: null, sealedForGroup: null };
+}
+
+/**
+ * Put the object in R2 and record it in `media_attachments` — the one ending
+ * both upload paths share. A sealed file whose insert fails is removed again
+ * (a file nobody is recorded as allowed to read must not stay behind), and a
+ * server whose database predates the audience columns answers 501 exactly as
+ * the single-shot route always has.
+ */
+async function storeMediaObject(
+  env: Env,
+  userId: string,
+  key: string,
+  body: Blob | ArrayBuffer | ReadableStream<Uint8Array>,
+  meta: UploadMeta,
+): Promise<{ id: string; key: string; media_type: string; file_name: string; file_size: number }> {
+  const sealed = meta.sealedForUser !== null || meta.sealedForGroup !== null;
+  await env.MEDIA.put(key, body, {
+    httpMetadata: { contentType: sealed ? 'application/octet-stream' : meta.mimeType || 'application/octet-stream' },
+  });
+  const id = newId();
+  try {
+    if (sealed) {
+      // Nothing the phone says about the file is kept: not its name, not its type.
+      await env.DB.prepare(
+        `INSERT INTO media_attachments (id, uploader_id, file_path, file_name, file_size, mime_type, media_type, sealed_for_user, sealed_for_group)
+         VALUES (?, ?, ?, 'sealed', ?, 'application/octet-stream', 'sealed', ?, ?)`,
+      )
+        .bind(id, userId, key, meta.size, meta.sealedForUser, meta.sealedForGroup)
+        .run();
+      return { id, key, media_type: 'sealed', file_name: 'sealed', file_size: meta.size };
+    }
+    // Status uploads have a distinct lifecycle: uploader access ends with the status,
+    // unlike an ordinary unreferenced chat upload which the uploader may still inspect.
+    // A status upload is not yet an active status reference. Keep it in a
+    // one-way pending state so it can be attached by its owner, then the atomic
+    // status-write reference batch promotes it to 'status'. Once promoted it can
+    // never fall back to ordinary uploader-owned media after deletion/expiry.
+    const media_type = meta.purpose === 'status' ? 'status_pending' : mediaTypeFromMime(meta.mimeType || '');
+    await env.DB.prepare(
+      `INSERT INTO media_attachments (id, uploader_id, file_path, file_name, file_size, mime_type, media_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(id, userId, key, meta.fileName, meta.size, meta.mimeType, media_type)
+      .run();
+    return { id, key, media_type, file_name: meta.fileName, file_size: meta.size };
+  } catch (err) {
+    if (sealed) {
+      await env.MEDIA.delete(key);
+      // The database has not been given the audience columns (migration 0009).
+      if (/sealed_for_(user|group)/.test(String(err))) {
+        throw new UploadRefusal(501, 'Sealed files are not available on this server yet', 'e2ee_unavailable');
+      }
+    }
+    throw err;
+  }
+}
+
+/** The response both upload paths answer with on success. */
+function uploadResponse(c: { env: Env }, stored: { id: string; key: string; media_type: string; file_name: string; file_size: number }) {
+  return { ...stored, url: `${c.env.PUBLIC_API_URL}/media/file/${stored.key}` };
+}
+
+function refusalResponse(c: { json: (body: unknown, status?: number) => Response }, err: UploadRefusal) {
+  return c.json({ error: err.message, code: err.code }, err.status);
+}
+
 // POST /media/upload — multipart/form-data with a "file" field.
 // Replaces supabase.storage.from('chat-media').upload(...)
 media.post('/upload', requireAuth, limitSend, async (c) => {
@@ -34,73 +150,209 @@ media.post('/upload', requireAuth, limitSend, async (c) => {
   const form = await c.req.formData();
   const file = form.get('file');
   if (!(file instanceof File)) return c.json({ error: 'file is required (multipart/form-data)' }, 400);
-  if (file.size > 49 * 1024 * 1024) return c.json({ error: 'File too large' }, 413);
+  if (file.size > MAX_UPLOAD_BYTES) return c.json({ error: 'File too large' }, 413);
 
   // A sealed file — an attachment of an encrypted conversation. The server
   // cannot read the message that carries its key, so the uploader names the
   // audience here: one person, or one group.
-  const forUser = form.get('sealed_for_user');
-  const forGroup = form.get('sealed_for_group');
-  if (forUser !== null || forGroup !== null) {
-    const audience = forUser !== null ? forUser : forGroup;
-    if (forUser !== null && forGroup !== null) return c.json({ error: 'A sealed file has one audience' }, 400);
-    if (typeof audience !== 'string' || !audience || audience.length > 512) return c.json({ error: 'Invalid audience' }, 400);
-    if (forUser !== null && audience === userId) return c.json({ error: 'Cannot seal a file for yourself' }, 400);
-    const allowed = forUser !== null
-      ? await mayMessage(c.env, userId, audience)
-      : !!(await c.env.DB.prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?').bind(audience, userId).first());
-    if (!allowed) return c.json({ error: 'Cannot send files to this audience' }, 403);
+  const field = (name: string) => {
+    const value = form.get(name);
+    return typeof value === 'string' ? value : null;
+  };
+  let parsed: ParsedUploadFields;
+  try {
+    parsed = await parseUploadFields(c.env, userId, {
+      purpose: field('purpose'),
+      sealedForUser: field('sealed_for_user'),
+      sealedForGroup: field('sealed_for_group'),
+    });
+  } catch (err) {
+    if (err instanceof UploadRefusal) return refusalResponse(c, err);
+    throw err;
+  }
+  const sealed = parsed.sealedForUser !== null || parsed.sealedForGroup !== null;
+  const suffix = file.name.includes('.') ? file.name.split('.').pop() ?? '' : '';
+  const ext = !sealed && /^[a-zA-Z0-9]{1,16}$/.test(suffix) ? suffix : '';
+  const key = `${userId}/${newId()}${ext ? `.${ext}` : ''}`;
+  try {
+    const stored = await storeMediaObject(c.env, userId, key, file, {
+      fileName: file.name,
+      mimeType: file.type,
+      size: file.size,
+      ...parsed,
+    });
+    return c.json(uploadResponse(c, stored), 201);
+  } catch (err) {
+    if (err instanceof UploadRefusal) return refusalResponse(c, err);
+    throw err;
+  }
+});
 
-    // Nothing the phone says about the file is kept: not its name, not its
-    // type. They would describe content the server is not meant to know.
-    const sealedKey = `${userId}/${newId()}`;
-    await c.env.MEDIA.put(sealedKey, file, { httpMetadata: { contentType: 'application/octet-stream' } });
-    const sealedId = newId();
+// ---------------------------------------------------------------------------
+// Chunked (resumable) uploads — POST /media/chunked/*
+//
+// The same file, sent as 1 MiB parts a phone can retry and resume instead of
+// restarting from zero (see lib/chunked-media). Init validates exactly like
+// the single-shot upload above; completion assembles the parts into the final
+// object through the same storeMediaObject ending, so plain, status-pending
+// and sealed files behave identically however they arrived.
+// ---------------------------------------------------------------------------
+
+async function getUploadSession(env: Env, id: string, userId: string): Promise<MediaUploadSession | null> {
+  return env.DB.prepare('SELECT * FROM media_uploads WHERE id = ? AND user_id = ?')
+    .bind(id, userId)
+    .first<MediaUploadSession>();
+}
+
+/**
+ * Concatenate part bodies into one stream, in order, without buffering the
+ * file in memory. R2 only accepts streams of known length, so the parts are
+ * written into a FixedLengthStream sized by the already-validated total —
+ * completion checked every part's size against the declared file size before
+ * assembling, so the count is exact by construction.
+ */
+function assembleParts(bodies: R2ObjectBody[], totalBytes: number): ReadableStream<Uint8Array> {
+  const fixed = new FixedLengthStream(totalBytes);
+  const writer = fixed.writable.getWriter();
+  void (async () => {
     try {
-      await c.env.DB.prepare(
-        `INSERT INTO media_attachments (id, uploader_id, file_path, file_name, file_size, mime_type, media_type, sealed_for_user, sealed_for_group)
-         VALUES (?, ?, ?, 'sealed', ?, 'application/octet-stream', 'sealed', ?, ?)`
-      )
-        .bind(sealedId, userId, sealedKey, file.size, forUser !== null ? audience : null, forGroup !== null ? audience : null)
-        .run();
+      for (const body of bodies) {
+        const reader = body.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          await writer.write(value);
+        }
+      }
+      await writer.close();
     } catch (err) {
-      // A file nobody is recorded as allowed to read must not stay behind.
-      await c.env.MEDIA.delete(sealedKey);
-      // The database has not been given the audience columns (migration 0009).
-      if (/sealed_for_(user|group)/.test(String(err))) return c.json({ error: 'Sealed files are not available on this server yet', code: 'e2ee_unavailable' }, 501);
-      throw err;
+      await writer.abort(err instanceof Error ? err : new Error(String(err))).catch(() => undefined);
     }
-    const sealedUrl = `${c.env.PUBLIC_API_URL}/media/file/${sealedKey}`;
-    return c.json({ id: sealedId, url: sealedUrl, key: sealedKey, media_type: 'sealed', file_name: 'sealed', file_size: file.size }, 201);
+  })();
+  return fixed.readable;
+}
+
+media.post('/chunked/init', requireAuth, limitSend, async (c) => {
+  const userId = c.get('userId');
+  const body = await c.req.json().catch(() => ({}));
+  const fileSize = body.file_size;
+  if (typeof fileSize !== 'number' || !Number.isInteger(fileSize) || fileSize < 1) {
+    return c.json({ error: 'file_size is required' }, 400);
+  }
+  if (fileSize > MAX_UPLOAD_BYTES) return c.json({ error: 'File too large' }, 413);
+  const fileName = typeof body.file_name === 'string' && body.file_name ? body.file_name.slice(0, 255) : 'file';
+  const mimeType = typeof body.mime_type === 'string' ? body.mime_type.slice(0, 128) : 'application/octet-stream';
+  const optField = (value: unknown): string | null | undefined =>
+    value === undefined || value === null ? null : typeof value === 'string' ? value : undefined;
+  const purpose = optField(body.purpose);
+  const sealedForUser = optField(body.sealed_for_user);
+  const sealedForGroup = optField(body.sealed_for_group);
+  if (purpose === undefined) return c.json({ error: 'Invalid media purpose' }, 400);
+  if (sealedForUser === undefined || sealedForGroup === undefined) return c.json({ error: 'Invalid audience' }, 400);
+
+  let parsed: ParsedUploadFields;
+  try {
+    parsed = await parseUploadFields(c.env, userId, { purpose, sealedForUser, sealedForGroup });
+  } catch (err) {
+    if (err instanceof UploadRefusal) return refusalResponse(c, err);
+    throw err;
   }
 
-  const purpose = form.get('purpose');
-  if (purpose !== null && purpose !== 'status') return c.json({ error: 'Invalid media purpose' }, 400);
-  const suffix = file.name.includes('.') ? file.name.split('.').pop() ?? '' : '';
-  const ext = /^[a-zA-Z0-9]{1,16}$/.test(suffix) ? suffix : '';
-  const key = `${userId}/${newId()}${ext ? `.${ext}` : ''}`;
-
-  await c.env.MEDIA.put(key, file, {
-    httpMetadata: { contentType: file.type || 'application/octet-stream' },
-  });
-
+  const sealed = parsed.sealedForUser !== null || parsed.sealedForGroup !== null;
+  const suffix = fileName.includes('.') ? fileName.split('.').pop() ?? '' : '';
+  const ext = !sealed && /^[a-zA-Z0-9]{1,16}$/.test(suffix) ? suffix : '';
   const id = newId();
-  // Status uploads have a distinct lifecycle: uploader access ends with the status,
-  // unlike an ordinary unreferenced chat upload which the uploader may still inspect.
-  // A status upload is not yet an active status reference. Keep it in a
-  // one-way pending state so it can be attached by its owner, then the atomic
-  // status-write reference batch promotes it to 'status'. Once promoted it can
-  // never fall back to ordinary uploader-owned media after deletion/expiry.
-  const media_type = purpose === 'status' ? 'status_pending' : mediaTypeFromMime(file.type || '');
+  const key = `${userId}/${newId()}${ext ? `.${ext}` : ''}`;
   await c.env.DB.prepare(
-    `INSERT INTO media_attachments (id, uploader_id, file_path, file_name, file_size, mime_type, media_type)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO media_uploads (id, user_id, object_key, file_name, mime_type, file_size, purpose, sealed_for_user, sealed_for_group, chunk_size)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, userId, key, file.name, file.size, file.type, media_type)
+    .bind(id, userId, key, fileName, mimeType, fileSize, parsed.purpose, parsed.sealedForUser, parsed.sealedForGroup, CHUNK_SIZE_BYTES)
     .run();
+  return c.json({ upload_id: id, chunk_size: CHUNK_SIZE_BYTES, file_size: fileSize }, 201);
+});
 
-  const url = `${c.env.PUBLIC_API_URL}/media/file/${key}`;
-  return c.json({ id, url, key, media_type, file_name: file.name, file_size: file.size }, 201);
+media.put('/chunked/:id/part/:n', requireAuth, async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id')!;
+  const part = Number(c.req.param('n'));
+  if (!Number.isInteger(part) || part < 1 || part > 10000) return c.json({ error: 'Invalid part number' }, 400);
+  const session = await getUploadSession(c.env, id, userId);
+  if (!session) return c.json({ error: 'Upload not found' }, 404);
+  const declared = Number(c.req.header('content-length') ?? '0');
+  if (declared > session.chunk_size) return c.json({ error: 'Part too large' }, 400);
+  const bytes = await c.req.arrayBuffer();
+  if (bytes.byteLength === 0 || bytes.byteLength > session.chunk_size) return c.json({ error: 'Part too large' }, 400);
+  await c.env.MEDIA.put(partKey(id, part), bytes);
+  await c.env.DB.prepare("UPDATE media_uploads SET updated_at = datetime('now') WHERE id = ?").bind(id).run();
+  return c.json({ part, size: bytes.byteLength });
+});
+
+media.get('/chunked/:id', requireAuth, async (c) => {
+  const session = await getUploadSession(c.env, c.req.param('id')!, c.get('userId'));
+  if (!session) return c.json({ error: 'Upload not found' }, 404);
+  const parts = await listReceivedParts(c.env, session.id);
+  return c.json({
+    upload_id: session.id,
+    chunk_size: session.chunk_size,
+    file_size: session.file_size,
+    received_parts: parts.map((part) => part.part),
+  });
+});
+
+media.post('/chunked/:id/complete', requireAuth, async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id')!;
+  const session = await getUploadSession(c.env, id, userId);
+  if (!session) return c.json({ error: 'Upload not found' }, 404);
+
+  const parts = await listReceivedParts(c.env, id);
+  const received = parts.map((part) => part.part);
+  const refusal = (error: string) => c.json({ error, received_parts: received }, 400);
+  // Contiguous from 1, each part within the chunk size, totalling the declared
+  // size — checked from the R2 listing before a single byte is assembled, so a
+  // short or wrong upload is refused without writing anything.
+  if (parts.length === 0 || parts.some((part, index) => part.part !== index + 1)) return refusal('Parts are missing');
+  if (parts.some((part) => part.size > session.chunk_size)) return refusal('A part is larger than the chunk size');
+  if (parts.reduce((sum, part) => sum + part.size, 0) !== session.file_size) {
+    return refusal('The uploaded parts do not add up to the file size');
+  }
+
+  const bodies: R2ObjectBody[] = [];
+  for (const part of parts) {
+    const object = await c.env.MEDIA.get(partKey(id, part.part));
+    if (!object) return refusal('A part has gone missing');
+    bodies.push(object);
+  }
+
+  let stored: Awaited<ReturnType<typeof storeMediaObject>>;
+  try {
+    stored = await storeMediaObject(c.env, userId, session.object_key, assembleParts(bodies, session.file_size), {
+      fileName: session.file_name,
+      mimeType: session.mime_type,
+      size: session.file_size,
+      purpose: session.purpose,
+      sealedForUser: session.sealed_for_user,
+      sealedForGroup: session.sealed_for_group,
+    });
+  } catch (err) {
+    if (err instanceof UploadRefusal) return refusalResponse(c, err);
+    throw err;
+  }
+
+  await deleteSessionParts(c.env, id);
+  await c.env.DB.prepare('DELETE FROM media_uploads WHERE id = ? AND user_id = ?').bind(id, userId).run();
+  return c.json(uploadResponse(c, stored), 201);
+});
+
+media.delete('/chunked/:id', requireAuth, async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id')!;
+  const session = await getUploadSession(c.env, id, userId);
+  if (!session) return c.json({ error: 'Upload not found' }, 404);
+  await deleteSessionParts(c.env, id);
+  await c.env.DB.prepare('DELETE FROM media_uploads WHERE id = ? AND user_id = ?').bind(id, userId).run();
+  return c.json({ success: true });
 });
 
 // GET /media/file/:key — signed-in users must be in the file's audience.
