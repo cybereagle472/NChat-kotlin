@@ -57,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -171,11 +172,11 @@ fun ChatsScreen(
                 contentPadding = PaddingValues(NcSpace.md)
             ) {
                 if (archivedChats.isNotEmpty()) {
-                    item(key = "archived") {
+                    item(key = "archived", contentType = "archived") {
                         ArchivedRow(count = archivedChats.size) { archiveOpen = true }
                     }
                 }
-                items(items = visibleChats, key = { it.id }) { chat ->
+                items(items = visibleChats, key = { it.id }, contentType = { "chat" }) { chat ->
                     SwipeableChatRow(
                         chat = chat,
                         onArchive = {
@@ -373,30 +374,34 @@ private fun SwipeableChatRow(
     onToggleRead: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    val animation = remember(chat.id) { Animatable(0f) }
+    // Lightweight swipe: avoid per-row coroutine launch per drag delta which was
+    // the main hitch while scrolling the chat list on KD7.
+    // Use simple float state + single animation on release.
+    var offset by remember(chat.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val anim = remember(chat.id) { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val threshold = with(density) { 72.dp.toPx() }
     val ceiling = with(density) { 120.dp.toPx() }
-    val offset = animation.value
+    // Sync anim value to offset when not animating
+    val displayOffset = if (anim.isRunning) anim.value else offset
 
     Box(modifier = Modifier.fillMaxWidth()) {
-        // Hints live behind the row: archive on the left, read state on the right.
-        if (offset > 4f) {
+        if (displayOffset > 4f) {
             SwipeHint(
                 icon = Icons.Rounded.Archive,
                 label = "Archive",
                 color = Color(0xFF6D28D9),
-                progress = (offset / threshold).coerceIn(0f, 1f),
+                progress = (displayOffset / threshold).coerceIn(0f, 1f),
                 modifier = Modifier.align(Alignment.CenterStart).padding(start = NcSpace.md),
                 mirrored = false
             )
-        } else if (offset < -4f) {
+        } else if (displayOffset < -4f) {
             SwipeHint(
                 icon = if (chat.unreadCount > 0) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
                 label = if (chat.unreadCount > 0) "Read" else "Unread",
                 color = Color(0xFF059669),
-                progress = (-offset / threshold).coerceIn(0f, 1f),
+                progress = (-displayOffset / threshold).coerceIn(0f, 1f),
                 modifier = Modifier.align(Alignment.CenterEnd).padding(end = NcSpace.md),
                 mirrored = true
             )
@@ -404,16 +409,24 @@ private fun SwipeableChatRow(
 
         Box(
             modifier = Modifier
-                .offset { IntOffset(offset.roundToInt(), 0) }
+                .offset { IntOffset(displayOffset.roundToInt(), 0) }
                 .draggable(
                     orientation = Orientation.Horizontal,
                     state = rememberDraggableState { delta ->
-                        scope.launch { animation.snapTo((animation.value + delta).coerceIn(-ceiling, ceiling)) }
+                        // Direct float update, no coroutine per frame
+                        offset = (offset + delta).coerceIn(-ceiling, ceiling)
                     },
                     onDragStopped = {
-                        if (animation.value >= threshold) onArchive()
-                        else if (animation.value <= -threshold) onToggleRead()
-                        scope.launch { animation.animateTo(0f, tween(180)) }
+                        when {
+                            offset >= threshold -> onArchive()
+                            offset <= -threshold -> onToggleRead()
+                        }
+                        // Single smooth spring-back, not per-delta launch
+                        scope.launch {
+                            anim.snapTo(offset)
+                            anim.animateTo(0f, tween(180))
+                            offset = 0f
+                        }
                     }
                 )
         ) {
@@ -564,8 +577,12 @@ private fun ChatRow(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.size(NcSpace.sm))
+                // Remembered per chat so Calendar.getInstance doesn't run on every scroll frame.
+                val timeLabel = remember(chat.id, chat.lastMessageAt) {
+                    if (chat.lastMessageAt > 0L) TimeFormat.listTimestamp(chat.lastMessageAt) else ""
+                }
                 Text(
-                    text = if (chat.lastMessageAt > 0L) TimeFormat.listTimestamp(chat.lastMessageAt) else "",
+                    text = timeLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (hasUnread) MaterialTheme.colorScheme.primary else extra.textMuted,
                     fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal,

@@ -6,10 +6,12 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.nchat.app.data.model.Chat
 import com.nchat.app.data.repository.ChatRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 
 data class ChatsUiState(
@@ -34,6 +36,8 @@ class ChatsViewModel(
 
     private val query = MutableStateFlow("")
 
+    // Heavy filter/sort/marks work runs on Default, not the Main thread that draws
+    // each frame. On a KD7 with 100 chats, doing this on Main was a visible scroll hitch.
     val uiState: StateFlow<ChatsUiState> =
         combine(
             repository.chats,
@@ -42,27 +46,27 @@ class ChatsViewModel(
             repository.security,
             repository.groupEncryptedSince
         ) { chats, currentQuery, error, security, groupEncryptedSince ->
-            // The Chats tab is 1:1 only, exactly like the reference's `Chats.tsx` (rows keyed
-            // on the contact's `user_id`); groups belong to the Groups tab.
-            val directOnly = chats.filterNot { it.isGroup }
-            val visible = directOnly
-                .filter { chat ->
-                    currentQuery.isBlank() ||
-                        chat.title.contains(currentQuery, ignoreCase = true) ||
-                        chat.lastMessage.contains(currentQuery, ignoreCase = true)
-                }
-                // Pinned conversations float to the top, then newest first.
-                .sortedWith(compareByDescending<Chat> { it.pinned }.thenByDescending { it.lastMessageAt })
-            ChatsUiState(
-                query = currentQuery,
-                chats = visible,
-                totalUnread = directOnly.sumOf { it.unreadCount },
-                error = error,
-                marks = visible
-                    .associate { chat -> chat.id to chatListMark(chat, security[chat.id], groupEncryptedSince[chat.id]) }
-                    .filterValues { mark -> mark.lock != ChatLock.None }
-            )
-        }.stateIn(
+            // Off-main: filter/sort is the hot path during scroll + typing.
+            kotlinx.coroutines.withContext(Dispatchers.Default) {
+                val directOnly = chats.filterNot { it.isGroup }
+                val visible = directOnly
+                    .filter { chat ->
+                        currentQuery.isBlank() ||
+                            chat.title.contains(currentQuery, ignoreCase = true) ||
+                            chat.lastMessage.contains(currentQuery, ignoreCase = true)
+                    }
+                    .sortedWith(compareByDescending<Chat> { it.pinned }.thenByDescending { it.lastMessageAt })
+                ChatsUiState(
+                    query = currentQuery,
+                    chats = visible,
+                    totalUnread = directOnly.sumOf { it.unreadCount },
+                    error = error,
+                    marks = visible
+                        .associate { chat -> chat.id to chatListMark(chat, security[chat.id], groupEncryptedSince[chat.id]) }
+                        .filterValues { mark -> mark.lock != ChatLock.None }
+                )
+            }
+        }.flowOn(Dispatchers.Default).stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = ChatsUiState()

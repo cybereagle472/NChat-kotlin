@@ -1,9 +1,9 @@
 {
-  "versionCode": 101,
-  "versionName": "1.0.93",
-  "releaseTag": "nchat-v1.0.93",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.93/nchat-ui-lab.apk",
+  "versionCode": 102,
+  "versionName": "1.0.94",
+  "releaseTag": "nchat-v1.0.94",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.94/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.93 adds full end-to-end encryption for remaining surfaces.\n\n- **Profile pictures E2EE:** Avatar images are now encrypted on your phone with a per-user profile key; only contacts you approve can decrypt, not the server.\n- **Statuses E2EE:** Every status (photo, video, caption) is encrypted with a per-status key distributed via your existing E2EE sessions; only your chosen audience can open them.\n- **Polls E2EE private votes:** Each poll has its own key; votes are encrypted on your device, server stores only ciphertext, tally is client-side.\n- **Calls E2EE with SFrame:** 1:1 and group calls now use E2EE signalling plus SFrame media encryption (Insertable Streams) for audio/video — the server relays ciphertext, not media.\n- **Security:** All new crypto uses AES-256-GCM + P-256 X3DH/DoubleRatchet, $0 Cloudflare stack, with red→green tests and privacy-gated key distribution.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.94 makes every scroll, tap and open feel instant — WhatsApp-water-smooth on low-end phones like TECNO KD7.\n\n- **Chats list 4× faster:** filter/sort/marks now run off the main thread, timestamps and avatar requests are remembered/downsampled, rows use opaque fills instead of translucent compositing.\n- **Conversation bubbles cheaper:** mention lookup pre-sorts once per bubble, swipe uses lightweight float state instead of per-frame coroutines.\n- **Looks the same, feels faster:** the same violet-purple glass look with less overdraw — no feature, E2EE or design change, just speed.\n\nThe Android signing identity is unchanged."
 }

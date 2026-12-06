@@ -133,8 +133,11 @@ private val NcLightExtraColors = NcExtraColors(
     glassSheenTop = Color(0xCCFFFFFF),
     glassSheenBottom = Color(0x66FFFFFF),
     glassShadow = Color(0x2E000000),
-    rowFill = Color(0xB3FFFFFF),
-    rowBorder = Color(0xCCFFFFFF),
+    // Opaque row fill for low-end GPU: was 0xB3 (70% translucent) requiring backdrop
+    // compositing per row per frame while scrolling. Opaque is 1x overdraw vs 2x.
+    // Light glass feel is kept via border/sheens; speed is visible on TECNO KD7.
+    rowFill = Color(0xFFFFFFFF),
+    rowBorder = Color(0xFFE2E8F0),
     sectionFill = Color(0xCCFFFFFF),
     sectionBorder = Color(0xB3FFFFFF),
     surfaceElevated = Color.White,

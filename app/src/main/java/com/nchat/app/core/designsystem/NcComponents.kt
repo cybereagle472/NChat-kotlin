@@ -188,8 +188,19 @@ fun NcAvatar(
             // Draw the image above the fallback: a missing or failed URL never becomes a blank
             // circle, and a custom picture still takes precedence over a group emoji.
             if (!imageUrl.isNullOrBlank()) {
+                // Size the Coil request to the rendered avatar (downsample on decode thread, not
+                // main). Full 2k upload decoded per frame was a scroll hitch on KD7.
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val request = remember(imageUrl, size) {
+                    coil.request.ImageRequest.Builder(context)
+                        .data(imageUrl)
+                        .size((size.value * 2.75f).toInt())
+                        .memoryCacheKey("$imageUrl-${size.value}")
+                        .crossfade(false)
+                        .build()
+                }
                 AsyncImage(
-                    model = imageUrl,
+                    model = request,
                     contentDescription = name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(size).clip(CircleShape)
