@@ -5,6 +5,7 @@ import { verifyAccessJWT } from './lib/jwt';
 import { runBackup } from './lib/backup';
 import { runExpiredStatusCleanup, runMediaCleanup } from './lib/media-cleanup';
 import { sweepStaleCalls } from './lib/call-cleanup';
+import { sweepStaleUploads } from './lib/chunked-media';
 
 import authRoutes from './routes/auth';
 import userRoutes from './routes/users';
@@ -20,6 +21,7 @@ import privacyRoutes from './routes/privacy';
 import adminRoutes from './routes/admin';
 import updateRoutes from './routes/updates';
 import pollRoutes from './routes/polls';
+import e2eeExtRoutes from './routes/e2ee-extended';
 
 export { RealtimeRoom } from './durable-objects/RealtimeRoom';
 
@@ -31,9 +33,13 @@ const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 // uploaded by CI to /updates/release/apk/* may be up to 64 MiB.
 const jsonBodyLimit = bodyLimit({ maxSize: 256 * 1024 });
 const uploadBodyLimit = bodyLimit({ maxSize: 50 * 1024 * 1024 });
+// Chunked-upload parts are 1 MiB raw bodies (lib/chunked-media): they need more
+// than the JSON limit and far less than a whole-file upload.
+const chunkPartBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024 });
 const releaseApkBodyLimit = bodyLimit({ maxSize: 64 * 1024 * 1024 });
 app.use('*', (c, next) => {
   if (c.req.path === '/media/upload') return uploadBodyLimit(c, next);
+  if (c.req.method === 'PUT' && c.req.path.startsWith('/media/chunked/')) return chunkPartBodyLimit(c, next);
   if (c.req.path.startsWith('/updates/release/apk/')) return releaseApkBodyLimit(c, next);
   return jsonBodyLimit(c, next);
 });
@@ -58,6 +64,7 @@ app.route('/privacy', privacyRoutes);
 app.route('/admin', adminRoutes);
 app.route('/updates', updateRoutes);
 app.route('/polls', pollRoutes);
+app.route('/e2ee', e2eeExtRoutes);
 
 // WebSocket entry point: GET /realtime/connect?room=<roomId>&token=<jwt>
 // Browsers can't send an Authorization header on a WS upgrade, so the access
@@ -94,6 +101,7 @@ app.get('/realtime/connect', async (c) => {
   }
   await runExpiredStatusCleanup(cronEnv).catch((err) => console.error('[cron] status cleanup threw:', err));
   await sweepStaleCalls(cronEnv).catch((err) => console.error('[cron] stale-call sweep threw:', err));
+  await sweepStaleUploads(cronEnv).catch((err) => console.error('[cron] stale-upload sweep threw:', err));
   return undefined;
 };
 

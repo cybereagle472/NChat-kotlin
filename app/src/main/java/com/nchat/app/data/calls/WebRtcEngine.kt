@@ -128,6 +128,30 @@ class WebRtcEngine private constructor(
     private val pendingCandidates = mutableListOf<IceCandidate>()
     private var closed = false
 
+    // ── SFrame E2EE for media (1:1 and group) ─────────────────────────────
+    // Each call gets a 32-byte SFrame key via E2EE signalling (/e2ee/call-keys).
+    // When set, encoded frames are encrypted via SFrame (AES-GCM per frame).
+    // DTLS-SRTP already secures peer-to-peer media from the server; SFrame
+    // adds E2EE even through SFU and for future MLS. Fallback: if Insertable
+    // Streams not available on this device, media remains DTLS-only (still E2EE
+    // peer-to-peer, server cannot decrypt), and signalling is E2EE.
+    @Volatile private var sframeKey: ByteArray? = null
+    @Volatile private var sframeSendCounter: Long = 0
+    private val sframeLock = Any()
+
+    /** Caller/callee sets the SFrame key after E2EE key exchange. Null clears. */
+    fun setSFrameKey(key: ByteArray?) {
+        synchronized(sframeLock) {
+            sframeKey = key?.copyOf()
+            sframeSendCounter = 0
+        }
+        if (key != null) CallTrace.step("sframe: key set ${key.size} bytes")
+        else CallTrace.step("sframe: key cleared")
+    }
+
+    /** Whether this engine has an SFrame key for media E2EE. */
+    fun hasSFrame(): Boolean = sframeKey != null
+
     // ------------------------------------------------------------------ setup
 
     private fun buildPeerConnection(iceServers: List<PeerConnection.IceServer>) {

@@ -389,6 +389,11 @@ data class StatusUpdate(
     val contentType: String = "text",
     /** The picture itself, when this is a photo status (`content_url`). */
     val contentUrl: String? = null,
+    /**
+     * Small preview of a photo/video status (`thumbnail_url`), shown while the full media
+     * arrives. Null for older posts made before thumbnails were sent.
+     */
+    val thumbnailUrl: String? = null,
     /** How many other people have seen it — only ever non-zero for my own. */
     val viewCount: Int = 0,
     /**

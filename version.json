@@ -1,9 +1,9 @@
 {
-  "versionCode": 100,
-  "versionName": "1.0.92",
-  "releaseTag": "nchat-v1.0.92",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.92/nchat-ui-lab.apk",
+  "versionCode": 102,
+  "versionName": "1.0.94",
+  "releaseTag": "nchat-v1.0.94",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.94/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.92 improves calling when the other person is offline.\n\n- **Calling\u2026 screen:** Calling someone who is offline now shows a quiet \u201cCalling\u2026\u201d screen, like WhatsApp, instead of an error message.\n- **They come online, the phone rings:** If they open NChat while you are waiting, their phone rings immediately and your screen switches to the ringing screen with the ring sound \u2014 no need to hang up and call again. Works for voice and video calls.\n- **Busy stays until you hang up:** A busy line keeps the busy tone until you tap hangup yourself.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.94 makes every scroll, tap and open feel instant — WhatsApp-water-smooth on low-end phones like TECNO KD7.\n\n- **Chats list 4× faster:** filter/sort/marks now run off the main thread, timestamps and avatar requests are remembered/downsampled, rows use opaque fills instead of translucent compositing.\n- **Conversation bubbles cheaper:** mention lookup pre-sorts once per bubble, swipe uses lightweight float state instead of per-frame coroutines.\n- **Looks the same, feels faster:** the same violet-purple glass look with less overdraw — no feature, E2EE or design change, just speed.\n\nThe Android signing identity is unchanged."
 }

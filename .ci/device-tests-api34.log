@@ -1,17 +1,15 @@
-run 47372384478, attempt 1, Android API 34 — the step with the emulator: skipped
+run 47661140306, attempt 1, Android API 34 — the step with the emulator: skipped
 0 tests, 0 failed, 0 skipped on Android API 34
 
 --- device-build.log
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/repository/RemoteChatRepository.kt:1617:71 Type mismatch: inferred type is String? but String was expected
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:200:35 Type mismatch: inferred type is String? but String was expected
-> Task :app:compileSmokeKotlin FAILED
 > Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/repository/RemoteChatRepository.kt:1617:71 Type mismatch: inferred type is String? but String was expected
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:200:35 Type mismatch: inferred type is String? but String was expected
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/core/designsystem/NcComponents.kt:194:31 Unresolved reference: remember
+> Task :app:compileSmokeKotlin FAILED
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/core/designsystem/NcComponents.kt:194:31 Unresolved reference: remember
 FAILURE: Build completed with 2 failures.
 * What went wrong:
 * What went wrong:
-BUILD FAILED in 3m 15s
+BUILD FAILED in 2m 24s
 …
 	at org.gradle.internal.execution.steps.CaptureStateBeforeExecutionStep.execute(CaptureStateBeforeExecutionStep.java:71)
 	at org.gradle.internal.execution.steps.CaptureStateBeforeExecutionStep.execute(CaptureStateBeforeExecutionStep.java:45)
@@ -131,9 +129,9 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 
 ==============================================================================
 
-BUILD FAILED in 3m 15s
-62 actionable tasks: 36 executed, 26 from cache
+BUILD FAILED in 2m 24s
+62 actionable tasks: 35 executed, 27 from cache
 
 --- still running on the build machine when this was written
-   2503     195 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=j
-   2628     138 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
+   2661     144 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=j
+   2748     123 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1

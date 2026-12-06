@@ -99,7 +99,7 @@ fun HomeScreen(
     // Blocked contacts are hidden from Friends/Requests/Find (their chat row stays put, so the
     // conversation is right where you left it when you unblock).
     val visibleGraph = remember(friendGraph, blockedIds) {
-        friendGraph.filterNot { it.id in blockedIds }
+        if (blockedIds.isEmpty()) friendGraph else friendGraph.filterNot { it.id in blockedIds }
     }
     // Conversation history and current friendship are independent. Keep existing threads in
     // Chats, but do not synthesize a friendship from a chat row (otherwise unfriend is undone).
@@ -233,7 +233,7 @@ fun HomeScreen(
                         onCreateText = { text, background, font, privacy, audienceIds ->
                             ServiceLocator.statusRepository.createText(text, background, font, privacy, audienceIds)
                         },
-                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy, audienceIds ->
+                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy, audienceIds, thumbnailBytes ->
                             ServiceLocator.statusRepository.createMedia(
                                 bytes = bytes,
                                 mimeType = mimeType,
@@ -242,7 +242,8 @@ fun HomeScreen(
                                 fileName = fileName,
                                 durationMs = durationMs,
                                 privacy = privacy,
-                                audienceIds = audienceIds
+                                audienceIds = audienceIds,
+                                thumbnailBytes = thumbnailBytes
                             )
                         },
                         onClearPostError = { ServiceLocator.statusRepository.clearPostError() },

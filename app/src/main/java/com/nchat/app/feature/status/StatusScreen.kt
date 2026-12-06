@@ -25,13 +25,19 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,12 +68,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.designsystem.NcGlassRow
 import com.nchat.app.core.designsystem.NcSpace
 import com.nchat.app.core.designsystem.NcTheme
-import com.nchat.app.core.util.MediaPreparer
+import com.nchat.app.core.designsystem.NcExtraColors
 import com.nchat.app.core.designsystem.NcToaster
+import com.nchat.app.core.util.MediaPreparer
 import com.nchat.app.core.util.TimeFormat
 import com.nchat.app.data.model.Friend
 import com.nchat.app.data.model.StatusUpdate
@@ -83,10 +91,17 @@ import kotlinx.coroutines.withContext
  * The Status tab.
  *
  * A status is a person, not a post: WhatsApp draws one ring per contact and steps through that
- * contact's updates in the viewer. This screen used to draw **one row per update**, so five
- * stories from one friend filled the tab with five identical rows, and the viewer walked the
- * whole feed instead of one person's story. The rows are now runs: newest first, unseen before
- * seen, each one saying how many updates it holds and how long they have left.
+ * contact's updates in the viewer. The rows are runs — newest first, unseen before seen, each one
+ * saying how many updates it holds and how long they have left.
+ *
+ * Creating a status is one “+” button, as in WhatsApp: it opens a sheet of four choices (text,
+ * photo, video, or the camera), and each choice lands in the [StatusComposer] already prepared
+ * for that kind of status — instead of the three flat buttons that used to sit on the tab.
+ *
+ * A viewer list belongs to one update — “who saw my text” and “who saw my photo” are different
+ * answers — so the eye on your own row opens “Status views”: every update of yours with its own
+ * count, and each line opens that update's own list (`GET /status/:id/views`). The viewer shows
+ * the same eye on each update while you watch your own run.
  */
 @Composable
 fun StatusScreen(
@@ -104,8 +119,9 @@ fun StatusScreen(
         fileName: String,
         durationMs: Long,
         privacy: String,
-        audienceIds: List<String>
-    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+        audienceIds: List<String>,
+        thumbnailBytes: ByteArray?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     onClearPostError: () -> Unit = {},
     onDeleteStatus: (String) -> Unit = {},
     mutedAuthorIds: Set<String> = emptySet(),
@@ -125,7 +141,11 @@ fun StatusScreen(
     var viewing by remember { mutableStateOf<List<StatusUpdate>?>(null) }
     var startIndex by remember { mutableStateOf(0) }
     var composing by remember { mutableStateOf(false) }
+    /** What the “+” sheet chose: `null` = text, `image`, `video`, or `camera`. */
     var composerMediaKind by remember { mutableStateOf<String?>(null) }
+    var showCreateSheet by remember { mutableStateOf(false) }
+    /** The “Status views” sheet: one line per update of mine, each with its own viewers. */
+    var showMyViews by remember { mutableStateOf(false) }
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var viewers by remember { mutableStateOf<List<StatusViewer>>(emptyList()) }
     var menuFor by remember { mutableStateOf<StatusRun?>(null) }
@@ -162,35 +182,46 @@ fun StatusScreen(
                     MyStatusRow(
                         items = mine,
                         avatarUrl = mine.lastOrNull()?.avatarUrl ?: myAvatarUrl,
-                        onOpen = { if (mine.isEmpty()) composing = true else openRun(mine) },
-                        onAdd = { composing = true },
-                        onViewers = { status -> viewersFor = status }
+                        onOpen = { if (mine.isEmpty()) showCreateSheet = true else openRun(mine) },
+                        onAdd = { showCreateSheet = true },
+                        // The eye opens “Status views”: one line per update, because a viewer
+                        // list belongs to one update — text, photo and video are separate.
+                        onViewers = { if (mine.isNotEmpty()) showMyViews = true }
                     )
                 }
 
                 item(key = "create-actions") {
+                    // One entry point for every kind of status, like WhatsApp's “+” — the
+                    // choice is the sheet below, not three buttons that pre-empt it.
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = NcSpace.sm),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = NcSpace.sm)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x142D7FF9))
+                            .clickable { showCreateSheet = true }
+                            .padding(horizontal = NcSpace.md, vertical = NcSpace.sm),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
                     ) {
-                        listOf("Text", "Photo", "Video").forEach { kind ->
-                            TextButton(
-                                onClick = {
-                                    composerMediaKind = when (kind) {
-                                        "Photo" -> "image"
-                                        "Video" -> "video"
-                                        else -> null
-                                    }
-                                    composing = true
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0x142D7FF9))
-                            ) {
-                                Text(kind, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Add status",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Text · Photo · Video · Camera",
+                            color = extra.textTertiary,
+                            fontSize = 11.sp
+                        )
                     }
                 }
 
@@ -245,7 +276,10 @@ fun StatusScreen(
                 onReply = { status ->
                     viewing = null
                     onReplyToAuthor(status)
-                }
+                },
+                // The viewer's eye button asks this per update — text, photo and video each
+                // get their own list, straight from `GET /status/:id/views`.
+                loadViewers = loadViewers
             )
         }
 
@@ -259,8 +293,8 @@ fun StatusScreen(
                 onPostText = { text, background, font, privacy, audienceIds ->
                     onCreateText(text, background, font, privacy, audienceIds)
                 },
-                onPostMedia = { bytes, mime, type, caption, fileName, duration, privacy, audienceIds ->
-                    onCreateMedia(bytes, mime, type, caption, fileName, duration, privacy, audienceIds)
+                onPostMedia = { bytes, mime, type, caption, fileName, duration, privacy, audienceIds, thumbnail ->
+                    onCreateMedia(bytes, mime, type, caption, fileName, duration, privacy, audienceIds, thumbnail)
                 }
             )
         }
@@ -305,12 +339,228 @@ fun StatusScreen(
         )
     }
 
+    // “Status views”: my updates, newest first, each with its own count and viewer list.
+    if (showMyViews) {
+        MyStatusViewsSheet(
+            mine = mine,
+            onDismiss = { showMyViews = false },
+            onPick = { update ->
+                viewersFor = update
+                showMyViews = false
+            }
+        )
+    }
+
+    // Who saw the update picked above — the server keeps these per status id.
     viewersFor?.let { status ->
         StatusViewersDialog(
             count = viewers.size.takeIf { it > 0 } ?: status.viewCount,
             viewers = viewers,
             onDismiss = { viewersFor = null }
         )
+    }
+
+    // ------------------------------------------------------- the “+” sheet
+    if (showCreateSheet) {
+        StatusCreateSheet(
+            onDismiss = { showCreateSheet = false },
+            onChoose = { kind ->
+                showCreateSheet = false
+                composerMediaKind = kind
+                composing = true
+            }
+        )
+    }
+}
+
+/**
+ * “Status views” — my updates, newest first, each with who saw that one.
+ *
+ * This is the answer to the question the old eye chip could not answer: with three updates up,
+ * seeing “7” told you nothing about which update those seven people had watched. Every line
+ * here is one update — its kind, its remaining time, its own count — and opens that update's
+ * own viewer list (`GET /status/:id/views`).
+ */
+@Composable
+private fun MyStatusViewsSheet(
+    mine: List<StatusUpdate>,
+    onDismiss: () -> Unit,
+    onPick: (StatusUpdate) -> Unit
+) {
+    val extra = NcTheme.extra
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(extra.surfaceElevated)
+                .padding(NcSpace.lg)
+        ) {
+            Text(
+                text = "Status views",
+                style = MaterialTheme.typography.titleMedium,
+                color = extra.textPrimary
+            )
+            Text(
+                text = "Tap an update to see who watched it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = extra.textTertiary,
+                modifier = Modifier.padding(bottom = NcSpace.sm)
+            )
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(NcSpace.xxs)
+            ) {
+                items(items = mine.sortedByDescending { it.timestamp }, key = { it.id }) { update ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onPick(update) }
+                            .padding(vertical = NcSpace.sm, horizontal = NcSpace.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(NcSpace.md)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = when (update.contentType) {
+                                    "video" -> Icons.Rounded.Videocam
+                                    "image", "photo" -> Icons.Rounded.Image
+                                    else -> Icons.Rounded.Edit
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when (update.contentType) {
+                                    "video" -> "Video"
+                                    "image", "photo" -> "Photo"
+                                    else -> update.caption.take(40).ifBlank { "Text" }
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = extra.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append(TimeFormat.shortAgo(update.timestamp))
+                                    remainingLabel(update.expiresAt)?.let { append(" · ").append(it) }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extra.textTertiary
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Visibility,
+                                contentDescription = null,
+                                tint = extra.textMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = update.viewCount.toString(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = extra.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                Text("Close", color = extra.textSecondary)
+            }
+        }
+    }
+}
+
+/**
+ * WhatsApp's “+” for a status: a sheet with the four ways to start one.
+ *
+ * `camera` is a kind of its own rather than a button inside the composer: choosing it opens the
+ * camera straight away, which is the whole point of the shortcut.
+ */
+@Composable
+private fun StatusCreateSheet(onDismiss: () -> Unit, onChoose: (String?) -> Unit) {
+    val extra = NcTheme.extra
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(extra.surfaceElevated)
+                .verticalScroll(rememberScrollState())
+                .padding(NcSpace.lg),
+            verticalArrangement = Arrangement.spacedBy(NcSpace.xs)
+        ) {
+            Text(
+                text = "Add status",
+                style = MaterialTheme.typography.titleMedium,
+                color = extra.textPrimary,
+                modifier = Modifier.padding(bottom = NcSpace.xs)
+            )
+            CreateChoice(Icons.Rounded.Edit, "Text", "A written update with a colour", extra) { onChoose(null) }
+            CreateChoice(Icons.Rounded.Image, "Photo", "Share a photo from your gallery", extra) { onChoose("image") }
+            CreateChoice(Icons.Rounded.Videocam, "Video", "Share a clip from your gallery", extra) { onChoose("video") }
+            CreateChoice(Icons.Rounded.CameraAlt, "Camera", "Take a photo right now", extra) { onChoose("camera") }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Cancel", color = extra.textSecondary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateChoice(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    extra: NcExtraColors,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = NcSpace.sm, vertical = NcSpace.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NcSpace.md)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall, color = extra.textPrimary)
+            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = extra.textTertiary)
+        }
     }
 }
 
@@ -418,7 +668,7 @@ private fun MyStatusRow(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Visibility,
-                    contentDescription = "Who saw this",
+                    contentDescription = "Who saw each update",
                     tint = extra.textMuted,
                     modifier = Modifier.size(14.dp)
                 )
@@ -568,6 +818,24 @@ private fun fontOf(style: String?): FontFamily = when (style) {
     else -> FontFamily.SansSerif
 }
 
+/**
+ * What was being written when the composer was closed by accident.
+ *
+ * A status is written in a hurry — a call comes in, the screen turns off, the gallery opens and
+ * Android kills the activity — and losing three lines of text to that is not acceptable. The
+ * draft lives for as long as the app does (a picked photo is already in memory, so keeping it
+ * costs nothing) and is cleared the moment the status is posted or deliberately thrown away.
+ */
+private object StatusDraft {
+    var text: String = ""
+    var media: PickedStatusMedia? = null
+
+    fun clear() {
+        text = ""
+        media = null
+    }
+}
+
 /** A picked photo or video, already read into memory and ready to upload. */
 private data class PickedStatusMedia(
     val bytes: ByteArray,
@@ -575,7 +843,9 @@ private data class PickedStatusMedia(
     val fileName: String,
     val isVideo: Boolean,
     val durationMs: Long,
-    val preview: ImageBitmap?
+    val preview: ImageBitmap?,
+    /** Small JPEG sent as `thumbnail_url`, so viewers see the picture or a video frame at once. */
+    val thumbnailBytes: ByteArray? = null
 )
 
 /**
@@ -601,19 +871,20 @@ private fun StatusComposer(
         fileName: String,
         durationMs: Long,
         privacy: String,
-        audienceIds: List<String>
+        audienceIds: List<String>,
+        thumbnailBytes: ByteArray?
     ) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(StatusDraft.text) }
     var background by remember { mutableStateOf(TEXT_BACKGROUNDS.first().first) }
     var font by remember { mutableStateOf(TEXT_FONTS.first().first) }
     // Default every story to friends; custom lists apply only to this update.
     var privacy by remember { mutableStateOf("contacts") }
     var audienceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showAudiencePicker by remember { mutableStateOf(false) }
-    var media by remember { mutableStateOf<PickedStatusMedia?>(null) }
+    var media by remember { mutableStateOf(StatusDraft.media) }
     var preparing by remember { mutableStateOf(false) }
     var cameraTarget by remember { mutableStateOf<Uri?>(null) }
 
@@ -641,7 +912,10 @@ private fun StatusComposer(
                             fileName = "status.mp4",
                             isVideo = true,
                             durationMs = duration,
-                            preview = videoFrame(context, uri)
+                            preview = videoFrame(context, uri),
+                            // The first frame doubles as the poster every viewer sees while the
+                            // clip streams in — exactly what WhatsApp does with a video status.
+                            thumbnailBytes = MediaPreparer.videoPoster(context, uri)
                         )
                     } else {
                         // Photos take the same path a chat photo does: downscaled, EXIF
@@ -659,7 +933,9 @@ private fun StatusComposer(
                             durationMs = 0L,
                             preview = android.graphics.BitmapFactory
                                 .decodeByteArray(bytes, 0, bytes.size)
-                                ?.asImageBitmap()
+                                ?.asImageBitmap(),
+                            // MediaPreparer already made one for the chat path; reuse it.
+                            thumbnailBytes = preparedImage?.thumbnail
                         )
                     }
                 }.getOrNull()
@@ -668,6 +944,8 @@ private fun StatusComposer(
             if (prepared == null) {
                 NcToaster.show("That file is too large to post as a status")
             } else {
+                StatusDraft.text = text
+                StatusDraft.media = prepared
                 media = prepared
             }
         }
@@ -711,6 +989,13 @@ private fun StatusComposer(
         }
     }
 
+    // “Camera” from the “+” sheet shoots straight away, once the camera launcher exists.
+    // Keyed on the composition, not on [initialMediaKind]: a captured photo is read back
+    // asynchronously, long after this effect has returned.
+    LaunchedEffect(Unit) {
+        if (initialMediaKind == "camera") takePhoto()
+    }
+
     /*
      * Success is "busy, and then not busy without a failure": the repository has no separate
      * success event, and inventing one only to close a screen would be another thing to keep in
@@ -723,6 +1008,7 @@ private fun StatusComposer(
             is StatusPost.Busy -> wasBusy = true
             is StatusPost.Idle -> if (wasBusy) {
                 wasBusy = false
+                StatusDraft.clear()
                 onClose()
             }
             is StatusPost.Failed -> wasBusy = false
@@ -734,7 +1020,15 @@ private fun StatusComposer(
             .fillMaxSize()
             .background(Color(0xFF0B1120))
     ) {
-        Column(modifier = Modifier.fillMaxSize().padding(NcSpace.lg)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(NcSpace.lg)
+                // A status is written on phones as small as 5 inches: with the privacy row,
+                // the preview, the caption, the colours, the fonts and the post button, the
+                // composer is taller than some screens — so it scrolls instead of clipping.
+                .verticalScroll(rememberScrollState())
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -746,7 +1040,10 @@ private fun StatusComposer(
                         .size(36.dp)
                         .clip(CircleShape)
                         .background(Color(0x22FFFFFF))
-                        .clickable(enabled = !busy, onClick = onClose),
+                        .clickable(enabled = !busy) {
+                            StatusDraft.clear()
+                            onClose()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -756,15 +1053,27 @@ private fun StatusComposer(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                Text(
-                    text = "New status",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .padding(start = NcSpace.sm)
-                )
+                ) {
+                    Text(
+                        text = "New status",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = when {
+                            media?.isVideo == true -> "Video"
+                            media != null -> "Photo"
+                            else -> "Text"
+                        },
+                        color = Color(0x99FFFFFF),
+                        fontSize = 11.sp
+                    )
+                }
                 val canPost = !busy && !preparing && (media != null || text.isNotBlank())
                 Box(
                     modifier = Modifier
@@ -789,7 +1098,8 @@ private fun StatusComposer(
                                     picked.fileName,
                                     picked.durationMs,
                                     privacy,
-                                    audienceIds.toList()
+                                    audienceIds.toList(),
+                                    picked.thumbnailBytes
                                 )
                             }
                         }
@@ -831,11 +1141,29 @@ private fun StatusComposer(
                 )
             }
             if (showAudiencePicker) {
-                AlertDialog(
+                Dialog(
                     onDismissRequest = { showAudiencePicker = false },
-                    title = { Text("Status privacy") },
-                    text = {
-                        Column {
+                    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+                ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF111827))
+                ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 560.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(NcSpace.lg)
+                ) {
+                            Text(
+                                "Who can see this status",
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                             Text("Choose who can see this status", color = NcTheme.extra.textSecondary)
                             listOf(
                                 "contacts" to "All friends",
@@ -873,22 +1201,41 @@ private fun StatusComposer(
                                     }
                                 }
                             }
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(
-                            onClick = { showAudiencePicker = false },
-                            enabled = privacy == "contacts" || audienceIds.isNotEmpty()
-                        ) { Text("Done") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = {
-                            privacy = "contacts"
-                            audienceIds = emptySet()
-                            showAudiencePicker = false
-                        }) { Text("Cancel") }
-                    }
-                )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = NcSpace.sm),
+                                horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        privacy = "contacts"
+                                        audienceIds = emptySet()
+                                        showAudiencePicker = false
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Cancel", color = NcTheme.extra.textSecondary) }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (privacy == "contacts" || audienceIds.isNotEmpty()) {
+                                                Brush.linearGradient(NcTheme.extra.brandGradient)
+                                            } else {
+                                                Brush.linearGradient(listOf(Color(0x33FFFFFF), Color(0x33FFFFFF)))
+                                            }
+                                        )
+                                        .clickable(enabled = privacy == "contacts" || audienceIds.isNotEmpty()) {
+                                            showAudiencePicker = false
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) { Text("Done", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                            }
+                }
+                }
+                }
             }
             Text(
                 text = "You can change the audience for each status.",
@@ -901,7 +1248,7 @@ private fun StatusComposer(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .heightIn(min = 240.dp, max = 420.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(
                         if (media == null) {
@@ -916,7 +1263,12 @@ private fun StatusComposer(
                 if (picked == null) {
                     BasicTextField(
                         value = text,
-                        onValueChange = { text = it },
+                        onValueChange = {
+                            if (it.length <= MAX_STATUS_TEXT) {
+                                text = it
+                                StatusDraft.text = it
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = NcSpace.lg),
@@ -951,6 +1303,27 @@ private fun StatusComposer(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
+                    // The kind of the pick, so the author can see at a glance what will post.
+                    Text(
+                        text = buildString {
+                            append(if (picked.isVideo) "Video" else "Photo")
+                            if (picked.isVideo && picked.durationMs > 0) {
+                                append(" · ")
+                                append(formatDuration(picked.durationMs))
+                            }
+                            val sizeMb = picked.bytes.size / (1024 * 1024.0)
+                            if (sizeMb >= 0.1) append(" · %.1f MB".format(sizeMb))
+                        },
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(NcSpace.sm)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x99000000))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
                     if (picked.isVideo) {
                         Box(
                             modifier = Modifier
@@ -966,17 +1339,27 @@ private fun StatusComposer(
                                 modifier = Modifier.size(32.dp)
                             )
                         }
-                        Text(
-                            text = "Video · ${formatDuration(picked.durationMs)}",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(NcSpace.sm)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0x88000000))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                    }
+                    // Picking the wrong photo by accident is common; taking it off must not mean
+                    // throwing away the caption with it, so the pick is dropped on its own.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(NcSpace.sm)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x99000000))
+                            .clickable(enabled = !busy) {
+                                media = null
+                                StatusDraft.media = null
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove the chosen ${if (picked.isVideo) "video" else "photo"}",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -986,7 +1369,12 @@ private fun StatusComposer(
             if (media != null) {
                 BasicTextField(
                     value = text,
-                    onValueChange = { text = it },
+                    onValueChange = {
+                        if (it.length <= MAX_STATUS_TEXT) {
+                            text = it
+                            StatusDraft.text = it
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = NcSpace.sm)
@@ -1050,22 +1438,6 @@ private fun StatusComposer(
                         )
                     }
                 }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = NcSpace.md),
-                    horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
-                ) {
-                    TextButton(
-                        onClick = {
-                            media = null
-                            onClearPostError()
-                        }
-                    ) {
-                        Text("Remove", color = Color(0xFFFCA5A5), fontSize = 13.sp)
-                    }
-                }
             }
 
             Row(
@@ -1079,11 +1451,11 @@ private fun StatusComposer(
                     icon = Icons.Rounded.CameraAlt,
                     label = "Camera",
                     enabled = !busy,
-                    onClick = { media = null; takePhoto() }
+                    onClick = { takePhoto() }
                 )
                 ComposerAction(
                     icon = Icons.Rounded.Collections,
-                    label = "Gallery",
+                    label = if (media == null) "Gallery" else "Change",
                     enabled = !busy,
                     onClick = {
                         galleryPicker.launch(
@@ -1093,6 +1465,17 @@ private fun StatusComposer(
                         )
                     }
                 )
+                if (media != null) {
+                    ComposerAction(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "Remove",
+                        enabled = !busy,
+                        onClick = {
+                            media = null
+                            StatusDraft.media = null
+                        }
+                    )
+                }
                 Spacer(modifier = Modifier.weight(1f))
                 if (preparing) {
                     CircularProgressIndicator(
@@ -1213,8 +1596,11 @@ private fun ComposerAction(
 
 // ------------------------------------------------------------------- helpers
 
-/** Status media is capped: 24 MB of video is already a long story, and 96 MB is a bug. */
+/** Status media is capped: a long story, not a film. */
 private const val MAX_STATUS_BYTES = 48 * 1024 * 1024
+
+/** A status caption is short by design; this is WhatsApp's own ceiling. */
+private const val MAX_STATUS_TEXT = 700
 
 private fun videoDurationMs(context: android.content.Context, uri: Uri): Long = runCatching {
     val retriever = android.media.MediaMetadataRetriever()
@@ -1242,7 +1628,7 @@ internal fun formatDuration(ms: Long): String {
 
 /** Who watched one of my updates, newest first (`GET /status/:id/views`). */
 @Composable
-private fun StatusViewersDialog(
+internal fun StatusViewersDialog(
     count: Int,
     viewers: List<StatusViewer>,
     onDismiss: () -> Unit

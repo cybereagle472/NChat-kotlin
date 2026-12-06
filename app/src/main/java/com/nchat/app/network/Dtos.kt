@@ -201,6 +201,8 @@ data class PollDto(
     @SerialName("allow_multiple") val allowMultiple: Boolean = false,
     @SerialName("closed_at") val closedAt: String? = null,
     @SerialName("created_at") val createdAt: String = "",
+    @SerialName("e2ee_enabled") val e2eeEnabled: Boolean = false,
+    @SerialName("e2ee_key_id") val e2eeKeyId: String? = null,
 )
 
 @Serializable
@@ -264,6 +266,8 @@ data class StatusDto(
     @SerialName("expires_at") val expiresAt: String = "",
     @SerialName("view_count") val viewCount: Int = 0,
     @SerialName("viewed_by_me") val viewedByMe: Boolean = false,
+    @SerialName("e2ee_payload") val e2eePayload: String? = null,
+    @SerialName("e2ee_key_id") val e2eeKeyId: String? = null,
     // `GET /status/feed` flattens the author onto the row instead of nesting a profile.
     @SerialName("full_name") val fullName: String? = null,
     val username: String? = null,
@@ -313,6 +317,8 @@ data class CallDto(
      */
     @SerialName("offer_sdp") val offerSdp: kotlinx.serialization.json.JsonElement? = null,
     @SerialName("answer_sdp") val answerSdp: kotlinx.serialization.json.JsonElement? = null,
+    @SerialName("e2ee_offer") val e2eeOffer: String? = null,
+    @SerialName("e2ee_answer") val e2eeAnswer: String? = null,
     @SerialName("caller_profile") val callerProfile: UserDto? = null,
     @SerialName("receiver_profile") val receiverProfile: UserDto? = null,
     @SerialName("other_profile") val otherProfile: UserDto? = null,
@@ -509,3 +515,25 @@ data class KeyStatusDto(
     val remaining: Int = 0,
     @SerialName("identity_public_key") val identityPublicKey: String? = null,
 )
+
+// ── Remaining E2EE surfaces (profile, status, poll, calls SFrame) ──────────────
+
+@Serializable
+data class EnvelopeDto(
+    val envelope: String = "",
+    @SerialName("recipient_identity_key") val recipientIdentityKey: String? = null,
+    @SerialName("owner_id") val ownerId: String? = null,
+    @SerialName("status_id") val statusId: String? = null,
+    @SerialName("poll_id") val pollId: String? = null,
+)
+
+@Serializable
+data class StatusKeysEnvelope(val keys: List<StatusKeyDto> = emptyList())
+@Serializable
+data class StatusKeyDto(@SerialName("status_id") val statusId: String = "", val envelope: String = "")
+@Serializable
+data class CallKeysEnvelope(val keys: List<CallKeyDto> = emptyList())
+@Serializable
+data class CallKeyDto(@SerialName("sender_id") val senderId: String = "", val envelope: String = "")
+@Serializable
+data class E2eeStatusPayloadDto(@SerialName("e2ee_payload") val e2eePayload: String? = null, @SerialName("e2ee_key_id") val e2eeKeyId: String? = null)

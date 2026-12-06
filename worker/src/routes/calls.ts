@@ -68,7 +68,11 @@ calls.get('/turn-credentials', async (c) => {
 
 calls.post('/', limitContact, async (c) => {
   const userId = c.get('userId');
-  const { receiver_id, call_type, offer_sdp } = await c.req.json().catch(() => ({}));
+  const body = await c.req.json().catch(() => ({}));
+  const receiver_id = body.receiver_id as string;
+  const call_type = body.call_type as string;
+  const offer_sdp = body.offer_sdp;
+  const e2ee_offer = typeof body.e2ee_offer === 'string' ? body.e2ee_offer : null;
   if (typeof receiver_id !== 'string' || !receiver_id || typeof call_type !== 'string' || !call_type) return c.json({ error: 'receiver_id and call_type are required' }, 400);
   if (call_type !== 'audio' && call_type !== 'video') return c.json({ error: 'call_type must be audio or video' }, 400);
   if (receiver_id === userId) return c.json({ error: 'Cannot call yourself' }, 400);
@@ -124,18 +128,24 @@ calls.post('/', limitContact, async (c) => {
   //   screen meanwhile, exactly like WhatsApp. A waiting row never counts as
   //   busy for anyone, and history hides it until it resolves.
   const rowStatus = reason === 'ringing' ? 'ringing' : reason === 'busy' ? 'busy' : 'waiting';
-  const inserted = await c.env.DB.prepare(
-    `INSERT INTO calls (id, caller_id, receiver_id, call_type, status, offer_sdp, created_at, ended_at)
-     SELECT ?1, ?2, ?3, ?4, ?7, ?5, ?6, ?8
-     WHERE NOT EXISTS (SELECT 1 FROM blocked_users WHERE (user_id = ?2 AND blocked_user_id = ?3) OR (user_id = ?3 AND blocked_user_id = ?2))
-       AND EXISTS (SELECT 1 FROM users WHERE id = ?3)`
-  )
-    .bind(
-      id, userId, receiver_id, call_type,
-      offer_sdp ? JSON.stringify(offer_sdp) : null, created_at,
-      rowStatus, reason === 'ringing' || reason === 'offline' ? null : created_at,
-    )
-    .run();
+  // Try E2EE offer column first (0018), fallback to legacy
+  let inserted;
+  try {
+    await c.env.DB.prepare('SELECT e2ee_offer FROM calls LIMIT 1').first();
+    inserted = await c.env.DB.prepare(
+      `INSERT INTO calls (id, caller_id, receiver_id, call_type, status, offer_sdp, e2ee_offer, created_at, ended_at)
+       SELECT ?1, ?2, ?3, ?4, ?7, ?5, ?9, ?6, ?8
+       WHERE NOT EXISTS (SELECT 1 FROM blocked_users WHERE (user_id = ?2 AND blocked_user_id = ?3) OR (user_id = ?3 AND blocked_user_id = ?2))
+         AND EXISTS (SELECT 1 FROM users WHERE id = ?3)`
+    ).bind(id, userId, receiver_id, call_type, offer_sdp ? JSON.stringify(offer_sdp) : null, created_at, rowStatus, reason === 'ringing' || reason === 'offline' ? null : created_at, e2ee_offer).run();
+  } catch {
+    inserted = await c.env.DB.prepare(
+      `INSERT INTO calls (id, caller_id, receiver_id, call_type, status, offer_sdp, created_at, ended_at)
+       SELECT ?1, ?2, ?3, ?4, ?7, ?5, ?6, ?8
+       WHERE NOT EXISTS (SELECT 1 FROM blocked_users WHERE (user_id = ?2 AND blocked_user_id = ?3) OR (user_id = ?3 AND blocked_user_id = ?2))
+         AND EXISTS (SELECT 1 FROM users WHERE id = ?3)`
+    ).bind(id, userId, receiver_id, call_type, offer_sdp ? JSON.stringify(offer_sdp) : null, created_at, rowStatus, reason === 'ringing' || reason === 'offline' ? null : created_at).run();
+  }
   if (!inserted.meta.changes) {
     const receiver = await c.env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(receiver_id).first();
     return receiver
@@ -154,7 +164,7 @@ calls.post('/', limitContact, async (c) => {
     const callerProfile = await callerProfileFor(c.env, userId, receiver_id);
     await broadcastToRoom(c.env, userRoomId(receiver_id), {
       type: 'call:incoming',
-      call: { id, caller_id: userId, receiver_id, call_type, status: 'ringing', created_at, offer_sdp, caller_profile: callerProfile },
+      call: { id, caller_id: userId, receiver_id, call_type, status: 'ringing', created_at, offer_sdp, e2ee_offer, caller_profile: callerProfile },
     });
   }
 
@@ -184,17 +194,25 @@ calls.post('/:id/signal', limitSignal, async (c) => {
 calls.post('/:id/answer', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
-  const { answer_sdp } = await c.req.json().catch(() => ({}));
+  const body = await c.req.json().catch(() => ({}));
+  const answer_sdp = body.answer_sdp;
+  const e2ee_answer = typeof body.e2ee_answer === 'string' ? body.e2ee_answer : null;
   const call = await getCallOr404(c.env, id);
   if (!call) return c.json({ error: 'Call not found' }, 404);
   if (call.receiver_id !== userId) return c.json({ error: 'Only the callee can answer' }, 403);
   if (call.status !== 'ringing') return c.json({ error: 'Call is no longer ringing' }, 409);
 
-  const answered = await c.env.DB.prepare("UPDATE calls SET status = 'answered', answer_sdp = ? WHERE id = ? AND receiver_id = ? AND status = 'ringing' AND ended_at IS NULL")
-    .bind(JSON.stringify(answer_sdp ?? null), id, userId)
-    .run();
+  let answered;
+  try {
+    await c.env.DB.prepare('SELECT e2ee_answer FROM calls LIMIT 1').first();
+    answered = await c.env.DB.prepare("UPDATE calls SET status = 'answered', answer_sdp = ?, e2ee_answer = ? WHERE id = ? AND receiver_id = ? AND status = 'ringing' AND ended_at IS NULL")
+      .bind(JSON.stringify(answer_sdp ?? null), e2ee_answer, id, userId).run();
+  } catch {
+    answered = await c.env.DB.prepare("UPDATE calls SET status = 'answered', answer_sdp = ? WHERE id = ? AND receiver_id = ? AND status = 'ringing' AND ended_at IS NULL")
+      .bind(JSON.stringify(answer_sdp ?? null), id, userId).run();
+  }
   if (!answered.meta.changes) return c.json({ error: 'Call is no longer ringing' }, 409);
-  await broadcastToRoom(c.env, userRoomId(call.caller_id), { type: 'call:answered', callId: id, answer_sdp });
+  await broadcastToRoom(c.env, userRoomId(call.caller_id), { type: 'call:answered', callId: id, answer_sdp, e2ee_answer });
   return c.json({ success: true });
 });
 
