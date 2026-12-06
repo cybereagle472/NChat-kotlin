@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -1339,6 +1340,28 @@ private fun StatusComposer(
                             )
                         }
                     }
+                    // Picking the wrong photo by accident is common; taking it off must not mean
+                    // throwing away the caption with it, so the pick is dropped on its own.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(NcSpace.sm)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x99000000))
+                            .clickable(enabled = !busy) {
+                                media = null
+                                StatusDraft.media = null
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove the chosen ${if (picked.isVideo) "video" else "photo"}",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 
@@ -1442,6 +1465,17 @@ private fun StatusComposer(
                         )
                     }
                 )
+                if (media != null) {
+                    ComposerAction(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "Remove",
+                        enabled = !busy,
+                        onClick = {
+                            media = null
+                            StatusDraft.media = null
+                        }
+                    )
+                }
                 Spacer(modifier = Modifier.weight(1f))
                 if (preparing) {
                     CircularProgressIndicator(
