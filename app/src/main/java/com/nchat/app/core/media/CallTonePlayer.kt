@@ -7,7 +7,7 @@ import android.media.RingtoneManager
 import com.nchat.app.core.diagnostics.CallTrace
 
 /**
- * The three tones of a call being placed: ringing, busy, offline.
+ * The three tones of a call being placed: ringing, busy, calling.
  *
  * The owner's decision of 2026-12-03: **all three loop for as long as their state lasts**, and stop
  * the moment the state changes. So this is one player, replaced rather than layered — starting a
@@ -15,7 +15,7 @@ import com.nchat.app.core.diagnostics.CallTrace
  *
  * The sounds live in `res/raw` under the names the owner gave them:
  * `ringingcall` (their phone is ringing), `busyline` (they are on another call),
- * `callingtone` (they are not reachable). They are looked up **by name**, not through `R`, so a
+ * `callingtone` (the other side is still offline — the "Calling…" wait). They are looked up **by name**, not through `R`, so a
  * build that does not carry them yet plays silence instead of failing to compile — and dropping the
  * files in later needs no code at all. Missing is a trace line, never an exception.
  */
@@ -28,8 +28,8 @@ object CallTonePlayer {
         /** The other side is on another call. */
         Busy("busyline"),
 
-        /** The other side cannot be reached. */
-        Unreachable("callingtone")
+        /** The other side has not come online yet: the "Calling…" wait tone. */
+        Calling("callingtone")
     }
 
     private var player: MediaPlayer? = null

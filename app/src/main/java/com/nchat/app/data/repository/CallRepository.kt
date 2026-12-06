@@ -851,7 +851,7 @@ class RemoteCallRepository(
              * screen — until the user hangs up himself, the way a telephone busy line behaves
              * (owner decision 2026-12-05, superseding the Dec-03 auto-close after one tone).
              * `offline`: the server has parked the call as `waiting`; this screen says only
-             * "Calling…" in silence (the WhatsApp shape, owner follow-up 2026-12-05) and
+             * "Calling…" with the calling tone looping (owner follow-up 2026-12-05) and
              * stays until the user hangs up or the callee comes online — the server then
              * flips the call to ringing and the `call:ringing` event starts the ringback
              * and the ring clock from that moment.
@@ -868,9 +868,11 @@ class RemoteCallRepository(
                 }
 
                 "offline" -> {
-                    // Parked server-side as `waiting`: silent "Calling…" until they come
-                    // online (then `call:ringing` starts the ring), or the user hangs up here.
+                    // Parked server-side as `waiting`: "Calling…" with the calling tone
+                    // looping until they come online (`call:ringing` swaps it for the
+                    // ringback), the line turns busy, or the user hangs up here.
                     com.nchat.app.core.diagnostics.CallTrace.step("dial: offline — calling, waiting for them to come online")
+                    com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Calling)
                     _active.value = _active.value?.copy(note = "Calling…", awaitingCallee = true, alertNote = false)
                     return@safeCallLaunch
                 }
@@ -2026,6 +2028,8 @@ class RemoteCallRepository(
                 if (current != null && (id == null || current.id == id)) {
                     terminated = true
                     stopTimeouts()
+                    // Whatever tone is sounding (calling, ringback, busy) ends with the call.
+                    com.nchat.app.core.media.CallTonePlayer.stop()
                     closeMedia()
                     _active.value = current.copy(
                         state = CallState.Ended,

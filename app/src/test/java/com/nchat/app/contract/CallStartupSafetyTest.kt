@@ -339,6 +339,7 @@ class CallStartupSafetyTest {
         // Offline is no longer an error message: a silent "Calling…" wait that becomes
         // ringing the moment the callee comes online (owner follow-up 2026-12-05).
         assertTrue("offline waits as Calling", repo.contains("awaitingCallee = true"))
+        assertTrue("with the calling tone looping", repo.contains("CallTonePlayer.Tone.Calling"))
         assertTrue(repo.contains("\"Calling…\""))
         assertFalse("the long unreachable text is gone", repo.contains("They're not reachable right now"))
         assertTrue("callee-online starts the ringback", repo.contains("\"call:ringing\""))
