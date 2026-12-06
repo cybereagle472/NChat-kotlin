@@ -660,15 +660,19 @@ object MediaFiles {
         }
     }
 
-    /** `bytes 0-1048575/12345` → 12345; `*` or malformed → null. */
-    private fun parseContentRangeTotal(header: String?): Long? =
-        parseContentRange(header)?.third
+    /** `bytes 0-1048575/12345` or `bytes */12345` → 12345; `*` or malformed → null. */
+    private fun parseContentRangeTotal(header: String?): Long? {
+        val total = header?.substringAfterLast('/')?.trim() ?: return null
+        if (total == "*") return null
+        return total.toLongOrNull()
+    }
 
-    /** `bytes 0-1048575/12345` → (0, 1048575, 12345); anything unreadable → null. */
+    /** `bytes 0-1048575/12345` → (0, 1048575, 12345); `bytes */12345` → (-1, -1, 12345). */
     private fun parseContentRange(header: String?): Triple<Long, Long, Long>? {
         val value = header?.trim()?.removePrefix("bytes")?.trim() ?: return null
-        val range = value.substringBefore('/').trim()
         val total = value.substringAfter('/', "").trim().toLongOrNull() ?: return null
+        val range = value.substringBefore('/').trim()
+        if (range == "*") return Triple(-1, -1, total)
         val from = range.substringBefore('-').trim().toLongOrNull() ?: return null
         val to = range.substringAfter('-', "").trim().toLongOrNull() ?: return null
         if (from < 0 || to < from) return null

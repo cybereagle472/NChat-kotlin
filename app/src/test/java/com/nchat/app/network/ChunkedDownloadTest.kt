@@ -87,7 +87,7 @@ class ChunkedDownloadTest {
         }
         val useRange = !ignoreRanges && start != null && start < total
         if (!ignoreRanges && start != null && start >= total && total > 0) {
-            output.writeHead(416, emptyMap(), 0)
+            output.writeHead(416, mapOf("Content-Range" to "bytes */$total"), 0)
             return
         }
         val from = if (useRange) start!! else 0

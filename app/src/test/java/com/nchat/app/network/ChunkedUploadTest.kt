@@ -129,7 +129,7 @@ class ChunkedUploadTest {
     @Test
     fun aResentFileContinuesFromTheServersParts() = runBlocking {
         val server = FakeServer()
-        val payload = bytes(CHUNKED_UPLOAD_THRESHOLD_BYTES + 4 * 1024)
+        val payload = bytes(4 * CHUNKED_UPLOAD_THRESHOLD_BYTES)
         // The first attempt got two parts in, then the connection died for good.
         server.parts[1] = payload.copyOfRange(0, CHUNKED_UPLOAD_THRESHOLD_BYTES)
         server.parts[2] = payload.copyOfRange(CHUNKED_UPLOAD_THRESHOLD_BYTES, 2 * CHUNKED_UPLOAD_THRESHOLD_BYTES)

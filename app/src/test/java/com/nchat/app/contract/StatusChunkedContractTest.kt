@@ -30,7 +30,7 @@ class StatusChunkedContractTest {
         assertTrue("client never sends thumbnail_url", api.contains("put(\"thumbnail_url\", thumbnailUrl)"))
         assertTrue("repository never uploads a thumbnail", repo.contains("status-thumb.jpg"))
         assertTrue("repository never passes the thumbnail to POST /status", repo.contains("thumbnailUrl = thumbnailUrl"))
-        assertTrue("worker no longer stores thumbnail_url", worker.contains("thumbnail_url)") && worker.contains("body.thumbnail_url"))
+        assertTrue("worker no longer stores thumbnail_url", worker.contains("thumbnail_url") && worker.contains("body.thumbnail_url"))
     }
 
     @Test

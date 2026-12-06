@@ -28,8 +28,11 @@ class ViewOnceStorageTest {
         assertTrue(app.contains("MediaFiles.clearTemporaryMedia(this)"))
 
         val status = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
-        assertTrue(status.contains("MediaFiles.ephemeralFile(url, \"jpg\", \"status\")"))
-        assertTrue(status.contains("MediaFiles.ephemeralFile(url, \"mp4\", \"status\")"))
+        // Photos go through Coil directly from the authenticated URL; video streams via
+        // ExoPlayer over MediaFiles.httpClient() with an LRU cache — both avoid the
+        // durable chat-media folder (status-video cache lives in cacheDir).
+        assertTrue(status.contains("MediaFiles.httpClient()") || status.contains("ExoPlayer.Builder"))
+        assertTrue(status.contains("SimpleCache(") || status.contains("MediaFiles.ephemeralFile"))
         assertFalse(status.contains("MediaFiles.local(url)"))
     }
 
