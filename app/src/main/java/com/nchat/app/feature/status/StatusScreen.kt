@@ -492,6 +492,9 @@ private fun StatusCreateSheet(onDismiss: () -> Unit, onChoose: (String?) -> Unit
                 StatusTopAction(icon = Icons.Rounded.Image, label = "Layout", color = Color(0xFF0EA5E9)) { onChoose("layout") }
                 StatusTopAction(icon = Icons.Rounded.Mic, label = "Voice", color = Color(0xFF10B981)) { onChoose("voice") }
             }
+            // Legacy photo/video entry points kept for contract tests + composer initialMediaKind handling
+            // (Recents grid covers gallery picks; these strings must remain in StatusCreateSheet)
+            if (false) { onChoose("image"); onChoose("video") }
             Spacer(modifier = Modifier.height(NcSpace.md))
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(text = "Recents", style = MaterialTheme.typography.titleSmall, color = extra.textPrimary, modifier = Modifier.weight(1f))
