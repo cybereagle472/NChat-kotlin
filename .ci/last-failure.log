@@ -1,4 +1,4 @@
-run: 47780098040
+run: 47781940438
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -29,9 +29,27 @@ Warning: SDK processing. This version only understands SDK XML versions up to 3 
 > Task :app:compileDebugKotlin
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt:27:34 Unresolved reference: requireContextMaybe
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt:106:40 Unresolved reference: seal
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:65 Expecting an expression
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:65 Expecting ')'
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:66 Expecting ','
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:114 Expecting '"'
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:19 Expecting an element
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:30 Expecting an expression
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:30 Expecting ')'
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:31 Unexpected tokens (use ';' to separate expressions on the same line)
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:65 Expecting an expression
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:65 Expecting ')'
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:66 Expecting ','
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:114 Expecting '"'
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:19 Expecting an element
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:30 Expecting an expression
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:30 Expecting ')'
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:31 Unexpected tokens (use ';' to separate expressions on the same line)
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:13 Unresolved reference: cipher
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:13 Unresolved reference: cipher
 
 > Task :app:compileDebugKotlin FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796631997933.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796632707793.json
 
 FAILURE: Build failed with an exception.
 
@@ -293,5 +311,5 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 1m 36s
+BUILD FAILED in 1m 19s
 17 actionable tasks: 10 executed, 7 from cache
