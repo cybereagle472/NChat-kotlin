@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,7 +32,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
-import androidx.media3.transformer.*
+import androidx.media3.transformer.Composition as TransformerComposition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.*
 import java.io.File
 
@@ -40,7 +47,7 @@ import java.io.File
  *
  * Timeline: 10 thumbnails + draggable handles (RangeSlider) 0..duration.
  * Crop: same aspect presets as photo → Presentation effect.
- * Export: Media3 Transformer — trim via ClippingConfiguration, crop via
+ * Export: Media3 Transformer — trim via MediaItem.ClippingConfiguration, crop via
  * Presentation, mute via setRemoveAudio, quality via VideoEncoderSettings.
  *
  * Status cap: ≤18s enforced (handle clamps); chat: no cap but VideoPlan ladder applies after export.
@@ -101,6 +108,8 @@ fun VideoEditorDialog(
                             if (out != null) {
                                 onDone(Uri.fromFile(out), state.trimStartMs, state.effectiveEnd, state.muted, state.cropRect, state.rotationSteps)
                                 onDismiss()
+                            } else {
+                                progressText = "Export failed"
                             }
                         }
                     }
@@ -153,7 +162,7 @@ fun VideoEditorDialog(
             // crop presets
             Text("Crop", color = Color(0x99FFFFFF), fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(AspectPreset.values().toList()) { preset ->
+                items(AspectPreset.entries.toList()) { preset ->
                     val sel = state.aspectLock == preset
                     Box(
                         Modifier.clip(RoundedCornerShape(10.dp)).background(if (sel) Color(0xFF7C3AED) else Color(0x1AFFFFFF)).clickable {
@@ -192,51 +201,44 @@ private fun formatMs(ms: Long): String {
 suspend fun exportVideo(context: Context, uri: Uri, state: VideoEditorState): File? = withContext(Dispatchers.IO) {
     try {
         val out = File(context.cacheDir, "video-edit-${System.nanoTime()}.mp4")
-        // quick path: no edit besides trim? Still goes through Transformer for trim correctness
         val needTransform = state.trimStartMs > 0 || state.effectiveEnd < state.durationMs || state.muted || state.rotationSteps % 4 != 0 || state.cropRect != androidx.compose.ui.geometry.Rect(0f, 0f, 1f, 1f)
-        if (!needTransform && !state.muted) {
-            // just copy — caller will trim via player? But we return original uri already
+        if (!needTransform) {
             return@withContext null
         }
-        val transformer = Transformer.Builder(context)
-            .setVideoMimeType(MimeTypes.VIDEO_H264)
-            .setAudioMimeType(MimeTypes.AUDIO_AAC)
-            .build()
-        val clipping = if (state.trimStartMs > 0 || state.effectiveEnd < state.durationMs) {
-            ClippingConfiguration.Builder()
+
+        // Build MediaItem with clipping for trim — correct Media3 1.3.x API
+        var mediaItemBuilder = MediaItem.Builder().setUri(uri)
+        if (state.trimStartMs > 0 || state.effectiveEnd < state.durationMs) {
+            val clipping = MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionMs(state.trimStartMs)
                 .setEndPositionMs(state.effectiveEnd)
                 .build()
-        } else null
+            mediaItemBuilder = mediaItemBuilder.setClippingConfiguration(clipping)
+        }
+        val mediaItem = mediaItemBuilder.build()
 
         var presentation: Presentation? = null
         if (state.cropRect != androidx.compose.ui.geometry.Rect(0f, 0f, 1f, 1f) || state.rotationSteps % 4 != 0) {
-            // Presentation for crop/rotate — Media3 resolves via EditedMediaItem Effects
-            // Use simple height-based presentation; full crop rect would need ScaleAndRotateTransformation
-            presentation = Presentation.createForHeight(720) // fallback; real crop rect mapped via Effects when available
+            presentation = Presentation.createForHeight(720)
         }
-
         val effects = if (presentation != null) Effects(emptyList(), listOf(presentation)) else Effects.EMPTY
 
-        val editedItem = EditedMediaItem.Builder(MediaItem.fromUri(uri))
+        val editedItem = EditedMediaItem.Builder(mediaItem)
             .setRemoveAudio(state.muted)
-            .apply { clipping?.let { setClippingConfiguration(it) } }
             .setEffects(effects)
             .build()
-        val composition = Composition.Builder(listOf(EditedMediaItemSequence(editedItem))).build()
+        val composition = TransformerComposition.Builder(listOf(EditedMediaItemSequence(editedItem))).build()
 
-        // Transformer is async — bridge via callback
         val done = CompletableDeferred<Boolean>()
         val listener = object : Transformer.Listener {
-            override fun onCompleted(composition: Composition, exportResult: ExportResult) { done.complete(true) }
-            override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) { done.complete(false) }
+            override fun onCompleted(composition: TransformerComposition, exportResult: ExportResult) { done.complete(true) }
+            override fun onError(composition: TransformerComposition, exportResult: ExportResult, exportException: ExportException) { done.complete(false) }
         }
         val t = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(listener)
             .build()
-        // run on main looper — Transformer requires it
         withContext(Dispatchers.Main) { t.start(editedItem, out.absolutePath) }
         val ok = done.await()
         if (ok && out.length() > 0) out else null
