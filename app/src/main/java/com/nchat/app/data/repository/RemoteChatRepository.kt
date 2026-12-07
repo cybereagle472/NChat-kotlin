@@ -2549,26 +2549,43 @@ class RemoteChatRepository(
         allowMultiple: Boolean
     ): Result<Poll> = runCatching {
         val chatType = if (isGroup(chatId)) "group" else "dm"
-        // Try E2EE poll first: per-poll key encrypted for participants
         val e2eeKey = com.nchat.app.network.E2eePoll.newKey()
-        val e2eeKeyId = com.nchat.app.network.encodeBase64(e2eeKey).take(24).replace("/","_").replace("+","-")
+        val e2eeKeyId = com.nchat.app.network.encodeBase64(e2eeKey).take(32).replace("/","_").replace("+","-")
+        val cleanQ = question.trim()
+        val cleanOpts = options.map { it.trim() }.filter { it.isNotEmpty() }
         val env = try {
-            val e2eeEnv = api.createE2eePoll(chatType, chatId, question.trim(), options.map { it.trim() }.filter { it.isNotEmpty() }, allowMultiple, e2eeKeyId)
-            pollKeyCache[e2eeEnv.poll?.id ?: e2eeKeyId] = e2eeKey
+            val e2eeEnv = api.createE2eePoll(chatType, chatId, cleanQ, cleanOpts, allowMultiple, e2eeKeyId)
+            val pid = e2eeEnv.poll?.id ?: e2eeKeyId
+            pollKeyCache[pid] = e2eeKey
+            com.nchat.app.network.E2eeResourceKeys.putPoll(pid, e2eeKey)
+            // Distribute to participants: DM peer or group members
+            val recipients = if (chatType == "dm") {
+                val peer = if (chatId.contains(":")) chatId.split(":").firstOrNull { it != com.nchat.app.data.ServiceLocator.tokens.userId } ?: chatId else chatId
+                listOf(peer)
+            } else {
+                // Group: distribute to all friends as approximation; server will enforce group membership
+                runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
+            }
+            if (recipients.isNotEmpty()) runCatching { com.nchat.app.network.E2eeResourceKeys.distributePollKey(pid, e2eeKey, recipients) }
             e2eeEnv
         } catch (_: Exception) {
-            api.createPoll(chatType = chatType, chatId = chatId, question = question.trim(), options = options.map { it.trim() }.filter { it.isNotEmpty() }, allowMultiple = allowMultiple)
+            api.createPoll(chatType = chatType, chatId = chatId, question = cleanQ, options = cleanOpts, allowMultiple = allowMultiple)
         }
         val poll = env.poll?.toModel() ?: error("Server did not return the created poll")
-        if (poll.e2eeEnabled) pollKeyCache[poll.id] = e2eeKey
+        if (poll.e2eeEnabled) { pollKeyCache[poll.id] = e2eeKey; com.nchat.app.network.E2eeResourceKeys.putPoll(poll.id, e2eeKey) }
         _polls.update { it + (poll.id to poll) }
         refreshConversation(chatId)
         poll
     }
 
     override suspend fun votePoll(pollId: String, optionIndices: List<Int>): Result<Poll> = runCatching {
-        val pollMeta = _polls.value[pollId]
-        val key = pollKeyCache[pollId]
+        val pollMeta = _polls.value[pollId] ?: runCatching { api.getPoll(pollId).poll?.toModel() }.getOrNull()
+        // Try to get key from cache or fetch via envelope
+        var key: ByteArray? = pollKeyCache[pollId] ?: com.nchat.app.network.E2eeResourceKeys.getPoll(pollId)
+        if (key == null && pollMeta?.e2eeEnabled == true) {
+            key = runCatching { com.nchat.app.network.E2eeResourceKeys.fetchPollKey(pollId) }.getOrNull()
+            if (key != null) pollKeyCache[pollId] = key
+        }
         val poll = if (pollMeta?.e2eeEnabled == true && key != null) {
             val cipher = com.nchat.app.network.E2eePoll.encryptVote(key, optionIndices) ?: error("Could not encrypt vote")
             api.votePollE2ee(pollId, cipher).poll?.toModel() ?: error("Server did not return updated poll")
