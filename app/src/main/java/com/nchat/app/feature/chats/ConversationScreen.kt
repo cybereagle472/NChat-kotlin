@@ -876,7 +876,8 @@ fun ConversationScreen(
                                                 NcToaster.show(err.message ?: "Could not close poll")
                                             }
                                         }
-                                    }
+                                    },
+                                    isOffline = !deviceOnline
                                 )
                             }
                         }

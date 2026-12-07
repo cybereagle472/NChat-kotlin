@@ -171,7 +171,8 @@ fun MessageBubble(
     myUserId: String? = null,
     onLoadPoll: (String) -> Unit = {},
     onVotePoll: (pollId: String, optionIndices: List<Int>) -> Unit = { _, _ -> },
-    onClosePoll: (pollId: String) -> Unit = {}
+    onClosePoll: (pollId: String) -> Unit = {},
+    isOffline: Boolean = false
 ) {
     if (message.systemEvent) {
         DateSeparatorPill(label = message.text, modifier = modifier)
@@ -367,7 +368,8 @@ fun MessageBubble(
                             else onMediaClick()
                         },
                         onLongPress = onLongPress,
-                        uploadProgress = message.uploadProgress
+                        uploadProgress = message.uploadProgress,
+                        isOffline = isOffline
                     )
                 }
                 MessageKind.Voice -> VoiceContent(
@@ -396,7 +398,8 @@ fun MessageBubble(
                             else onMediaClick()
                         },
                         onLongPress = onLongPress,
-                        uploadProgress = message.uploadProgress
+                        uploadProgress = message.uploadProgress,
+                        isOffline = isOffline
                     )
                 }
                 MessageKind.Poll -> PollBubbleContent(
@@ -761,7 +764,8 @@ private fun PhotoContent(
     mediaUrl: String?,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
-    uploadProgress: Float? = null
+    uploadProgress: Float? = null,
+    isOffline: Boolean = false
 ) {
     val frame = Modifier
         .width(210.dp)
@@ -770,8 +774,6 @@ private fun PhotoContent(
         .combinedClickable(onClick = onClick, onLongClick = onLongPress)
 
     if (uploadProgress != null) {
-        // Still uploading: the local preview is not on the server yet, so there is nothing to
-        // draw but the frame and its ring — exactly what the sender expects to see.
         Box(modifier = frame.background(Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFFD946EF))))) {
             UploadRing(progress = uploadProgress, modifier = Modifier.fillMaxSize())
         }
@@ -779,14 +781,18 @@ private fun PhotoContent(
     }
 
     if (mediaUrl != null) {
-        /*
-         * The uploaded file itself; the gradient is the loading state, never a half-painted
-         * picture. A photo on a private endpoint arrives over the authenticated image loader, so
-         * on a slow link there is a real wait — it shows a spinner inside the frame (WhatsApp
-         * does the same) instead of an empty gradient that looks like a broken image.
-         */
+        val ctx = LocalContext.current
+        val stable = remember(mediaUrl) { com.nchat.app.network.MediaCacheKeys.stableKey(mediaUrl) }
+        val request = remember(mediaUrl, stable) {
+            coil.request.ImageRequest.Builder(ctx)
+                .data(mediaUrl)
+                .memoryCacheKey(stable)
+                .diskCacheKey(stable)
+                .crossfade(false)
+                .build()
+        }
         SubcomposeAsyncImage(
-            model = mediaUrl,
+            model = request,
             contentDescription = "Photo",
             contentScale = ContentScale.Crop,
             modifier = frame.background(Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFFD946EF)))),
@@ -800,14 +806,24 @@ private fun PhotoContent(
                 }
             },
             error = {
-                // Nothing is written on the picture: a tap says the sentence (see MissingMedia).
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Image,
-                        contentDescription = "Photo could not be loaded",
-                        tint = Color(0xCCFFFFFF),
-                        modifier = Modifier.size(28.dp)
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = null,
+                            tint = Color(0xCCFFFFFF),
+                            modifier = Modifier.size(28.dp)
+                        )
+                        if (isOffline) {
+                            Text(
+                                text = "Offline — tap to retry",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xCCFFFFFF),
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
         )
@@ -843,6 +859,13 @@ private fun VideoContent(
      * means the dark tile below, which is the honest state.
      */
     val poster = thumbnailUrl?.takeIf { it.isNotBlank() }
+    val ctx = LocalContext.current
+    val posterRequest = remember(poster) {
+        poster?.let {
+            val stable = com.nchat.app.network.MediaCacheKeys.stableKey(it)
+            coil.request.ImageRequest.Builder(ctx).data(it).memoryCacheKey(stable).diskCacheKey(stable).crossfade(false).build()
+        }
+    }
     Box(
         modifier = Modifier
             .width(210.dp)
@@ -852,9 +875,9 @@ private fun VideoContent(
             .combinedClickable(onClick = onClick, onLongClick = onLongPress),
         contentAlignment = Alignment.Center
     ) {
-        if (poster != null) {
+        if (posterRequest != null) {
             AsyncImage(
-                model = poster,
+                model = posterRequest,
                 contentDescription = "Video",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
