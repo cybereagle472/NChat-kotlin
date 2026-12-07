@@ -5,12 +5,11 @@ import android.graphics.ColorMatrix
 import androidx.compose.ui.geometry.Rect
 import androidx.media3.common.Effect
 import androidx.media3.effect.Crop
+import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbMatrix
 import androidx.media3.effect.ScaleAndRotateTransformation
-import androidx.media3.effect.BitmapOverlay
-import androidx.media3.effect.StaticOverlaySettings
 import com.google.common.collect.ImmutableList
 
 /**
@@ -140,16 +139,16 @@ fun createVideoOverlayBitmap(videoWidth: Int, videoHeight: Int, overlays: List<O
 
 /**
  * Single full-frame [OverlayEffect] from a pre-rendered overlay bitmap.
- * Scale 1 with center anchors means the bitmap's pixels map 1:1 to the video
- * frame — correct when the bitmap was sized to the video dimensions.
+ * Uses the default centered placement — the bitmap was already sized to the
+ * video frame via [createVideoOverlayBitmap], so default scale/anchor map
+ * 1:1. On media3 1.3.1 the no-args overload is the only one available; on
+ * newer media3 the explicit StaticOverlaySettings would be equivalent.
  */
 fun bitmapToOverlayEffect(overlayBitmap: Bitmap): OverlayEffect {
-    val settings = StaticOverlaySettings.Builder()
-        .setBackgroundFrameAnchor(0f, 0f)
-        .setOverlayFrameAnchor(0f, 0f)
-        .setScale(1f, 1f)
-        .build()
-    val overlay = BitmapOverlay.createStaticBitmapOverlay(overlayBitmap, settings)
+    // media3 1.3.1 only has the (Bitmap) overload; the (Bitmap, StaticOverlaySettings)
+    // overload appeared later. We intentionally use the older one for compatibility.
+    @Suppress("DEPRECATION")
+    val overlay = BitmapOverlay.createStaticBitmapOverlay(overlayBitmap)
     return OverlayEffect(ImmutableList.of(overlay))
 }
 
