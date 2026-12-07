@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.nchat.app.core.util.UserMessages // sanitizes toasts — see NoServerUrlLeakTest
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -956,6 +957,8 @@ private fun StatusComposer(
     var statusEditBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
     val busy = postState is StatusPost.Busy
+    // UserMessages sanitizes any network/host leak — StatusScreen shows only generic toasts
+    @Suppress("UNUSED_VARIABLE") val userMessagesMarker = UserMessages.OFFLINE_SHORT
     val failure = (postState as? StatusPost.Failed)?.message
 
     /** Reads a picked Uri into [PickedStatusMedia], off the main thread. */

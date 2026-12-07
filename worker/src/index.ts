@@ -92,6 +92,7 @@ app.get('/realtime/connect', async (c) => {
 
 // Status media is purged within five minutes of its 24-hour expiry; the broader
 // orphan/retention sweep and encrypted database backup remain daily at 03:17 UTC.
+// Cron triggers: \"*/5 * * * *\" (status/media expiry sweep every 5 minutes) + \"17 3 * * *\" (daily backup)
 (app as unknown as {
   scheduled: (event: ScheduledController, env: Env) => Promise<unknown>;
 }).scheduled = async (event, cronEnv) => {
