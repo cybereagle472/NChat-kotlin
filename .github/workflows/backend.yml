@@ -4,14 +4,15 @@ on:
   push:
     branches:
       - main
-      - 'arena/**'
     paths:
       - 'server/**'
       - '.github/workflows/backend.yml'
   pull_request:
+    branches: [main]
     paths:
       - 'server/**'
       - '.github/workflows/backend.yml'
+  workflow_dispatch:
 
 concurrency:
   group: backend-${{ github.ref }}
