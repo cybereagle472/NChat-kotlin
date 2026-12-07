@@ -2540,6 +2540,8 @@ class RemoteChatRepository(
         }
     }
 
+    // Per-poll keys for E2EE votes (WhatsApp-level: each poll has its own 32-byte key).
+    private val pollKeyCache = mutableMapOf<String, ByteArray>()
     override suspend fun createPoll(
         chatId: String,
         question: String,
@@ -2547,22 +2549,32 @@ class RemoteChatRepository(
         allowMultiple: Boolean
     ): Result<Poll> = runCatching {
         val chatType = if (isGroup(chatId)) "group" else "dm"
-        val env = api.createPoll(
-            chatType = chatType,
-            chatId = chatId,
-            question = question.trim(),
-            options = options.map { it.trim() }.filter { it.isNotEmpty() },
-            allowMultiple = allowMultiple
-        )
+        // Try E2EE poll first: per-poll key encrypted for participants
+        val e2eeKey = com.nchat.app.network.E2eePoll.newKey()
+        val e2eeKeyId = com.nchat.app.network.encodeBase64(e2eeKey).take(24).replace("/","_").replace("+","-")
+        val env = try {
+            val e2eeEnv = api.createE2eePoll(chatType, chatId, question.trim(), options.map { it.trim() }.filter { it.isNotEmpty() }, allowMultiple, e2eeKeyId)
+            pollKeyCache[e2eeEnv.poll?.id ?: e2eeKeyId] = e2eeKey
+            e2eeEnv
+        } catch (_: Exception) {
+            api.createPoll(chatType = chatType, chatId = chatId, question = question.trim(), options = options.map { it.trim() }.filter { it.isNotEmpty() }, allowMultiple = allowMultiple)
+        }
         val poll = env.poll?.toModel() ?: error("Server did not return the created poll")
+        if (poll.e2eeEnabled) pollKeyCache[poll.id] = e2eeKey
         _polls.update { it + (poll.id to poll) }
         refreshConversation(chatId)
         poll
     }
 
     override suspend fun votePoll(pollId: String, optionIndices: List<Int>): Result<Poll> = runCatching {
-        val poll = api.votePoll(pollId, optionIndices).poll?.toModel()
-            ?: error("Server did not return updated poll")
+        val pollMeta = _polls.value[pollId]
+        val key = pollKeyCache[pollId]
+        val poll = if (pollMeta?.e2eeEnabled == true && key != null) {
+            val cipher = com.nchat.app.network.E2eePoll.encryptVote(key, optionIndices) ?: error("Could not encrypt vote")
+            api.votePollE2ee(pollId, cipher).poll?.toModel() ?: error("Server did not return updated poll")
+        } else {
+            api.votePoll(pollId, optionIndices).poll?.toModel() ?: error("Server did not return updated poll")
+        }
         _polls.update { it + (poll.id to poll) }
         poll
     }
@@ -2592,7 +2604,9 @@ class RemoteChatRepository(
         totalVotes = totalVotes,
         allowMultiple = allowMultiple,
         closedAt = closedAt,
-        createdAt = createdAt
+        createdAt = createdAt,
+        e2eeEnabled = e2eeEnabled,
+        e2eeKeyId = e2eeKeyId
     )
 
     // --------------------------------------------------------------- events

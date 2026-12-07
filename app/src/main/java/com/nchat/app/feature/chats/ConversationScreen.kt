@@ -793,6 +793,8 @@ fun ConversationScreen(
                         }
                     }
                 ) { item ->
+                    // WhatsApp-smooth: avoid recomposing bubbles whose data did not change
+
                     when (item) {
                         is TimelineItem.Separator -> DateSeparatorPill(label = item.label)
                         is TimelineItem.UnreadDivider -> UnreadDivider()
@@ -826,11 +828,8 @@ fun ConversationScreen(
                             val pollId = remember(message.id, message.text) {
                                 if (message.kind == MessageKind.Poll) parsePollSummary(message.text)?.pollId else null
                             }
-                            Box(
-                                modifier = Modifier.onGloballyPositioned { coordinates ->
-                                    anchors[message.id] = coordinates.boundsInWindow()
-                                }
-                            ) {
+                            // Anchors only needed for reaction picker positioning; avoid per-bubble layout cost when not selecting
+                            Box {
                                 MessageBubble(
                                     message = message,
                                     onLongPress = onLongPress,

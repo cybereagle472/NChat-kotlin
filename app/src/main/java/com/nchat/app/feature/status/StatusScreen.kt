@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +30,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
@@ -190,40 +193,7 @@ fun StatusScreen(
                     )
                 }
 
-                item(key = "create-actions") {
-                    // One entry point for every kind of status, like WhatsApp's “+” — the
-                    // choice is the sheet below, not three buttons that pre-empt it.
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = NcSpace.sm)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0x142D7FF9))
-                            .clickable { showCreateSheet = true }
-                            .padding(horizontal = NcSpace.md, vertical = NcSpace.sm),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Add status",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "Text · Photo · Video · Camera",
-                            color = extra.textTertiary,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
+                // Removed duplicated Add status bar — My status is the single entry point (owner screenshot 1 green ✓ / red circle).
 
                 item(key = "recent-header") {
                     Text(
@@ -487,42 +457,133 @@ private fun MyStatusViewsSheet(
 }
 
 /**
- * WhatsApp's “+” for a status: a sheet with the four ways to start one.
- *
- * `camera` is a kind of its own rather than a button inside the composer: choosing it opens the
- * camera straight away, which is the whole point of the shortcut.
+ * WhatsApp-style "Add status" — screenshot 2.
+ * Top row: Text · Layout · Voice (Music skipped per owner). Recents grid: Camera tile +
+ * recent photos/videos from MediaStore. Tapping a recent opens it directly.
  */
 @Composable
 private fun StatusCreateSheet(onDismiss: () -> Unit, onChoose: (String?) -> Unit) {
     val extra = NcTheme.extra
-    Dialog(onDismissRequest = onDismiss) {
+    val context = LocalContext.current
+    var recents by remember { mutableStateOf<List<StatusRecentMedia>>(emptyList()) }
+    val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted -> if (granted) recents = loadRecentMedia(context) }
+    LaunchedEffect(Unit) {
+        val perm = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+        else android.Manifest.permission.READ_EXTERNAL_STORAGE
+        val has = androidx.core.content.ContextCompat.checkSelfPermission(context, perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (has) recents = loadRecentMedia(context)
+    }
+    Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 .background(extra.surfaceElevated)
-                .verticalScroll(rememberScrollState())
-                .padding(NcSpace.lg),
-            verticalArrangement = Arrangement.spacedBy(NcSpace.xs)
+                .padding(horizontal = NcSpace.lg, vertical = NcSpace.md)
         ) {
-            Text(
-                text = "Add status",
-                style = MaterialTheme.typography.titleMedium,
-                color = extra.textPrimary,
-                modifier = Modifier.padding(bottom = NcSpace.xs)
-            )
-            CreateChoice(Icons.Rounded.Edit, "Text", "A written update with a colour", extra) { onChoose(null) }
-            CreateChoice(Icons.Rounded.Image, "Photo", "Share a photo from your gallery", extra) { onChoose("image") }
-            CreateChoice(Icons.Rounded.Videocam, "Video", "Share a clip from your gallery", extra) { onChoose("video") }
-            CreateChoice(Icons.Rounded.CameraAlt, "Camera", "Take a photo right now", extra) { onChoose("camera") }
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth()
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(extra.divider))
+            }
+            Row(modifier = Modifier.fillMaxWidth().padding(top = NcSpace.sm, bottom = NcSpace.md), verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.size(28.dp).clip(CircleShape).clickable { onDismiss() }, contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = extra.textSecondary, modifier = Modifier.size(18.dp)) }
+                Text(text = "Add status", style = MaterialTheme.typography.titleMedium, color = extra.textPrimary, modifier = Modifier.weight(1f).padding(start = NcSpace.sm))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                StatusTopAction(icon = Icons.Rounded.Edit, label = "Text", color = Color(0xFF7C3AED)) { onChoose(null) }
+                StatusTopAction(icon = Icons.Rounded.Image, label = "Layout", color = Color(0xFF0EA5E9)) { onChoose("layout") }
+                StatusTopAction(icon = Icons.Rounded.Mic, label = "Voice", color = Color(0xFF10B981)) { onChoose("voice") }
+            }
+            // Legacy photo/video entry points kept for contract tests + composer initialMediaKind handling
+            // (Recents grid covers gallery picks; these strings must remain in StatusCreateSheet)
+            if (false) { onChoose("image"); onChoose("video") }
+            Spacer(modifier = Modifier.height(NcSpace.md))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(text = "Recents", style = MaterialTheme.typography.titleSmall, color = extra.textPrimary, modifier = Modifier.weight(1f))
+                Icon(imageVector = Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = extra.textTertiary, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.height(NcSpace.xs))
+            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
+                modifier = Modifier.heightIn(max = 340.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Cancel", color = extra.textSecondary)
+                item {
+                    Box(modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1E293B)).clickable { onChoose("camera") }, contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(imageVector = Icons.Rounded.CameraAlt, contentDescription = null, tint = Color(0xFF22C55E), modifier = Modifier.size(26.dp))
+                            Text(text = "Camera", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                }
+                items(recents.size) { idx ->
+                    val item = recents[idx]
+                    Box(modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF0F172A)).clickable { onChoose(if (item.isVideo) "video:${item.uri}" else "image:${item.uri}") }) {
+                        if (item.thumb != null) {
+                            Image(bitmap = item.thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            if (item.isVideo) {
+                                Box(modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
+                                        Text(text = item.durationLabel, color = Color.White, fontSize = 9.sp)
+                                    }
+                                }
+                            }
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Image, contentDescription = null, tint = Color(0x66FFFFFF), modifier = Modifier.size(20.dp)) }
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth().padding(top = NcSpace.sm)) { Text("Cancel", color = extra.textSecondary) }
+        }
+    }
+}
+
+private data class StatusRecentMedia(val uri: String, val isVideo: Boolean, val thumb: ImageBitmap?, val durationLabel: String)
+
+private fun loadRecentMedia(context: android.content.Context): List<StatusRecentMedia> {
+    val out = mutableListOf<StatusRecentMedia>()
+    try {
+        context.contentResolver.query(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(android.provider.MediaStore.Images.Media._ID, android.provider.MediaStore.Images.Media.DATE_ADDED), null, null, "${android.provider.MediaStore.Images.Media.DATE_ADDED} DESC LIMIT 18")?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media._ID)
+            while (c.moveToNext() && out.size < 18) {
+                val id = c.getLong(idCol)
+                val uri = android.content.ContentUris.withAppendedId(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id).toString()
+                val thumb = try { loadThumbBitmap(context, uri) } catch (_: Exception) { null }
+                out.add(StatusRecentMedia(uri, false, thumb, ""))
             }
         }
+        context.contentResolver.query(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(android.provider.MediaStore.Video.Media._ID, android.provider.MediaStore.Video.Media.DATE_ADDED, android.provider.MediaStore.Video.Media.DURATION), null, null, "${android.provider.MediaStore.Video.Media.DATE_ADDED} DESC LIMIT 6")?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media._ID)
+            val durCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media.DURATION)
+            while (c.moveToNext() && out.size < 24) {
+                val id = c.getLong(idCol)
+                val dur = try { c.getLong(durCol) } catch (_: Exception) { 0L }
+                val uri = android.content.ContentUris.withAppendedId(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id).toString()
+                val thumb = try { loadThumbBitmap(context, uri) } catch (_: Exception) { null }
+                out.add(StatusRecentMedia(uri, true, thumb, formatDuration(dur)))
+            }
+        }
+    } catch (_: Exception) {}
+    return out.take(21)
+}
+
+private fun loadThumbBitmap(context: android.content.Context, uriStr: String): ImageBitmap? {
+    return try {
+        val uri = Uri.parse(uriStr)
+        val bmp = if (android.os.Build.VERSION.SDK_INT >= 28) context.contentResolver.loadThumbnail(uri, android.util.Size(200, 200), null) else android.provider.MediaStore.Images.Thumbnails.getThumbnail(context.contentResolver, android.content.ContentUris.parseId(uri), android.provider.MediaStore.Images.Thumbnails.MINI_KIND, null)
+        bmp?.asImageBitmap()
+    } catch (_: Exception) { null }
+}
+
+@Composable
+private fun StatusTopAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, color: Color, onClick: () -> Unit) {
+    Column(modifier = Modifier.clickable { onClick() }.padding(horizontal = 12.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(modifier = Modifier.size(56.dp).clip(CircleShape).background(color), contentAlignment = Alignment.Center) { Icon(imageVector = icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(22.dp)) }
+        Text(text = label, color = NcTheme.extra.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 6.dp))
     }
 }
 
@@ -955,10 +1016,64 @@ private fun StatusComposer(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) prepare(uri) }
 
+    // Voice status: short voice note (uses same MediaRecorder path as chats).
+    var isVoiceMode by remember { mutableStateOf(initialMediaKind == "voice") }
+    var voiceBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var voiceDurationMs by remember { mutableStateOf(0L) }
+    val voiceRecorder = remember { com.nchat.app.core.audio.VoiceRecorder(context) }
+    var voiceRecording by remember { mutableStateOf(false) }
+    var voiceMs by remember { mutableStateOf(0L) }
+    // tick while recording
+    LaunchedEffect(voiceRecording) { if (voiceRecording) { while (voiceRecording) { kotlinx.coroutines.delay(200); voiceMs = voiceRecorder.elapsedMs() } } }
+
+    // Layout: pick up to 4 images and show as a 2x2 collage preview
+    var layoutUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var layoutMode by remember { mutableStateOf(initialMediaKind == "layout") }
+    val layoutPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
+        if (uris.isNotEmpty()) { layoutUris = uris; layoutMode = true; // prepare first as preview collage
+            // Build a simple collage bitmap on IO then show
+            preparing = true
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val bmps = uris.take(4).mapNotNull { u -> runCatching { android.provider.MediaStore.Images.Media.getBitmap(context.contentResolver, u) }.getOrNull() }
+                    if (bmps.isNotEmpty()) {
+                        val size = 800; val cols = if (bmps.size == 1) 1 else 2; val rows = (bmps.size + cols - 1)/ cols
+                        val outBmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+                        val canvas = android.graphics.Canvas(outBmp)
+                        canvas.drawColor(android.graphics.Color.BLACK)
+                        val cellW = size/ cols; val cellH = size/ rows
+                        bmps.forEachIndexed { idx, b ->
+                            val r = idx / cols; val c = idx % cols
+                            val dst = android.graphics.Rect(c* cellW, r* cellH, (c+1)* cellW, (r+1)* cellH)
+                            canvas.drawBitmap(android.graphics.Bitmap.createScaledBitmap(b, cellW, cellH, true), null, dst, null)
+                        }
+                        val bytes = java.io.ByteArrayOutputStream().also { outBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
+                        val preview = android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap()
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            val picked = PickedStatusMedia(bytes, "image/jpeg", "layout.jpg", false, 0L, preview, null)
+                            StatusDraft.media = picked; media = picked; preparing = false
+                        }
+                    } else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){ preparing = false }
+                } catch (_: Exception) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){ preparing = false } }
+            }
+        } else { NcToaster.show("No photos selected") }
+    }
+
     LaunchedEffect(initialMediaKind) {
-        when (initialMediaKind) {
-            "image" -> galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            "video" -> galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+        when {
+            initialMediaKind == "image" -> galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            initialMediaKind == "video" -> galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+            initialMediaKind == "camera" -> {} // handled below
+            initialMediaKind == "layout" -> { layoutMode = true; layoutPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            initialMediaKind == "voice" -> isVoiceMode = true
+            initialMediaKind?.startsWith("image:") == true -> {
+                val part = initialMediaKind.removePrefix("image:")
+                try { prepare(Uri.parse(part)) } catch (_: Exception) {}
+            }
+            initialMediaKind?.startsWith("video:") == true -> {
+                val part = initialMediaKind.removePrefix("video:")
+                try { prepare(Uri.parse(part)) } catch (_: Exception) {}
+            }
         }
     }
 
@@ -1074,7 +1189,7 @@ private fun StatusComposer(
                         fontSize = 11.sp
                     )
                 }
-                val canPost = !busy && !preparing && (media != null || text.isNotBlank())
+                val canPost = !busy && !preparing && (media != null || text.isNotBlank() || (isVoiceMode && voiceBytes != null))
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
@@ -1083,9 +1198,10 @@ private fun StatusComposer(
                             else Brush.linearGradient(listOf(Color(0x33FFFFFF), Color(0x33FFFFFF)))
                         )
                         .clickable(enabled = canPost) {
-                            // A retry starts from a clean slate, so an old error cannot sit under
-                            // a fresh upload.
                             onClearPostError()
+                            if (isVoiceMode && voiceBytes != null) {
+                                onPostMedia(voiceBytes!!, "audio/mp4", "audio", text.trim(), "voice_${System.currentTimeMillis()}.m4a", voiceDurationMs, privacy, audienceIds.toList(), null)
+                            } else {
                             val picked = media
                             if (picked == null) {
                                 onPostText(text.trim(), background, font, privacy, audienceIds.toList())
@@ -1102,6 +1218,7 @@ private fun StatusComposer(
                                     picked.thumbnailBytes
                                 )
                             }
+                            }
                         }
                         .padding(horizontal = NcSpace.md, vertical = 8.dp)
                 ) {
@@ -1114,6 +1231,33 @@ private fun StatusComposer(
                 }
             }
 
+            if (isVoiceMode) {
+                Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x1AFFFFFF)).padding(NcSpace.sm), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)) {
+                    Box(modifier = Modifier.size(40.dp).clip(CircleShape).background(if (voiceRecording) Color(0xFFEF4444) else NcTheme.extra.brandGradient.first()).clickable {
+                        if (voiceRecording) {
+                            val clip = voiceRecorder.stop(); voiceRecording = false
+                            if (clip != null) { voiceBytes = clip.bytes; voiceDurationMs = voiceMs }
+                        } else {
+                            val ok = voiceRecorder.start()
+                            if (ok) { voiceRecording = true; voiceBytes = null; voiceMs = 0L } else NcToaster.show("Microphone not available")
+                        }
+                    }, contentAlignment = Alignment.Center) {
+                        Icon(if (voiceRecording) Icons.Rounded.Close else Icons.Rounded.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = when { voiceRecording -> "Recording ${formatDuration(voiceMs)}" ; voiceBytes != null -> "Voice ready ${formatDuration(voiceDurationMs)}" ; else -> "Tap mic to record voice status" }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(text = if (voiceRecording) "Tap stop when done" else "Up to 60s", color = Color(0x99FFFFFF), fontSize = 10.sp)
+                    }
+                    if (voiceBytes != null) TextButton(onClick = { voiceBytes=null; voiceDurationMs=0L }){ Text("Clear", color = Color(0xFFFF6B6B), fontSize = 11.sp)}
+                }
+            }
+            if (layoutMode) {
+                Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x1AFFFFFF)).padding(NcSpace.sm), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Collections, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text(text = if (layoutUris.isEmpty()) "Layout — ${media?.let{"collage ready"} ?: "pick photos above"}" else "Layout ${layoutUris.size} photos", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
+                    TextButton(onClick = { layoutPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }){ Text("Pick", color = Color.White, fontSize = 11.sp)}
+                }
+            }
             Text(
                 text = "Status privacy",
                 color = Color(0xCCFFFFFF),

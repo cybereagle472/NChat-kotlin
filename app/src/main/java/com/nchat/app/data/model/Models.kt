@@ -56,7 +56,9 @@ data class Poll(
     val totalVotes: Int = 0,
     val allowMultiple: Boolean = false,
     val closedAt: String? = null,
-    val createdAt: String = ""
+    val createdAt: String = "",
+    val e2eeEnabled: Boolean = false,
+    val e2eeKeyId: String? = null
 ) {
     val isClosed: Boolean get() = !closedAt.isNullOrBlank()
 }
