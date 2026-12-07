@@ -118,7 +118,7 @@ object AutoUpdater {
                 if (!UpdateEndpoints.shouldTryFallbackManifest(sourceError)) break
             }
         }
-        throw IOException("Couldn't check for updates. Try another network or open the release page in your browser.", lastError)
+        throw IOException("Couldn't check for updates. Try another network or contact the owner.", lastError)
     }
 
     /**
@@ -169,7 +169,7 @@ object AutoUpdater {
                     val directMessage = directError.message ?: "The direct APK download failed."
                     val systemMessage = systemError.message ?: "Android's download service failed."
                     throw IOException(
-                        "$directMessage Android's download service also failed: $systemMessage Try another network or use the official release page.",
+                        "$directMessage Android's download service also failed: $systemMessage Try another network or contact the owner.",
                         systemError
                     )
                 }
@@ -321,11 +321,11 @@ object AutoUpdater {
         when (judgeUpdateSigners(current, incoming, history, expectedSigner)) {
             SignerVerdict.TRUSTED -> null
             SignerVerdict.UNREADABLE ->
-                "NChat could not read the signing certificate of the downloaded update on this phone ($deviceLabel), so nothing was installed. You can install this version from the release page in your browser."
+                "NChat could not read the signing certificate of the downloaded update on this phone ($deviceLabel), so nothing was installed. Please contact the owner for help."
             SignerVerdict.NOT_RELEASE_KEY ->
-                "The downloaded APK is not signed by NChat's verified release key. Expected SHA-256: ${expectedSigner}. Received: ${describeSigners(incoming)}. Device: $deviceLabel. Please retry or use the official release page."
+                "The downloaded APK is not signed by NChat's verified release key. Expected SHA-256: ${expectedSigner}. Received: ${describeSigners(incoming)}. Device: $deviceLabel. Please retry or contact the owner."
             SignerVerdict.INSTALLED_KEY_DIFFERS ->
-                "This installed copy has a different signing key, so Android cannot update it in place. Installed SHA-256: ${describeSigners(current)}. Official update SHA-256: ${describeSigners(incoming)}. Device: $deviceLabel. Do not uninstall; send these fingerprints to NChat support."
+                "This installed copy has a different signing key, so Android cannot update it in place. Installed SHA-256: ${describeSigners(current)}. Official update SHA-256: ${describeSigners(incoming)}. Device: $deviceLabel. Do not uninstall; contact the owner and share these fingerprints."
         }
       } catch (error: Exception) {
           "Could not verify the downloaded update (${error.javaClass.simpleName}, $deviceLabel). Please try again."
