@@ -175,6 +175,17 @@ object MediaPreparer {
         return Bitmap.createScaledBitmap(bitmap, width, height, true)
     }
 
+    /** Re-encode already-decoded bytes (e.g. collage/layout edit) without re-reading a Uri. */
+    fun prepareFromBytes(context: Context, bytes: ByteArray, fileName: String): Prepared? {
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val main = scaleDown(decoded, MAX_DIMENSION)
+        val thumb = scaleDown(main, THUMB_DIMENSION)
+        val jpeg = encode(main, QUALITY) ?: return null
+        val thumbnail = encode(thumb, THUMB_QUALITY)
+        val stem = fileName.substringBeforeLast('.', fileName).ifBlank { "photo" }
+        return Prepared(bytes = jpeg, thumbnail = thumbnail, fileName = "$stem.jpg", mimeType = "image/jpeg")
+    }
+
     private fun encode(bitmap: Bitmap, quality: Int): ByteArray? = runCatching {
         ByteArrayOutputStream().use { sink ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality, sink)
