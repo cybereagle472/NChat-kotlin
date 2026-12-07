@@ -783,13 +783,20 @@ fun ConversationScreen(
                 items(
                     items = timeline,
                     key = { it.key },
-                    // Reuse slots per row kind instead of tearing down composables.
                     contentType = { item ->
                         when (item) {
                             is TimelineItem.Separator -> 0
                             is TimelineItem.UnreadDivider -> 1
-                            is TimelineItem.Bubble -> 2
-                            is TimelineItem.Locked -> 3
+                            is TimelineItem.Locked -> 2
+                            is TimelineItem.Bubble -> when (item.message.kind) {
+                                MessageKind.Photo -> 10
+                                MessageKind.Video -> 11
+                                MessageKind.Voice -> 12
+                                MessageKind.Document -> 13
+                                MessageKind.Location -> 14
+                                MessageKind.Poll -> 15
+                                else -> 16
+                            }
                         }
                     }
                 ) { item ->
@@ -869,7 +876,8 @@ fun ConversationScreen(
                                                 NcToaster.show(err.message ?: "Could not close poll")
                                             }
                                         }
-                                    }
+                                    },
+                                    isOffline = !deviceOnline
                                 )
                             }
                         }

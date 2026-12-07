@@ -189,14 +189,18 @@ fun NcAvatar(
             // Draw the image above the fallback: a missing or failed URL never becomes a blank
             // circle, and a custom picture still takes precedence over a group emoji.
             if (!imageUrl.isNullOrBlank()) {
-                // Size the Coil request to the rendered avatar (downsample on decode thread, not
-                // main). Full 2k upload decoded per frame was a scroll hitch on KD7.
+                // Stable cache key survives signed-URL rotation (?token=…); otherwise every
+                // refresh invalidates the avatar disk cache and offline shows blank.
                 val context = androidx.compose.ui.platform.LocalContext.current
-                val request = remember(imageUrl, size) {
+                val stableKey = remember(imageUrl, size) {
+                    com.nchat.app.network.MediaCacheKeys.stableAvatarKey(imageUrl) + "-${size.value}"
+                }
+                val request = remember(imageUrl, stableKey) {
                     coil.request.ImageRequest.Builder(context)
                         .data(imageUrl)
+                        .memoryCacheKey(stableKey)
+                        .diskCacheKey(stableKey)
                         .size((size.value * 2.75f).toInt())
-                        .memoryCacheKey("$imageUrl-${size.value}")
                         .crossfade(false)
                         .build()
                 }

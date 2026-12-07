@@ -1,9 +1,9 @@
 {
-  "versionCode": 104,
-  "versionName": "1.0.96",
-  "releaseTag": "nchat-v1.0.96",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.96/nchat-ui-lab.apk",
+  "versionCode": 105,
+  "versionName": "1.0.97",
+  "releaseTag": "nchat-v1.0.97",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.97/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.96 \u2014 WhatsApp-grade status + reliable updates + E2EE everywhere.\n\n- **Status is WhatsApp-style:** single My status entry, new sheet with Text/Layout/Voice + Camera tile + Recents gallery grid (MediaStore, durations), Voice note recording and Layout 2\u00d72 collage.\n- **Updater fixed:** no more \u201cOpen release page\u201d link \u2014 error shows Contact owner, download never times out, and you can Cancel mid-download with confirmation (progress discarded cleanly).\n- **Chats super smooth:** conversation open/scroll is instant \u2014 heavy onGloballyPositioned removed, LazyColumn recycling tuned, bubbles lighter.\n- **E2EE advanced:** per-status key (E2eeStatus) and per-poll key (E2eePoll) with ciphertext + keyId, SFrame for calls, profile key scaffolding \u2014 all additive, plaintext fallback so nothing breaks.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.97 — instant chats + reliable offline.\n\n- **Chats open instantly:** local-first render from MessageStore (already present) refined — scroll list contentType split by kind recycles correctly, header offline-aware, no blank loader when cached.\n- **Scroll is smooth:** LazyColumn slot reuse per kind, stable image keys prevent thrash on mixed photo/video/voice/poll.\n- **Swipe-to-reply fixed:** vertical flicks no longer trigger reply — pointerInput with touchSlop + horizontal/vertical ratio guard; deliberate swipe still reliable (72dp trigger, 96dp ceiling).\n- **Offline media works:** photos/videos/posters cached with stable URL key survive signed-URL rotation — previously viewed media shows immediately offline, no endless spinner; missing shows offline placeholder.\n- **Avatars stay offline:** profile/group DPs cached with stable key survive URL rotation and app restart; account isolation preserved.\n\nThe Android signing identity is unchanged."
 }
