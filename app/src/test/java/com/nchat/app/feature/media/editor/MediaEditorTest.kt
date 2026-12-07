@@ -129,8 +129,11 @@ class MediaEditorTest {
     @Test
     fun ndcCropIsNoOpEpsilon() {
         assertTrue(ndcCropIsNoOp(NdcCrop(-1f,1f,-1f,1f)))
-        assertTrue(ndcCropIsNoOp(NdcCrop(-0.9999f,0.9999f,-0.9999f,0.9999f)))
+        // within epsilon 1e-4 → true (0.99995 is 0.00005 away)
+        assertTrue(ndcCropIsNoOp(NdcCrop(-0.99995f,0.99995f,-0.99995f,0.99995f)))
+        // outside epsilon → false
         assertFalse(ndcCropIsNoOp(NdcCrop(-0.9f,1f,-1f,1f)))
+        assertFalse(ndcCropIsNoOp(NdcCrop(-0.999f,0.999f,-0.999f,0.999f)))
     }
 
 // ── GL matrix conversion ─────────────────────────────────────────────────
