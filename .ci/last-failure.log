@@ -1,4 +1,4 @@
-run: 47788814618
+run: 47789455438
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -50,7 +50,7 @@ e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/ncha
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:13 Unresolved reference: cipher
 
 > Task :app:compileDebugKotlin FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796635296321.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796635532229.json
 
 FAILURE: Build failed with an exception.
 
@@ -312,5 +312,5 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 1m 34s
-17 actionable tasks: 5 executed, 12 from cache
+BUILD FAILED in 1m 24s
+17 actionable tasks: 10 executed, 7 from cache
