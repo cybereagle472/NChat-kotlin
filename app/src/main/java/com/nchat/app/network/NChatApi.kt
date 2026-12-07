@@ -943,14 +943,7 @@ class NChatApi(private val client: ApiClient) {
         check(readable.none { SealedMedia.carriesKey(it) }) { "this file can only be sent encrypted" }
     }
 
-    /**
-     * JSON → DTO, with a parse failure written to [ApiLog].
-     *
-     * A `SerializationException` here never reaches the screen: every repository wraps its
-     * call in `runCatching { … }.getOrDefault(emptyList())`, so a shape mismatch looks exactly
-     * like an empty account. Recording it means Settings ▸ Sync check names the type that
-     * failed instead of showing a healthy `200` for a request nothing could read.
-     */
+    /** JSON → DTO, with a parse failure written to internal [ApiLog] (not user-visible). */
     // ── Remaining E2EE surfaces (profile, status, poll, calls SFrame) ──────────
 
     suspend fun distributeProfileKeys(keys: List<GroupKey>) {

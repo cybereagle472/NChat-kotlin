@@ -6,12 +6,12 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * The last few hundred REST calls, kept in memory.
+ * The last few hundred REST calls, kept in memory for developer diagnostics.
  *
  * Every repository swallows its own failures (`runCatching { … }.getOrDefault(emptyList())`)
- * so a broken request shows up as an empty screen instead of an error — good for a polished
- * UI, terrible for answering "why is my chat list empty?". This log is the answer: the
- * Settings ▸ Sync check screen prints it next to live counts from each endpoint.
+ * so a broken request shows up as an empty screen instead of an error. This in-memory
+ * log helps diagnose why — but it is never shown to users (no Settings UI, no banner
+ * with method/path/host). It is sanitized via UserMessages and is for logcat only.
  *
  * Memory only, no network, no disk: it must never be able to fail on its own.
  */
@@ -35,7 +35,7 @@ object ApiLog {
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     fun record(method: String, path: String, status: Int?, millis: Long, error: String?) {
-        // Never store a host/URL in diagnostics that Sync check may display
+        // Never store a host/URL — even internal log must be sanitized
         val clean = error?.let { if (com.nchat.app.core.util.UserMessages.containsHost(it)) com.nchat.app.core.util.UserMessages.cause(Exception(it)) else it }
         synchronized(entries) {
             if (entries.size >= CAPACITY) entries.removeFirst()
