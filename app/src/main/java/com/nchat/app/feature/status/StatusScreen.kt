@@ -171,7 +171,7 @@ fun StatusScreen(
             NcTabHeader(
                 title = "Status",
                 actions = {
-                    NcHeaderAction(Icons.Rounded.CameraAlt, "New status", onClick = { composing = true })
+                    NcHeaderAction(Icons.Rounded.CameraAlt, "New status", onClick = { showCreateSheet = true })
                 }
             )
 
@@ -963,10 +963,23 @@ private fun StatusComposer(
                         ?: if (captured) "image/jpeg" else "image/jpeg"
                     val isVideo = mime.startsWith("video/")
                     if (isVideo) {
+                        val duration = videoDurationMs(context, uri)
+                        if (duration > MAX_VIDEO_STATUS_MS) {
+                            // Enforce 18s limit — inform on main thread via toast later
+                            // Caller will show message; return null to signal rejection
+                            return@runCatching PickedStatusMedia(
+                                bytes = ByteArray(0),
+                                mimeType = mime,
+                                fileName = "status.mp4",
+                                isVideo = true,
+                                durationMs = duration,
+                                preview = null,
+                                thumbnailBytes = null
+                            )
+                        }
                         val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                             ?: return@runCatching null
                         if (raw.size > MAX_STATUS_BYTES) return@runCatching null
-                        val duration = videoDurationMs(context, uri)
                         PickedStatusMedia(
                             bytes = raw,
                             mimeType = mime,
@@ -1004,6 +1017,8 @@ private fun StatusComposer(
             preparing = false
             if (prepared == null) {
                 NcToaster.show("That file is too large to post as a status")
+            } else if (prepared.isVideo && prepared.bytes.isEmpty() && prepared.durationMs > MAX_VIDEO_STATUS_MS) {
+                NcToaster.show("Video status must be 18 seconds or less — please trim and try again")
             } else {
                 StatusDraft.text = text
                 StatusDraft.media = prepared
@@ -1024,7 +1039,7 @@ private fun StatusComposer(
     var voiceRecording by remember { mutableStateOf(false) }
     var voiceMs by remember { mutableStateOf(0L) }
     // tick while recording
-    LaunchedEffect(voiceRecording) { if (voiceRecording) { while (voiceRecording) { kotlinx.coroutines.delay(200); voiceMs = voiceRecorder.elapsedMs() } } }
+    LaunchedEffect(voiceRecording) { if (voiceRecording) { while (voiceRecording) { kotlinx.coroutines.delay(200); voiceMs = voiceRecorder.elapsedMs(); if (voiceMs >= MAX_VOICE_STATUS_MS) { val clip = voiceRecorder.stop(); voiceRecording = false; if (clip != null) { voiceBytes = clip.bytes; voiceDurationMs = voiceMs }; break } } } }
 
     // Layout: pick up to 4 images and show as a 2x2 collage preview
     var layoutUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -1246,7 +1261,7 @@ private fun StatusComposer(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = when { voiceRecording -> "Recording ${formatDuration(voiceMs)}" ; voiceBytes != null -> "Voice ready ${formatDuration(voiceDurationMs)}" ; else -> "Tap mic to record voice status" }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(text = if (voiceRecording) "Tap stop when done" else "Up to 60s", color = Color(0x99FFFFFF), fontSize = 10.sp)
+                        Text(text = if (voiceRecording) "Tap stop when done" else "Tap to record • Up to 30s", color = Color(0x99FFFFFF), fontSize = 10.sp)
                     }
                     if (voiceBytes != null) TextButton(onClick = { voiceBytes=null; voiceDurationMs=0L }){ Text("Clear", color = Color(0xFFFF6B6B), fontSize = 11.sp)}
                 }
@@ -1254,7 +1269,7 @@ private fun StatusComposer(
             if (layoutMode) {
                 Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x1AFFFFFF)).padding(NcSpace.sm), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Collections, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text(text = if (layoutUris.isEmpty()) "Layout — ${media?.let{"collage ready"} ?: "pick photos above"}" else "Layout ${layoutUris.size} photos", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
+                    Text(text = if (layoutUris.isEmpty()) "Layout — tap to pick up to 4 photos" else "Layout ${layoutUris.size}/4 photos", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
                     TextButton(onClick = { layoutPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }){ Text("Pick", color = Color.White, fontSize = 11.sp)}
                 }
             }
@@ -1742,6 +1757,12 @@ private fun ComposerAction(
 
 /** Status media is capped: a long story, not a film. */
 private const val MAX_STATUS_BYTES = 48 * 1024 * 1024
+
+/** WhatsApp-like video status ceiling — enforced on pick. */
+private const val MAX_VIDEO_STATUS_MS = 18_000L // 18 seconds
+
+/** Voice status ceiling — WhatsApp allows up to 30s per status. */
+private const val MAX_VOICE_STATUS_MS = 30_000L
 
 /** A status caption is short by design; this is WhatsApp's own ceiling. */
 private const val MAX_STATUS_TEXT = 700
