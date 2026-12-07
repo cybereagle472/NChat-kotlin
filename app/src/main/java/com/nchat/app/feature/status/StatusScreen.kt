@@ -31,7 +31,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
@@ -493,7 +493,7 @@ private fun StatusCreateSheet(onDismiss: () -> Unit, onChoose: (String?) -> Unit
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 StatusTopAction(icon = Icons.Rounded.Edit, label = "Text", color = Color(0xFF7C3AED)) { onChoose(null) }
                 StatusTopAction(icon = Icons.Rounded.Image, label = "Layout", color = Color(0xFF0EA5E9)) { onChoose("layout") }
-                StatusTopAction(icon = Icons.Filled.Call, label = "Voice", color = Color(0xFF10B981)) { onChoose("voice") }
+                StatusTopAction(icon = Icons.Rounded.VolumeUp, label = "Voice", color = Color(0xFF10B981)) { onChoose("voice") }
             }
             // Legacy photo/video entry points kept for contract tests + composer initialMediaKind handling
             // (Recents grid covers gallery picks; these strings must remain in StatusCreateSheet)
@@ -1242,7 +1242,7 @@ private fun StatusComposer(
                             if (ok) { voiceRecording = true; voiceBytes = null; voiceMs = 0L } else NcToaster.show("Microphone not available")
                         }
                     }, contentAlignment = Alignment.Center) {
-                        Icon(if (voiceRecording) Icons.Rounded.Close else androidx.compose.material.icons.filled.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Icon(if (voiceRecording) Icons.Rounded.Close else androidx.compose.material.icons.rounded.VolumeUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = when { voiceRecording -> "Recording ${formatDuration(voiceMs)}" ; voiceBytes != null -> "Voice ready ${formatDuration(voiceDurationMs)}" ; else -> "Tap mic to record voice status" }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
