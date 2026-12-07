@@ -102,16 +102,17 @@ object E2eeResourceKeys {
     ): List<GroupKey> {
         if (recipients.isEmpty()) return emptyList()
         val messaging = ServiceLocator.endToEnd.messaging()
+        // SealedMessaging interface does not expose raw seal; E2eeClient does.
+        val client = messaging as? E2eeClient ?: return emptyList()
         val body = encodeBase64(key) ?: return emptyList()
         val payload = E2eePayload(payloadType, body)
         val out = mutableListOf<GroupKey>()
         for (peerId in recipients.distinct()) {
             try {
                 val clientId = "$clientIdPrefix:$resourceId:$peerId"
-                val sealed = messaging.seal(peerId, clientId, payload) ?: continue
+                val sealed = client.seal(peerId, clientId, payload) ?: continue
                 out.add(GroupKey(peerId, sealed.recipientIdentity, sealed.envelope))
             } catch (_: Exception) {
-                // Held, no keys, etc. — skip this peer, do not fail whole distribution
             }
         }
         return out

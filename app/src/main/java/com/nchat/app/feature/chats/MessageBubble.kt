@@ -202,12 +202,12 @@ fun MessageBubble(
      */
     // Swipe-to-reply with direction discrimination: vertical scroll owns the gesture until
     // deliberate horizontal intent is clear (ratio + touchSlop). Fixes accidental replies on fast flicks.
-    val swipe = remember(message.id) { Animatable(0f) }
+    val swipeOffset = remember(message.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val swipeScope = rememberCoroutineScope()
     val density = LocalDensity.current
     val swipeTrigger = with(density) { 72.dp.toPx() }
     val swipeCeiling = with(density) { 96.dp.toPx() }
-    val reveal = (swipe.value / swipeCeiling).coerceIn(0f, 1f)
+    val reveal = (swipeOffset.floatValue / swipeCeiling).coerceIn(0f, 1f)
 
     Row(
         modifier = modifier
@@ -228,7 +228,7 @@ fun MessageBubble(
         }
     Box(
         modifier = Modifier
-            .offset { IntOffset(swipe.value.roundToInt(), 0) }
+            .offset { IntOffset(swipeOffset.floatValue.roundToInt(), 0) }
             .pointerInput(message.id) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -250,23 +250,27 @@ fun MessageBubble(
                         if (!pastSlop) {
                             if (adx < slop && ady < slop) continue
                             pastSlop = true
-                            // Vertical-dominant → let LazyColumn scroll, abort swipe.
                             if (ady > adx * 1.4f || ady > slop && adx < slop * 1.2f) break
-                            // Require deliberate horizontal: at least 12dp and ratio >1.5
                             if (adx < with(density) { 12.dp.toPx() } || adx < ady * 1.5f) break
-                            if (dx < 0) break // only right-swipe replies
+                            if (dx < 0) break
                             horizontalClaimed = true
                             ch.consume()
                         } else if (horizontalClaimed) {
-                            val clamped = dx.coerceIn(0f, swipeCeiling)
-                            swipe.snapTo(clamped)
+                            swipeOffset.floatValue = dx.coerceIn(0f, swipeCeiling)
                             ch.consume()
                         }
                     }
                     val quoted = horizontalClaimed && dragH >= swipeTrigger && kotlin.math.abs(dragV) < dragH * 0.7f
                     if (quoted) onSwipeReply()
-                    if (horizontalClaimed || swipe.value > 0f) {
-                        swipeScope.launch { swipe.animateTo(0f, tween(220)) }
+                    val shouldAnimate = horizontalClaimed || swipeOffset.floatValue > 0f
+                    if (shouldAnimate) {
+                        val start = swipeOffset.floatValue
+                        swipeScope.launch {
+                            val anim = Animatable(start)
+                            anim.animateTo(0f, tween(220)) {
+                                swipeOffset.floatValue = value
+                            }
+                        }
                     }
                 }
             }
@@ -850,7 +854,8 @@ private fun VideoContent(
     thumbnailUrl: String?,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
-    uploadProgress: Float? = null
+    uploadProgress: Float? = null,
+    isOffline: Boolean = false
 ) {
     /*
      * The poster frame, when the sender produced one. It is deliberately *not* `?: mediaUrl`:

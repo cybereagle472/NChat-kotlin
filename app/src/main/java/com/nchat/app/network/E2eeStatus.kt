@@ -104,8 +104,8 @@ object E2eeStatus {
         return try {
             val nonce = ByteArray(NONCE_BYTES).also { random.nextBytes(it) }
             val cipher = Cipher.getInstance(CIPHER)
-            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, \"AES\"), GCMParameterSpec(TAG_BYTES * 8, nonce))
-            cipher.updateAAD(\"status_media\".toByteArray(Charsets.UTF_8))
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BYTES * 8, nonce))
+            cipher.updateAAD("status_media".toByteArray(Charsets.UTF_8))
             nonce + cipher.doFinal(plaintext)
         } catch (_: Exception) { null }
     }
@@ -116,8 +116,8 @@ object E2eeStatus {
             val nonce = sealed.copyOfRange(0, NONCE_BYTES)
             val ct = sealed.copyOfRange(NONCE_BYTES, sealed.size)
             val cipher = Cipher.getInstance(CIPHER)
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, \"AES\"), GCMParameterSpec(TAG_BYTES * 8, nonce))
-            cipher.updateAAD(\"status_media\".toByteArray(Charsets.UTF_8))
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BYTES * 8, nonce))
+            cipher.updateAAD("status_media".toByteArray(Charsets.UTF_8))
             cipher.doFinal(ct)
         } catch (_: Exception) { null }
     }
