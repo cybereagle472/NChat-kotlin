@@ -131,11 +131,10 @@ fun MediaPreviewScreen(
     if (showPhotoEditor && photoBitmap != null) {
         PhotoEditorDialog(
             source = photoBitmap!!,
-            onDone = { edited ->
-                // WhatsApp HD=92%, normal=85% — export respects the editor's HD toggle via quality
-                // Here we persist as JPEG to cache/edits and swap the preview URI (safe, no host leak)
+            onDone = { edited, hd ->
                 scope.launch(Dispatchers.IO) {
-                    val bytes = runCatching { bitmapToJpeg(edited, quality = 88) }.getOrNull()
+                    val quality = if (hd) 92 else 85
+                    val bytes = runCatching { bitmapToJpeg(edited, quality = quality) }.getOrNull()
                     if (bytes == null || bytes.isEmpty()) {
                         withContext(Dispatchers.Main) { NcToaster.show("Couldn't save edited photo") }
                         return@launch
@@ -144,7 +143,7 @@ fun MediaPreviewScreen(
                     withContext(Dispatchers.Main) {
                         if (editedUri != null) {
                             currentUri = editedUri
-                            NcToaster.show("Photo edited")
+                            NcToaster.show(if (hd) "Photo edited • HD" else "Photo edited")
                         } else NcToaster.show("Couldn't save edited photo")
                     }
                 }

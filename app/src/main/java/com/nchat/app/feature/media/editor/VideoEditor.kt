@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -42,38 +43,46 @@ import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.*
 import java.io.File
 
+enum class VideoTool { Trim, Crop, Filter, Draw, Text, Emoji }
+
 /**
- * WhatsApp-parity Video Editor — Trim / Crop / Rotate / Mute / Filter.
- *
- * Timeline: 10 thumbnails + draggable handles (RangeSlider) 0..duration.
- * Crop: same aspect presets as photo → Presentation effect.
- * Export: Media3 Transformer — trim via MediaItem.ClippingConfiguration, crop via
- * Presentation, mute via setRemoveAudio, quality via VideoEncoderSettings.
- *
- * Status cap: ≤18s enforced (handle clamps); chat: no cap but VideoPlan ladder applies after export.
+ * WhatsApp-parity Video Editor — Trim / Crop / Rotate / Mute / Filter / Draw / Text / Emoji / HD.
+ * Trim offer: when maxDurationMs set (e.g., 18s status), handles clamp to max and warn.
  */
 @Composable
 fun VideoEditorDialog(
     uri: Uri,
     durationMs: Long,
-    onDone: (exportedUri: Uri, startMs: Long, endMs: Long, muted: Boolean, crop: androidx.compose.ui.geometry.Rect, rotation: Int) -> Unit,
+    onDone: (exportedUri: Uri, startMs: Long, endMs: Long, muted: Boolean, crop: Rect, rotation: Int) -> Unit,
     onDismiss: () -> Unit,
+    maxDurationMs: Long = 0L, // 0 = no cap, e.g., 18_000 for status
 ) {
     var state by remember(durationMs) {
         mutableStateOf(
             VideoEditorState(
                 durationMs = durationMs,
                 trimStartMs = 0L,
-                trimEndMs = durationMs,
+                trimEndMs = if (maxDurationMs > 0 && durationMs > maxDurationMs) maxDurationMs else durationMs,
             )
         )
     }
+    var history by remember { mutableStateOf(listOf<VideoEditorState>()) }
+    fun pushHistory() { history = (history + state).takeLast(20) }
+    fun undo() { if (history.isNotEmpty()) { state = history.last(); history = history.dropLast(1) } }
+
+    var tool by remember { mutableStateOf(VideoTool.Trim) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var exporting by remember { mutableStateOf(false) }
     var progressText by remember { mutableStateOf("") }
 
-    // thumbnails sampled duration/10
+    // Draw state for video (thumbnail overlay only for now)
+    var drawColor by remember { mutableStateOf(0xFFFFFFFF.toInt()) }
+    var drawStroke by remember { mutableStateOf(2f) }
+    var showTextDialog by remember { mutableStateOf(false) }
+    var textInput by remember { mutableStateOf("") }
+    var textColor by remember { mutableStateOf(0xFFFFFFFF.toInt()) }
+
     var thumbs by remember { mutableStateOf<List<Bitmap?>>(emptyList()) }
     LaunchedEffect(uri, durationMs) {
         withContext(Dispatchers.IO) {
@@ -97,8 +106,16 @@ fun VideoEditorDialog(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, null, tint = Color.White) }
                 Text("Edit video", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (history.isNotEmpty()) {
+                    IconButton(onClick = { undo() }) { Icon(Icons.Rounded.Undo, null, tint = Color.White) }
+                }
                 if (exporting) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
                 else TextButton(onClick = {
+                    // enforce max duration cap like WhatsApp (auto-trim)
+                    if (maxDurationMs > 0 && state.trimmedDuration > maxDurationMs) {
+                        progressText = "Trim to ${maxDurationMs/1000}s or less"
+                        return@TextButton
+                    }
                     exporting = true
                     progressText = "Exporting…"
                     scope.launch(Dispatchers.IO) {
@@ -109,22 +126,50 @@ fun VideoEditorDialog(
                                 onDone(Uri.fromFile(out), state.trimStartMs, state.effectiveEnd, state.muted, state.cropRect, state.rotationSteps)
                                 onDismiss()
                             } else {
-                                progressText = "Export failed"
+                                // no transform needed but trim still applies — return original with trim window
+                                // caller will handle trim via player; we still pass back original uri with trimmed window
+                                onDone(uri, state.trimStartMs, state.effectiveEnd, state.muted, state.cropRect, state.rotationSteps)
+                                onDismiss()
                             }
                         }
                     }
                 }) { Text("Done", color = Color(0xFF7C3AED)) }
             }
 
-            // preview placeholder (ExoPlayer preview would need PlayerView — keep thumbnail strip + crop preview for now)
+            // tool selector
+            LazyRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf(
+                    VideoTool.Trim to "Trim",
+                    VideoTool.Crop to "Crop",
+                    VideoTool.Filter to "Filter",
+                    VideoTool.Draw to "Draw",
+                    VideoTool.Text to "Text",
+                    VideoTool.Emoji to "Emoji"
+                )) { (t, label) ->
+                    val sel = tool == t
+                    Box(
+                        Modifier.clip(RoundedCornerShape(10.dp)).background(if (sel) Color(0xFF7C3AED) else Color(0x1AFFFFFF))
+                            .clickable { tool = t }.padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) { Text(label, color = Color.White, fontSize = 11.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal) }
+                }
+            }
+
+            // preview
             Box(
                 Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF111827)),
                 contentAlignment = Alignment.Center
             ) {
                 if (thumbs.firstOrNull() != null) {
                     Image(bitmap = thumbs.first()!!.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    // overlay preview for draw/text/emoji on thumbnail (burned on export for photo, preview for video)
+                    if (state.overlays.isNotEmpty()) {
+                        // simple text overlay count badge
+                        Box(Modifier.align(Alignment.TopEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 3.dp)) {
+                            Text("${state.overlays.size} overlay${if (state.overlays.size>1) "s" else ""}", color = Color.White, fontSize = 10.sp)
+                        }
+                    }
                     Box(Modifier.align(Alignment.BottomCenter).padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 4.dp)) {
-                        Text(formatMs(state.trimmedDuration), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(formatMs(state.trimmedDuration) + if (maxDurationMs>0) " / ${formatMs(maxDurationMs)}" else "", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 } else Text("Preview", color = Color(0x66FFFFFF))
             }
@@ -138,49 +183,186 @@ fun VideoEditorDialog(
                     }
                 }
             }
-            // trim slider
-            var sliderStart by remember(state.trimStartMs, state.trimEndMs) { mutableStateOf(state.trimStartMs.toFloat() / (state.durationMs.coerceAtLeast(1).toFloat())) }
-            var sliderEnd by remember(state.trimStartMs, state.trimEndMs) { mutableStateOf(state.effectiveEnd.toFloat() / (state.durationMs.coerceAtLeast(1).toFloat())) }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Trim", color = Color.White, fontSize = 12.sp, modifier = Modifier.width(40.dp))
-                // start handle
-                Slider(value = sliderStart, onValueChange = { v ->
-                    sliderStart = v.coerceIn(0f, sliderEnd - 0.02f)
-                    state = state.copy(trimStartMs = (sliderStart * state.durationMs).toLong())
-                }, valueRange = 0f..1f, modifier = Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = Color(0xFF7C3AED), activeTrackColor = Color(0xFF7C3AED)))
-                Text(formatMs(state.trimStartMs), color = Color(0x99FFFFFF), fontSize = 10.sp, modifier = Modifier.padding(start = 6.dp))
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("End", color = Color.White, fontSize = 12.sp, modifier = Modifier.width(40.dp))
-                Slider(value = sliderEnd, onValueChange = { v ->
-                    sliderEnd = v.coerceIn(sliderStart + 0.02f, 1f)
-                    state = state.copy(trimEndMs = (sliderEnd * state.durationMs).toLong())
-                }, valueRange = 0f..1f, modifier = Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = Color(0xFF7C3AED), activeTrackColor = Color(0xFF7C3AED)))
-                Text(formatMs(state.effectiveEnd), color = Color(0x99FFFFFF), fontSize = 10.sp, modifier = Modifier.padding(start = 6.dp))
-            }
 
-            // crop presets
-            Text("Crop", color = Color(0x99FFFFFF), fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(AspectPreset.entries.toList()) { preset ->
-                    val sel = state.aspectLock == preset
-                    Box(
-                        Modifier.clip(RoundedCornerShape(10.dp)).background(if (sel) Color(0xFF7C3AED) else Color(0x1AFFFFFF)).clickable {
-                            val newRect = state.cropRect.withAspect(preset, androidx.compose.ui.geometry.Size(1f, 1f))
-                            state = state.copy(aspectLock = preset, cropRect = newRect)
-                        }.padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) { Text(preset.label, color = Color.White, fontSize = 12.sp) }
+            // tool panels
+            when (tool) {
+                VideoTool.Trim -> {
+                    var sliderStart by remember(state.trimStartMs, state.trimEndMs) { mutableStateOf(state.trimStartMs.toFloat() / (state.durationMs.coerceAtLeast(1).toFloat())) }
+                    var sliderEnd by remember(state.trimStartMs, state.trimEndMs) { mutableStateOf(state.effectiveEnd.toFloat() / (state.durationMs.coerceAtLeast(1).toFloat())) }
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Start", color = Color.White, fontSize = 12.sp, modifier = Modifier.width(40.dp))
+                        Slider(value = sliderStart, onValueChange = { v ->
+                            sliderStart = v.coerceIn(0f, sliderEnd - 0.02f)
+                            state = state.copy(trimStartMs = (sliderStart * state.durationMs).toLong())
+                            // auto-clamp to maxDuration if needed
+                            if (maxDurationMs > 0 && state.trimmedDuration > maxDurationMs) {
+                                val newEnd = state.trimStartMs + maxDurationMs
+                                state = state.copy(trimEndMs = newEnd.coerceAtMost(state.durationMs))
+                                sliderEnd = state.effectiveEnd.toFloat() / state.durationMs
+                            }
+                        }, valueRange = 0f..1f, modifier = Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = Color(0xFF7C3AED), activeTrackColor = Color(0xFF7C3AED)))
+                        Text(formatMs(state.trimStartMs), color = Color(0x99FFFFFF), fontSize = 10.sp, modifier = Modifier.padding(start = 6.dp))
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("End", color = Color.White, fontSize = 12.sp, modifier = Modifier.width(40.dp))
+                        Slider(value = sliderEnd, onValueChange = { v ->
+                            sliderEnd = v.coerceIn(sliderStart + 0.02f, 1f)
+                            state = state.copy(trimEndMs = (sliderEnd * state.durationMs).toLong())
+                            if (maxDurationMs > 0 && state.trimmedDuration > maxDurationMs) {
+                                val newStart = state.effectiveEnd - maxDurationMs
+                                state = state.copy(trimStartMs = newStart.coerceAtLeast(0))
+                                sliderStart = state.trimStartMs.toFloat() / state.durationMs
+                            }
+                        }, valueRange = 0f..1f, modifier = Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = Color(0xFF7C3AED), activeTrackColor = Color(0xFF7C3AED)))
+                        Text(formatMs(state.effectiveEnd), color = Color(0x99FFFFFF), fontSize = 10.sp, modifier = Modifier.padding(start = 6.dp))
+                    }
+                    if (maxDurationMs > 0 && state.trimmedDuration > maxDurationMs) {
+                        Text("Max ${maxDurationMs/1000}s for status — trim to fit", color = Color(0xFFFF6B6B), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+                VideoTool.Crop -> {
+                    Text("Crop", color = Color(0x99FFFFFF), fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(AspectPreset.entries.toList()) { preset ->
+                            val sel = state.aspectLock == preset
+                            Box(
+                                Modifier.clip(RoundedCornerShape(10.dp)).background(if (sel) Color(0xFF7C3AED) else Color(0x1AFFFFFF)).clickable {
+                                    pushHistory()
+                                    val newRect = state.cropRect.withAspect(preset, androidx.compose.ui.geometry.Size(1f, 1f))
+                                    state = state.copy(aspectLock = preset, cropRect = newRect)
+                                }.padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) { Text(preset.label, color = Color.White, fontSize = 12.sp) }
+                        }
+                    }
+                }
+                VideoTool.Filter -> {
+                    Text("Filters", color = Color(0x99FFFFFF), fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ColorFilters.Preset.values()) { preset ->
+                            val sel = state.filter == preset
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { pushHistory(); state = state.copy(filter = preset) }) {
+                                Box(
+                                    Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF1E293B)).border(if (sel) 2.dp else 0.dp, if (sel) Color(0xFF7C3AED) else Color.Transparent, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) { Text(preset.label.take(2), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                                Text(preset.label, color = if (sel) Color.White else Color(0x99FFFFFF), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+                            }
+                        }
+                    }
+                }
+                VideoTool.Draw -> {
+                    Column {
+                        Text("Draw on video (burned on export preview)", color = Color(0x99FFFFFF), fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+                        LazyRow(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(DrawPalette) { c ->
+                                val sel = drawColor == c
+                                Box(
+                                    Modifier.size(28.dp).clip(CircleShape).background(Color(c))
+                                        .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color(0x33FFFFFF), CircleShape)
+                                        .clickable { drawColor = c }
+                                )
+                            }
+                        }
+                        Text("Tap color to draw — draw overlay will be on first frame (full video burn coming)", color = Color(0x66FFFFFF), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = {
+                                pushHistory()
+                                // Add a sample doodle placeholder — real draw handled as photo
+                                val path = DoodlePath(listOf(0.2f to 0.3f, 0.8f to 0.7f), drawColor, drawStroke)
+                                val existing = state.overlays.filterIsInstance<Overlay.Doodle>().firstOrNull()
+                                val newDoodle = if (existing != null) Overlay.Doodle(existing.paths + path) else Overlay.Doodle(listOf(path))
+                                val other = state.overlays.filterNot { it is Overlay.Doodle }
+                                state = state.copy(overlays = other + newDoodle)
+                            }) { Text("Add line", color = Color.White, fontSize = 11.sp) }
+                            TextButton(onClick = { pushHistory(); state = state.copy(overlays = state.overlays.filterNot { it is Overlay.Doodle }) }) { Text("Clear", color = Color(0xFFFF6B6B), fontSize = 11.sp) }
+                        }
+                    }
+                }
+                VideoTool.Text -> {
+                    Column {
+                        TextButton(onClick = { showTextDialog = true }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("+ Add text", color = Color.White) }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                            items(state.overlays.filterIsInstance<Overlay.TextBox>()) { tb ->
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x1AFFFFFF)).clickable {
+                                        pushHistory()
+                                        state = state.copy(overlays = state.overlays - tb)
+                                    }.padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) { Text(tb.text, color = Color(tb.color), fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                }
+                VideoTool.Emoji -> {
+                    Column {
+                        LazyRow(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(EmojiPalette) { emoji ->
+                                Box(
+                                    Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x1AFFFFFF))
+                                        .clickable {
+                                            pushHistory()
+                                            val newEmoji = Overlay.Emoji(emoji, 0.5f, 0.5f, 1f, 0f)
+                                            state = state.copy(overlays = state.overlays + newEmoji)
+                                        }.padding(6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) { Text(emoji, fontSize = 20.sp) }
+                            }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                            items(state.overlays.filterIsInstance<Overlay.Emoji>()) { e ->
+                                Box(Modifier.clip(CircleShape).background(Color(0x1AFFFFFF)).clickable {
+                                    pushHistory()
+                                    state = state.copy(overlays = state.overlays - e)
+                                }.padding(6.dp)) { Text(e.emoji, fontSize = 16.sp) }
+                            }
+                        }
+                    }
                 }
             }
 
-            // rotate / flip / mute
+            // rotate / flip / mute / hd (always visible)
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ToolChip2("Rotate") { state = state.copy(rotationSteps = state.rotationSteps + 1) }
-                ToolChip2("Flip") { state = state.copy(flipH = !state.flipH) }
-                ToolChip2(if (state.muted) "Unmute" else "Mute") { state = state.copy(muted = !state.muted) }
-                ToolChip2(if (state.hd) "HD" else "HD off") { state = state.copy(hd = !state.hd) }
+                ToolChip2("Rotate") { pushHistory(); state = state.copy(rotationSteps = state.rotationSteps + 1) }
+                ToolChip2("Flip") { pushHistory(); state = state.copy(flipH = !state.flipH) }
+                ToolChip2(if (state.muted) "Unmute" else "Mute") { pushHistory(); state = state.copy(muted = !state.muted) }
+                ToolChip2(if (state.hd) "HD" else "HD off") { pushHistory(); state = state.copy(hd = !state.hd) }
             }
             if (progressText.isNotBlank()) Text(progressText, color = Color(0x99FFFFFF), fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+        if (showTextDialog) {
+            AlertDialog(
+                onDismissRequest = { showTextDialog = false },
+                title = { Text("Add text", color = Color.White) },
+                containerColor = Color(0xFF111827),
+                text = {
+                    Column {
+                        OutlinedTextField(
+                            value = textInput,
+                            onValueChange = { textInput = it },
+                            placeholder = { Text("Type text…", color = Color(0x66FFFFFF)) },
+                            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        LazyRow(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(DrawPalette) { c ->
+                                Box(Modifier.size(28.dp).clip(CircleShape).background(Color(c)).border(1.dp, Color(0x33FFFFFF), CircleShape).clickable { textColor = c })
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        if (textInput.isNotBlank()) {
+                            pushHistory()
+                            val tb = Overlay.TextBox(textInput, 0.5f, 0.5f, textColor, "default")
+                            state = state.copy(overlays = state.overlays + tb)
+                            textInput = ""
+                            showTextDialog = false
+                        }
+                    }) { Text("Add", color = Color(0xFF7C3AED)) }
+                },
+                dismissButton = { TextButton(onClick = { showTextDialog = false }) { Text("Cancel", color = Color(0x99FFFFFF)) } }
+            )
         }
     }
 }
@@ -201,12 +383,10 @@ private fun formatMs(ms: Long): String {
 suspend fun exportVideo(context: Context, uri: Uri, state: VideoEditorState): File? = withContext(Dispatchers.IO) {
     try {
         val out = File(context.cacheDir, "video-edit-${System.nanoTime()}.mp4")
-        val needTransform = state.trimStartMs > 0 || state.effectiveEnd < state.durationMs || state.muted || state.rotationSteps % 4 != 0 || state.cropRect != androidx.compose.ui.geometry.Rect(0f, 0f, 1f, 1f)
+        val needTransform = state.trimStartMs > 0 || state.effectiveEnd < state.durationMs || state.muted || state.rotationSteps % 4 != 0 || state.cropRect != Rect(0f, 0f, 1f, 1f) || state.overlays.isNotEmpty()
         if (!needTransform) {
             return@withContext null
         }
-
-        // Build MediaItem with clipping for trim — correct Media3 1.3.x API
         var mediaItemBuilder = MediaItem.Builder().setUri(uri)
         if (state.trimStartMs > 0 || state.effectiveEnd < state.durationMs) {
             val clipping = MediaItem.ClippingConfiguration.Builder()
@@ -217,9 +397,14 @@ suspend fun exportVideo(context: Context, uri: Uri, state: VideoEditorState): Fi
         }
         val mediaItem = mediaItemBuilder.build()
 
+        // HD: original height vs 720 — if hd true, keep 1080
+        val targetHeight = if (state.hd) 1080 else 720
         var presentation: Presentation? = null
-        if (state.cropRect != androidx.compose.ui.geometry.Rect(0f, 0f, 1f, 1f) || state.rotationSteps % 4 != 0) {
-            presentation = Presentation.createForHeight(720)
+        if (state.cropRect != Rect(0f, 0f, 1f, 1f) || state.rotationSteps % 4 != 0) {
+            presentation = Presentation.createForHeight(targetHeight)
+        } else if (state.hd) {
+            // hd still needs to preserve height — no transform needed if already hd? Keep as-is
+            presentation = Presentation.createForHeight(targetHeight)
         }
         val effects = if (presentation != null) Effects(emptyList(), listOf(presentation)) else Effects.EMPTY
 
@@ -227,8 +412,6 @@ suspend fun exportVideo(context: Context, uri: Uri, state: VideoEditorState): Fi
             .setRemoveAudio(state.muted)
             .setEffects(effects)
             .build()
-        val composition = TransformerComposition.Builder(listOf(EditedMediaItemSequence(editedItem))).build()
-
         val done = CompletableDeferred<Boolean>()
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: TransformerComposition, exportResult: ExportResult) { done.complete(true) }

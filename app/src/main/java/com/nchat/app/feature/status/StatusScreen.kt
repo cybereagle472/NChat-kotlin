@@ -955,6 +955,10 @@ private fun StatusComposer(
     var showStatusPhotoEditor by remember { mutableStateOf(false) }
     var showStatusVideoEditor by remember { mutableStateOf(false) }
     var statusEditBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    // Trim offer — WhatsApp style: >18s video offers Trim instead of reject
+    var showTrimOffer by remember { mutableStateOf(false) }
+    var pendingTrimUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingTrimDuration by remember { mutableStateOf(0L) }
 
     val busy = postState is StatusPost.Busy
     // UserMessages sanitizes any network/host leak — StatusScreen shows only generic toasts
@@ -962,14 +966,14 @@ private fun StatusComposer(
     val failure = (postState as? StatusPost.Failed)?.message
 
     /** Reads a picked Uri into [PickedStatusMedia], off the main thread. */
-    fun prepareFromEditedBitmap(bmp: android.graphics.Bitmap) {
-        // Called when PhotoEditor returns an edited bitmap — re-use prepare flow via bytes
+    fun prepareFromEditedBitmap(bmp: android.graphics.Bitmap, hd: Boolean = false) {
         scope.launch {
+            val quality = if (hd) 92 else 88
             val bytes = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { com.nchat.app.feature.media.editor.bitmapToJpeg(bmp, quality = 88) }.getOrNull()
+                runCatching { com.nchat.app.feature.media.editor.bitmapToJpeg(bmp, quality = quality) }.getOrNull()
             } ?: return@launch
             val thumb = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { com.nchat.app.core.util.MediaPreparer.prepareFromBytes(context, bytes, "status.jpg") }.getOrNull()
+                runCatching { com.nchat.app.core.util.MediaPreparer.prepareFromBytes(context, bytes, "status.jpg", hd = hd) }.getOrNull()
             }
             val newMedia = PickedStatusMedia(
                 bytes = bytes,
@@ -1069,7 +1073,10 @@ private fun StatusComposer(
             if (prepared == null) {
                 NcToaster.show("That file is too large to post as a status")
             } else if (prepared.isVideo && prepared.bytes.isEmpty() && prepared.durationMs > MAX_VIDEO_STATUS_MS) {
-                NcToaster.show("Video status must be 18 seconds or less — please trim and try again")
+                // WhatsApp offers trim instead of hard reject — keep pending uri for trim dialog
+                pendingTrimUri = lastPrepareUri
+                pendingTrimDuration = prepared.durationMs
+                showTrimOffer = true
             } else {
                 StatusDraft.text = text
                 StatusDraft.media = prepared
@@ -1645,16 +1652,39 @@ private fun StatusComposer(
             if (showStatusPhotoEditor && statusEditBitmap != null) {
                 com.nchat.app.feature.media.editor.PhotoEditorDialog(
                     source = statusEditBitmap!!,
-                    onDone = { edited -> prepareFromEditedBitmap(edited) },
+                    onDone = { edited, hd -> prepareFromEditedBitmap(edited, hd) },
                     onDismiss = { showStatusPhotoEditor = false }
                 )
             }
             if (showStatusVideoEditor && mediaSourceUri != null) {
                 com.nchat.app.feature.media.editor.VideoEditorDialog(
                     uri = mediaSourceUri!!,
-                    durationMs = media?.durationMs ?: 0L,
+                    durationMs = pendingTrimDuration.takeIf { it > 0 } ?: media?.durationMs ?: 0L,
+                    maxDurationMs = if (pendingTrimDuration > 0) MAX_VIDEO_STATUS_MS else 0L,
                     onDone = { exportedUri, _, _, _, _, _ -> prepareEditedVideo(exportedUri) },
-                    onDismiss = { showStatusVideoEditor = false }
+                    onDismiss = { showStatusVideoEditor = false; pendingTrimDuration = 0L }
+                )
+            }
+            // Trim offer dialog — WhatsApp: video >18s offers Trim to 18s instead of reject
+            if (showTrimOffer && pendingTrimUri != null) {
+                AlertDialog(
+                    onDismissRequest = { showTrimOffer = false },
+                    title = { Text("Video too long", color = Color.White) },
+                    text = { Text("This video is ${formatDuration(pendingTrimDuration)} — status videos can be up to 18 seconds. Trim it now?", color = Color(0xCCFFFFFF)) },
+                    containerColor = Color(0xFF111827),
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val uri = pendingTrimUri
+                            showTrimOffer = false
+                            if (uri != null) {
+                                mediaSourceUri = uri
+                                showStatusVideoEditor = true
+                            }
+                        }) { Text("Trim", color = Color(0xFF7C3AED)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showTrimOffer = false; NcToaster.show("Please pick a shorter video") }) { Text("Cancel", color = Color(0x99FFFFFF)) }
+                    }
                 )
             }
 
