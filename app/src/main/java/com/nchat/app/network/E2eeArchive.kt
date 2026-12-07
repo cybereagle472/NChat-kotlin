@@ -71,6 +71,12 @@ class E2eePayload(val type: Int, val body: String, replyTo: String? = null, atta
          */
         const val GROUP_KEY = 16
 
+        /** Per-resource E2EE key distribution (status/poll/profile/SFrame) — body is base64(32-byte key) */
+        const val STATUS_KEY = 17
+        const val POLL_KEY = 18
+        const val PROFILE_KEY = 19
+        const val SFRAME_KEY = 20
+
         /** Content that does not decode. No build ever sends this type. */
         const val UNREADABLE = 0
 

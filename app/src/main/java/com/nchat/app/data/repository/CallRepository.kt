@@ -298,6 +298,9 @@ class RemoteCallRepository(
     @Volatile
     private var pendingOffer: JsonObject? = null
 
+    @Volatile
+    private var pendingSFrameKey: ByteArray? = null
+
     /** Candidates gathered before the server gave us a call id. */
     private val pendingCandidates = mutableListOf<JsonObject>()
 
@@ -827,6 +830,12 @@ class RemoteCallRepository(
             callId = id
             isOfferer = true
             terminated = false
+            // SFrame E2EE: generate per-call key, seal for callee via envelope, set on engine
+            runCatching {
+                val sframeKey = com.nchat.app.network.SFrame.newKey()
+                com.nchat.app.network.E2eeResourceKeys.distributeSFrameKey(id, sframeKey, listOf(personId))
+                engine?.setSFrameKey(sframeKey)
+            }
             drainPendingCandidates()
             // Hung up while the offer was being built: nothing to show, tell the server we gave up.
             if (_active.value == null) {
@@ -912,6 +921,7 @@ class RemoteCallRepository(
                 return@safeCallLaunch
             }
             engine = callEngine
+            pendingSFrameKey?.let { callEngine.setSFrameKey(it) }
             com.nchat.app.core.diagnostics.CallTrace.callStarted()
             com.nchat.app.core.diagnostics.CallTrace.step("answer: joining the call")
             _active.value = call.copy(
@@ -940,6 +950,11 @@ class RemoteCallRepository(
             callId = call.id
             isOfferer = false
             terminated = false
+            // Fetch SFrame key caller sealed for us (best-effort)
+            runCatching {
+                val keys = com.nchat.app.network.E2eeResourceKeys.fetchSFrameKeys(call.id)
+                keys.firstOrNull()?.let { engine?.setSFrameKey(it) }
+            }
             drainPendingCandidates()
             requestAudioFocus()
             armConnectingTimeout()
@@ -1794,6 +1809,7 @@ class RemoteCallRepository(
         _remoteVideoTrack.value = null
         if (dying != null) scope.launch { delay(SINK_DETACH_MS); dying.close() }
         pendingOffer = null
+        pendingSFrameKey = null
         callId = null
         synchronized(pendingCandidates) { pendingCandidates.clear() }
         everConnected = false
@@ -1905,6 +1921,8 @@ class RemoteCallRepository(
                 val call = runCatching { NcJson.format.decodeFromJsonElement<CallDto>(row) }
                     .getOrNull() ?: return
                 if (call.callerId == myId) return
+                // Pre-fetch SFrame key if caller already sealed one for us
+                scope.launch { runCatching { com.nchat.app.network.E2eeResourceKeys.fetchSFrameKeys(call.id).firstOrNull()?.let { pendingSFrameKey = it } } }
                 if (busy()) {
                     /*
                      * Busy, the way a telephone is busy.
@@ -1952,6 +1970,7 @@ class RemoteCallRepository(
                 }
                 val answer = event.objectOrNull("answer_sdp") ?: event.objectOrNull("answerSdp")
                 if (answer != null) engine?.applyAnswer(answer)
+                // Callee may have fetched our SFrame key now, but no new key needed; keep ours
                 armConnectingTimeout()
                 if (wasAwaiting && isOfferer) beginRecovery()
             }
@@ -2062,6 +2081,7 @@ class RemoteCallRepository(
         if (dying != null) scope.launch { delay(SINK_DETACH_MS); dying.close() }
         callId = null
         pendingOffer = null
+        pendingSFrameKey = null
         synchronized(pendingCandidates) { pendingCandidates.clear() }
         everConnected = false
         terminated = false

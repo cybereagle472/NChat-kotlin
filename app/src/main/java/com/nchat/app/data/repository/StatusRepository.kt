@@ -128,9 +128,27 @@ class RemoteStatusRepository(
             val feed = runCatching { api.statusFeed().statuses }.getOrDefault(emptyList())
             runCatching { api.mutedStatuses().muted }.getOrNull()?.let { _mutedAuthors.value = it.toSet() }
             val myName = tokens.fullName ?: "You"
-            _statuses.value = mine.map { it.toModel(myName, isMine = true) } +
-                feed.map { it.toModel(it.fullName ?: "NChat user", isMine = false) }
+            val decryptedMine = mine.map { it.decryptedModel(myName, isMine = true) }
+            val decryptedFeed = feed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
+            _statuses.value = decryptedMine + decryptedFeed
         }
+    }
+
+    private suspend fun StatusDto.decryptedModel(authorName: String, isMine: Boolean): StatusUpdate {
+        val payload = e2eePayload?.let { enc ->
+            val key = com.nchat.app.network.E2eeResourceKeys.getStatus(id)
+                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(id, userId) }.getOrNull()
+            key?.let { com.nchat.app.network.E2eeStatus.decrypt(it, enc) }
+        }
+        val dtoForModel = if (payload != null) copy(
+            textContent = payload.textContent ?: textContent,
+            caption = payload.caption ?: caption,
+            contentUrl = payload.contentUrl ?: contentUrl,
+            thumbnailUrl = payload.thumbnailUrl ?: thumbnailUrl,
+            backgroundColor = payload.backgroundColor ?: backgroundColor,
+            fontStyle = payload.fontStyle ?: fontStyle
+        ) else this
+        return dtoForModel.toModel(authorName, isMine)
     }
 
     private val _post = MutableStateFlow<StatusPost>(StatusPost.Idle)
@@ -160,22 +178,24 @@ class RemoteStatusRepository(
                 }
             }
             if (result.isFailure) { _post.value = StatusPost.Failed(postError(result.exceptionOrNull()!!)); return@launch }
-            // Best-effort key distribution via envelopes (friends fetch via /e2ee/status-keys)
             if (e2eePayload != null && e2eeKeyId != null) {
                 val statusId = result.getOrNull()?.status?.id
-                if (statusId != null) runCatching { distributeStatusKey(statusId, e2eeKey, audienceIds) }
+                if (statusId != null) runCatching { distributeStatusKey(statusId, e2eeKey, audienceIds, privacy) }
             }
             _post.value = StatusPost.Idle
             refresh()
         }
     }
-    private suspend fun distributeStatusKey(statusId: String, key: ByteArray, audienceIds: List<String>) {
-        // Use EndToEnd to encrypt key for each viewer if available; fallback to no-op
+    private suspend fun distributeStatusKey(statusId: String, key: ByteArray, audienceIds: List<String>, privacy: String = "contacts") {
         try {
-            val recipients = if (audienceIds.isNotEmpty()) audienceIds else runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
+            val allFriends = runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
+            val recipients = when (privacy) {
+                "contacts_except" -> allFriends.filter { it !in audienceIds }
+                "only_share_with" -> audienceIds
+                else -> if (audienceIds.isNotEmpty()) audienceIds else allFriends
+            }
             if (recipients.isEmpty()) return
-            // For now store key id mapping locally and rely on server-side envelope placeholder
-            // Real envelope encryption via E2eeClient would go here: E2eeClient.encryptForPeers(key)
+            com.nchat.app.network.E2eeResourceKeys.distributeStatusKey(statusId, key, recipients)
         } catch (_: Exception) {}
     }
 
@@ -218,7 +238,7 @@ class RemoteStatusRepository(
             if (result.isFailure) { _post.value = StatusPost.Failed(postError(result.exceptionOrNull()!!)); return@launch }
             if (e2eePayload != null && e2eeKeyId != null) {
                 val statusId = result.getOrNull()?.status?.id
-                if (statusId != null) runCatching { distributeStatusKey(statusId, e2eeKey, audienceIds) }
+                if (statusId != null) runCatching { distributeStatusKey(statusId, e2eeKey, audienceIds, privacy) }
             }
             _post.value = StatusPost.Idle
             refresh()
@@ -288,9 +308,9 @@ class RemoteStatusRepository(
         if (dto.id.isEmpty() || dto.userId == myId) return
         if (dto.userId in _mutedAuthors.value) return
         val name = dto.fullName ?: dto.username ?: "NChat user"
-        _statuses.update { list ->
-            (list.filterNot { it.id == dto.id } + dto.toModel(name, isMine = false))
-                .sortedByDescending { it.timestamp }
+        scope.launch {
+            val decrypted = dto.decryptedModel(name, isMine = false)
+            _statuses.update { list -> (list.filterNot { it.id == dto.id } + decrypted).sortedByDescending { it.timestamp } }
         }
     }
 
@@ -299,10 +319,8 @@ class RemoteStatusRepository(
         scope.launch {
             val mine = runCatching { api.myStatuses().statuses }.getOrDefault(emptyList())
             val myName = tokens.fullName ?: "You"
-            _statuses.update { list ->
-                (list.filterNot { it.isMine } + mine.map { it.toModel(myName, isMine = true) })
-                    .sortedByDescending { it.timestamp }
-            }
+            val decryptedMine = mine.map { it.decryptedModel(myName, isMine = true) }
+            _statuses.update { list -> (list.filterNot { it.isMine } + decryptedMine).sortedByDescending { it.timestamp } }
         }
     }
 

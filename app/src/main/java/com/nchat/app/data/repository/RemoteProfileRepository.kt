@@ -194,6 +194,14 @@ class RemoteProfileRepository(
                 ?: return@launch
             val remote = runCatching { api.updateMe(avatarUrl = media.url) }.getOrNull()
             remote?.profile?.let { apply(it) }
+            // Distribute profile key to friends so they can decrypt future avatar updates (best-effort)
+            runCatching {
+                val friends = com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id }
+                if (friends.isNotEmpty()) {
+                    val profileKey = com.nchat.app.network.E2eeProfile.newKey()
+                    com.nchat.app.network.E2eeResourceKeys.distributeProfileKey(profileKey, friends)
+                }
+            }
         }
     }
 
