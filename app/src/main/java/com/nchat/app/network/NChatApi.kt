@@ -980,9 +980,17 @@ class NChatApi(private val client: ApiClient) {
         thumbnailUrl: String? = null,
         privacy: String = "contacts",
         audienceIds: List<String> = emptyList(),
+        durationMs: Long = 0L,
+        backgroundColor: String? = null,
+        fontStyle: String? = null,
+        caption: String? = null,
     ): StatusEnvelope = decode(client.post("/status", body {
         put("content_type", contentType); put("text_content", textContent); put("privacy", privacy); put("e2ee_payload", e2eePayload); put("e2ee_key_id", e2eeKeyId)
         if (contentUrl != null) put("content_url", contentUrl); if (thumbnailUrl != null) put("thumbnail_url", thumbnailUrl)
+        if (durationMs > 0) put("duration", durationMs)
+        if (backgroundColor != null) put("background_color", backgroundColor)
+        if (fontStyle != null) put("font_style", fontStyle)
+        if (caption != null) put("caption", caption)
         if (audienceIds.isNotEmpty()) putJsonArray("audience_ids") { audienceIds.forEach { add(it) } }
     }))
 

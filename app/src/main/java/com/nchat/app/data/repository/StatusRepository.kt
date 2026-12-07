@@ -234,7 +234,7 @@ class RemoteStatusRepository(
             val e2eeKeyId = if (e2eePayload != null) com.nchat.app.network.encodeBase64(e2eeKey).take(32).replace("/","_").replace("+","-") else null
             val result = runCatching {
                 if (e2eePayload != null && e2eeKeyId != null) {
-                    try { api.createE2eeStatus(caption, contentType, e2eePayload, e2eeKeyId, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds) } catch (_: Exception) {
+                    try { api.createE2eeStatus(caption, contentType, e2eePayload, e2eeKeyId, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds, durationMs = durationMs, caption = caption.takeIf { it.isNotBlank() }) } catch (_: Exception) {
                         api.createStatus(textContent = caption, contentType = contentType, caption = caption.takeIf { it.isNotBlank() }, contentUrl = media.url, thumbnailUrl = thumbnailUrl, durationMs = durationMs, privacy = privacy, audienceIds = audienceIds)
                     }
                 } else {
