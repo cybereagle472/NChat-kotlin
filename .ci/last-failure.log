@@ -1,4 +1,4 @@
-run: 47886952542
+run: 47889741544
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -87,7 +87,7 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/ncha
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:579:192 'getThumbnail(ContentResolver!, Long, Int, BitmapFactory.Options!): Bitmap!' is deprecated. Deprecated in Java
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:579:307 'Thumbnails' is deprecated. Deprecated in Java
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:579:318 'MINI_KIND: Int' is deprecated. Deprecated in Java
-w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:1115:118 'getBitmap(ContentResolver!, Uri!): Bitmap!' is deprecated. Deprecated in Java
+w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:1116:118 'getBitmap(ContentResolver!, Uri!): Bitmap!' is deprecated. Deprecated in Java
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:365:49 'Reply: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Reply
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:437:49 'ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.ArrowBack
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:477:64 'VolumeOff: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.VolumeOff
@@ -127,6 +127,7 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/ncha
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/chats/ChatSoundAndBackdropTest.kt:25:52 Type mismatch: inferred type is String? but String was expected
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/chats/ChatUiRulesTest.kt:30:52 Type mismatch: inferred type is String? but String was expected
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/chats/DeletedAccountUiRulesTest.kt:10:46 Type mismatch: inferred type is String? but String was expected
+w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/media/editor/MediaEditorTest.kt:68:13 Variable 'desiredEnd' is never used
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/profile/UsernameRulesTest.kt:19:52 Type mismatch: inferred type is String? but String was expected
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/settings/SettingsPrivacyGuardTest.kt:14:52 Type mismatch: inferred type is String? but String was expected
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/network/E2eeClientTest.kt:749:19 Returning type parameter has been inferred to Nothing implicitly. Please specify type arguments explicitly to hide this warning. Nothing can produce an exception at runtime.
@@ -140,13 +141,19 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/ncha
 
 > Task :app:testDebugUnitTest
 
-com.nchat.app.contract.StatusDurationContractTest > clientEnforces18sVideoAnd30sVoiceAndLayout4 FAILED
-    java.lang.AssertionError at StatusDurationContractTest.kt:24
+com.nchat.app.feature.media.editor.MediaEditorTest > withAspectWidescreenFromPortrait FAILED
+    java.lang.AssertionError at MediaEditorTest.kt:41
 
-691 tests completed, 1 failed
+com.nchat.app.feature.media.editor.MediaEditorTest > adjustMatrixProducesValidMatrix FAILED
+    java.lang.RuntimeException at MediaEditorTest.kt:91
+
+com.nchat.app.feature.media.editor.MediaEditorTest > colorFiltersAllPresetsProduceMatrix FAILED
+    java.lang.RuntimeException at MediaEditorTest.kt:79
+
+701 tests completed, 3 failed
 
 > Task :app:testDebugUnitTest FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796666970897.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796667813289.json
 
 FAILURE: Build failed with an exception.
 
@@ -319,5 +326,5 @@ Caused by: org.gradle.api.internal.exceptions.MarkedVerificationException: There
 	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:47)
 
 
-BUILD FAILED in 2m 14s
+BUILD FAILED in 2m 13s
 24 actionable tasks: 12 executed, 12 from cache
