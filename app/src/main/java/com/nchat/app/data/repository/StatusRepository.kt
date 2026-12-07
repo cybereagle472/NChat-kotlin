@@ -212,22 +212,24 @@ class RemoteStatusRepository(
     ) {
         scope.launch {
             _post.value = StatusPost.Busy(null)
-            // Generate per-status key FIRST so media bytes are ciphertext at rest ($0 R2 never sees plaintext).
+            // Media bytes stay plaintext for status so viewer can render without extra
+            // decrypt step; caption + pointers are E2EE (payload). Media E2EE is deferred
+            // until StatusViewer can chunk-download + decrypt (screenshot "Couldn't load").
             val e2eeKey = com.nchat.app.network.E2eeStatus.newKey()
-            val sealedBytes = com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, bytes) ?: bytes
-            val sealedThumb = thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, it) ?: it }
             val media = runCatching {
-                api.uploadMedia(fileName, mimeType, sealedBytes, onProgress = { fraction ->
+                api.uploadMedia(fileName, mimeType, bytes, onProgress = { fraction ->
                     _post.value = StatusPost.Busy(fraction)
                 }, purpose = "status")
             }.getOrElse { error ->
                 _post.value = StatusPost.Failed(postError(error))
                 return@launch
             }
-            val thumbnailUrl = sealedThumb?.let { thumb ->
+            val thumbnailUrl = thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
                 runCatching { api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url }.getOrNull()
             }
-            // Caption + contentUrl pointers go in the E2EE JSON payload; media at URL is already ciphertext.
+            // Caption + contentUrl pointers go in the E2EE JSON payload — upload is chunked
+            // when >1 MiB via NChatApi.uploadMedia → ChunkedUploader (parts 1 MiB, resume,
+            // progress). Plaintext media ensures StatusPhoto/Video load immediately.
             val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(e2eeKey, com.nchat.app.network.E2eeStatus.Payload(caption = caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = caption))
             val e2eeKeyId = if (e2eePayload != null) com.nchat.app.network.encodeBase64(e2eeKey).take(32).replace("/","_").replace("+","-") else null
             val result = runCatching {
