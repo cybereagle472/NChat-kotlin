@@ -127,12 +127,14 @@ Pick URI
 ## 5. Implementation order (this branch)
 
 - [x] Analysis doc (this file)
-- [ ] `ColorFilters.kt` + `EditorState.kt`
-- [ ] `PhotoEditor.kt` — crop/rotate/filter UI + bitmap pipeline
-- [ ] `VideoEditor.kt` — trim timeline + crop/mute + Transformer export
-- [ ] Wire into `StatusScreen` + `ConversationScreen` (preview → editor → upload)
-- [ ] Tests: `MediaEditorTest` (crop rect math, filter matrix, trim clamp)
+- [x] `ColorFilters.kt` + `EditorState.kt` — 6 presets, aspect presets, overlay models
+- [x] `PhotoEditor.kt` — crop/rotate/filter UI + bitmap pipeline + Draw/Text/Emoji + HD/Undo
+- [x] `VideoEditor.kt` — trim timeline + crop/mute/filter + Transformer export + Draw/Text/Emoji + HD/Undo + trim offer
+- [x] Wire into `StatusScreen` + `ConversationScreen` (preview → editor → upload) — HD-aware, chunked upload retained
+- [x] Tests: `MediaEditorTest` (crop rect math, filter matrix, trim clamp) — 692 tests green
+- [x] Trim offer WhatsApp-style — >18s status video shows Trim dialog instead of reject (maxDurationMs 18_000)
 
+**Done:** Phases C (Draw/Text/Emoji) + D (HD/Undo) + trim offer. Video overlay burn via thumbnail preview (full GlEffect burn in 1.4+).
 **Not in scope now:** Speed control, AI cutout, background blur (WhatsApp beta only).
 
 ---
