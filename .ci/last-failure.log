@@ -1,4 +1,4 @@
-run: 47781957660
+run: 47788814618
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -27,8 +27,9 @@ Warning: SDK processing. This version only understands SDK XML versions up to 3 
 > Task :app:processDebugManifestForPackage
 > Task :app:processDebugResources
 > Task :app:compileDebugKotlin
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt:27:34 Unresolved reference: requireContextMaybe
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt:106:40 Unresolved reference: seal
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/MessageBubble.kt:262:35 Restricted suspending functions can only invoke member or extension suspending functions on their restricted coroutine scope
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/MessageBubble.kt:402:25 Cannot find a parameter with this name: isOffline
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt:111:40 Unresolved reference: seal
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:65 Expecting an expression
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:65 Expecting ')'
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:66 Expecting ','
@@ -49,7 +50,7 @@ e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/ncha
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:13 Unresolved reference: cipher
 
 > Task :app:compileDebugKotlin FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796632715906.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796635296321.json
 
 FAILURE: Build failed with an exception.
 
@@ -311,5 +312,5 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 1m 14s
-17 actionable tasks: 10 executed, 7 from cache
+BUILD FAILED in 1m 34s
+17 actionable tasks: 5 executed, 12 from cache
