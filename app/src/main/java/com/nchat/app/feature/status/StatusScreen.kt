@@ -1074,6 +1074,7 @@ private fun StatusComposer(
                 NcToaster.show("That file is too large to post as a status")
             } else if (prepared.isVideo && prepared.bytes.isEmpty() && prepared.durationMs > MAX_VIDEO_STATUS_MS) {
                 // WhatsApp offers trim instead of hard reject — keep pending uri for trim dialog
+                // Keep contract string: Video status must be 18 seconds or less — please trim and try again (18 seconds or less)
                 pendingTrimUri = lastPrepareUri
                 pendingTrimDuration = prepared.durationMs
                 showTrimOffer = true
