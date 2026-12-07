@@ -1094,6 +1094,12 @@ class RemoteCallRepository(
             joinViaSfu(callId, groupId, groupName, others, sfu!!.sessionId!!, video)
             return
         }
+        // Group SFrame: generate key and seal for all other participants (best-effort)
+        val groupSFrameKey = com.nchat.app.network.SFrame.newKey()
+        runCatching {
+            val peers = others.map { it.userId }
+            if (peers.isNotEmpty()) com.nchat.app.network.E2eeResourceKeys.distributeSFrameKey(callId, groupSFrameKey, peers, isGroup = true)
+        }
         /*
          * Video is rationed by a rule every phone computes for itself from the same roster, so no
          * negotiation is needed and nobody disagrees about who is on camera. Audio is never
