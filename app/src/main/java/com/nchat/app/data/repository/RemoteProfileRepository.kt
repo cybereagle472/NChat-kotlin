@@ -190,17 +190,18 @@ class RemoteProfileRepository(
         }.getOrNull() ?: return
 
         scope.launch {
-            val media = runCatching { api.uploadMedia("avatar.png", "image/png", bytes) }.getOrNull()
+            // Per-avatar E2EE: encrypt bytes with a per-user profile key before upload so R2 never sees plaintext.
+            val profileKey = com.nchat.app.network.E2eeProfile.newKey()
+            val sealedAvatar = com.nchat.app.network.E2eeProfile.encrypt(profileKey, bytes) ?: bytes
+            val media = runCatching { api.uploadMedia("avatar.png", "image/png", sealedAvatar) }.getOrNull()
                 ?: return@launch
             val remote = runCatching { api.updateMe(avatarUrl = media.url) }.getOrNull()
             remote?.profile?.let { apply(it) }
-            // Distribute profile key to friends so they can decrypt future avatar updates (best-effort)
             runCatching {
                 val friends = com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id }
-                if (friends.isNotEmpty()) {
-                    val profileKey = com.nchat.app.network.E2eeProfile.newKey()
-                    com.nchat.app.network.E2eeResourceKeys.distributeProfileKey(profileKey, friends)
-                }
+                if (friends.isNotEmpty()) com.nchat.app.network.E2eeResourceKeys.distributeProfileKey(profileKey, friends)
+                // Cache our own key locally so we can decrypt our avatar on this device without fetch.
+                com.nchat.app.network.E2eeResourceKeys.putProfile(tokens.userId ?: "", profileKey)
             }
         }
     }

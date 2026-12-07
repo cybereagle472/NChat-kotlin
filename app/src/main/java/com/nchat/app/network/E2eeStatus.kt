@@ -95,4 +95,37 @@ object E2eeStatus {
             return Payload.fromJson(String(pt, Charsets.UTF_8))
         } catch (_: Exception) { return null }
     }
+
+    // ── Media bytes (image/video bytes at contentUrl) ──────────────────
+    // Same key, different AAD so a swapped payload cannot decrypt media.
+
+    fun encryptMedia(key: ByteArray, plaintext: ByteArray): ByteArray? {
+        if (key.size != KEY_BYTES) return null
+        return try {
+            val nonce = ByteArray(NONCE_BYTES).also { random.nextBytes(it) }
+            val cipher = Cipher.getInstance(CIPHER)
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, \"AES\"), GCMParameterSpec(TAG_BYTES * 8, nonce))
+            cipher.updateAAD(\"status_media\".toByteArray(Charsets.UTF_8))
+            nonce + cipher.doFinal(plaintext)
+        } catch (_: Exception) { null }
+    }
+
+    fun decryptMedia(key: ByteArray, sealed: ByteArray): ByteArray? {
+        if (key.size != KEY_BYTES || sealed.size < NONCE_BYTES + TAG_BYTES) return null
+        return try {
+            val nonce = sealed.copyOfRange(0, NONCE_BYTES)
+            val ct = sealed.copyOfRange(NONCE_BYTES, sealed.size)
+            val cipher = Cipher.getInstance(CIPHER)
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, \"AES\"), GCMParameterSpec(TAG_BYTES * 8, nonce))
+            cipher.updateAAD(\"status_media\".toByteArray(Charsets.UTF_8))
+            cipher.doFinal(ct)
+        } catch (_: Exception) { null }
+    }
+
+    private operator fun ByteArray.plus(other: ByteArray): ByteArray {
+        val r = ByteArray(size + other.size)
+        System.arraycopy(this, 0, r, 0, size)
+        System.arraycopy(other, 0, r, size, other.size)
+        return r
+    }
 }
