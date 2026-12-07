@@ -41,7 +41,6 @@ import com.nchat.app.core.navigation.HomeTab
 import com.nchat.app.core.navigation.NcNavigator
 import com.nchat.app.core.navigation.NcScreen
 import com.nchat.app.data.ServiceLocator
-import com.nchat.app.network.ApiLog
 import com.nchat.app.network.LogOut
 import kotlinx.coroutines.delay
 import com.nchat.app.data.model.Chat
@@ -179,14 +178,10 @@ fun HomeScreen(
             return@LaunchedEffect
         }
         delay(2_500)
-        val failure = ApiLog.lastFailure()
-        syncDiag = if (failure != null) {
-            val outcome = failure.status?.let { "HTTP $it" } ?: (failure.error ?: "no answer")
-            "Can't load your account: ${failure.method} ${failure.path} → $outcome"
-        } else {
-            "Signed in as ${ServiceLocator.tokens.email ?: "this account"}, but the server " +
-                "returned no chats, groups or friends."
-        }
+        // Sync check diagnostic removed — never expose method/path/status/host to users.
+        // Keep generic so empty home screen is still explainable without leaking internals.
+        syncDiag = "Couldn't load your data. Check your connection and tap Retry — " +
+            "or log in again if this keeps happening."
     }
 
     // A friend action that the server refused (409 already friends, network, …) is shown

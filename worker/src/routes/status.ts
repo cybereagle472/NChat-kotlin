@@ -54,6 +54,21 @@ status.post('/', limitSend, async (c) => {
   }
   const proofs = await attachmentProofs(c.env, userId, [body.content_url, body.thumbnail_url]);
   if (!proofs) return c.json({ error: 'Cannot attach this file' }, 403);
+  // Duration enforcement — client already gates, server is the source of truth.
+  const rawDuration = body.duration;
+  const durationNum = rawDuration == null ? null : Number(rawDuration);
+  if (durationNum != null) {
+    if (!Number.isFinite(durationNum) || durationNum < 0 || durationNum > 180_000) {
+      return c.json({ error: 'Invalid duration' }, 400);
+    }
+    const ct = String(body.content_type ?? '');
+    if (ct === 'video' && durationNum > 18_000) {
+      return c.json({ error: 'Video status must be 18 seconds or less' }, 400);
+    }
+    if (ct === 'audio' && durationNum > 30_000) {
+      return c.json({ error: 'Voice status must be 30 seconds or less' }, 400);
+    }
+  }
   const id = newId();
   const created_at = nowIso();
   const expires_at = new Date(Date.now() + 24 * 3600 * 1000).toISOString();

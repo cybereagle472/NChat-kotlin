@@ -3783,14 +3783,8 @@ class RemoteChatRepository(
 
     private fun formatIso(value: Long): String = synchronized(ISO) { ISO.format(java.util.Date(value)) }
 
-    /** Human summary of a failed call, for the banner above the list. */
-    private fun Result<*>.describe(): String {
-        val error = exceptionOrNull() ?: return "unknown error"
-        return when (error) {
-            is com.nchat.app.network.ApiException -> "server said ${error.status}: ${error.message}"
-            else -> error.message ?: error.javaClass.simpleName
-        }
-    }
+    /** Human summary of a failed call, for the banner above the list — never a host. */
+    private fun Result<*>.describe(): String = com.nchat.app.core.util.UserMessages.cause(exceptionOrNull())
 
     private companion object {
         /**

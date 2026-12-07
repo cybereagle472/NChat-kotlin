@@ -1051,7 +1051,7 @@ private fun VoiceContent(
                     // itself keeps its normal look (owner, 2026-11-30).
                     MissingMedia.mark(mediaUrl)
                 } else {
-                    loadError = error.message?.takeIf { it.isNotBlank() } ?: "the download failed"
+                    loadError = com.nchat.app.core.util.UserMessages.forMedia(error)
                 }
                 playWhenReady = false
                 playing = false

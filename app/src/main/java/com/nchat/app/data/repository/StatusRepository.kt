@@ -249,17 +249,12 @@ class RemoteStatusRepository(
         }
     }
 
-    /** The composer shows this verbatim, so it has to say what the user can do about it. */
-    private fun postError(error: Throwable): String {
-        val text = error.message.orEmpty()
-        return if (text.contains("timeout", ignoreCase = true) ||
-            text.contains("Failed to connect", ignoreCase = true) ||
-            text.contains("Unable to resolve host", ignoreCase = true)
-        ) {
-            "Couldn't reach NChat. Check your connection and try again."
-        } else {
-            "Couldn't post your status. Please try again."
-        }
+    /** The composer shows this verbatim — never a host or URL. */
+    private fun postError(error: Throwable): String = com.nchat.app.core.util.UserMessages.cause(error).let {
+        // Status posting has only two user actions: retry or check connection
+        if (error is java.io.IOException) "Couldn't reach NChat. Check your connection and try again."
+        else if (it.contains("server said", ignoreCase = true)) it
+        else "Couldn't post your status. Please try again."
     }
 
     override suspend fun viewers(statusId: String): List<StatusViewer> =

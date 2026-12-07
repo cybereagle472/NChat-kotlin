@@ -223,11 +223,7 @@ class ApiClient(
     }
 
     /**
-     * Runs the call and records it in [ApiLog].
-     *
-     * The log is what Settings ▸ Sync check prints: without it, a failed request is
-     * indistinguishable from an empty account, because every repository turns a failure into
-     * an empty list on purpose.
+     * Runs the call and records it in [ApiLog] (internal diagnostics only, never user-visible).
      */
     private suspend fun execute(request: Request): Snapshot = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
@@ -250,7 +246,7 @@ class ApiClient(
                 path,
                 null,
                 System.currentTimeMillis() - started,
-                error.message ?: error.javaClass.simpleName
+                com.nchat.app.core.util.UserMessages.cause(error)
             )
             throw error
         }

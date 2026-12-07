@@ -210,7 +210,7 @@ object AutoUpdater {
             }
         } catch (error: IllegalArgumentException) {
             return InstallResult.Failed(
-                "Could not share the update file (${error.message ?: "provider error"})."
+                "Could not share the update file. Please try again."
             )
         }
 
