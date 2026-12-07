@@ -1,55 +1,17 @@
-run 47789472787, attempt 1, Android API 34 — the step with the emulator: skipped
+run 47895634219, attempt 1, Android API 34 — the step with the emulator: skipped
 0 tests, 0 failed, 0 skipped on Android API 34
 
 --- device-build.log
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/MessageBubble.kt:262:35 Restricted suspending functions can only invoke member or extension suspending functions on their restricted coroutine scope
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/MessageBubble.kt:402:25 Cannot find a parameter with this name: isOffline
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt:111:40 Unresolved reference: seal
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:65 Expecting an expression
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:65 Expecting ')'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:66 Expecting ','
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:114 Expecting '"'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:19 Expecting an element
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:30 Expecting an expression
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:30 Expecting ')'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:31 Unexpected tokens (use ';' to separate expressions on the same line)
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:65 Expecting an expression
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:65 Expecting ')'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:66 Expecting ','
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:114 Expecting '"'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:19 Expecting an element
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:30 Expecting an expression
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:30 Expecting ')'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:31 Unexpected tokens (use ';' to separate expressions on the same line)
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:13 Unresolved reference: cipher
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:13 Unresolved reference: cipher
-> Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/MessageBubble.kt:262:35 Restricted suspending functions can only invoke member or extension suspending functions on their restricted coroutine scope
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/MessageBubble.kt:402:25 Cannot find a parameter with this name: isOffline
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt:111:40 Unresolved reference: seal
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:65 Expecting an expression
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:65 Expecting ')'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:66 Expecting ','
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:107:114 Expecting '"'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:19 Expecting an element
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:30 Expecting an expression
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:30 Expecting ')'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:31 Unexpected tokens (use ';' to separate expressions on the same line)
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:65 Expecting an expression
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:65 Expecting ')'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:66 Expecting ','
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:119:114 Expecting '"'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:19 Expecting an element
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:30 Expecting an expression
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:30 Expecting ')'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:31 Unexpected tokens (use ';' to separate expressions on the same line)
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:108:13 Unresolved reference: cipher
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeStatus.kt:120:13 Unresolved reference: cipher
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/media/editor/VideoGlEffects.kt:13:31 Unresolved reference: StaticOverlaySettings
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/media/editor/VideoGlEffects.kt:147:20 Unresolved reference: StaticOverlaySettings
 > Task :app:compileSmokeKotlin FAILED
+> Task :app:compileDebugKotlin FAILED
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/media/editor/VideoGlEffects.kt:13:31 Unresolved reference: StaticOverlaySettings
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/media/editor/VideoGlEffects.kt:147:20 Unresolved reference: StaticOverlaySettings
 FAILURE: Build completed with 2 failures.
 * What went wrong:
 * What went wrong:
-BUILD FAILED in 1m 58s
+BUILD FAILED in 1m 14s
 …
 	at org.gradle.internal.execution.steps.CaptureStateBeforeExecutionStep.execute(CaptureStateBeforeExecutionStep.java:71)
 	at org.gradle.internal.execution.steps.CaptureStateBeforeExecutionStep.execute(CaptureStateBeforeExecutionStep.java:45)
@@ -169,8 +131,8 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 
 ==============================================================================
 
-BUILD FAILED in 1m 58s
-62 actionable tasks: 32 executed, 30 from cache
+BUILD FAILED in 1m 14s
+79 actionable tasks: 32 executed, 47 from cache
 
 --- still running on the build machine when this was written
-   2529      99 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
+   2677      63 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1

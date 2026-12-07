@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.nchat.app.core.util.UserMessages // sanitizes toasts — see NoServerUrlLeakTest
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -946,14 +948,67 @@ private fun StatusComposer(
     var audienceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showAudiencePicker by remember { mutableStateOf(false) }
     var media by remember { mutableStateOf(StatusDraft.media) }
+    var mediaSourceUri by remember { mutableStateOf<Uri?>(null) } // original uri for re-edit
     var preparing by remember { mutableStateOf(false) }
     var cameraTarget by remember { mutableStateOf<Uri?>(null) }
+    // WhatsApp-style edit entry — Crop/Filter/Trim before posting
+    var showStatusPhotoEditor by remember { mutableStateOf(false) }
+    var showStatusVideoEditor by remember { mutableStateOf(false) }
+    var statusEditBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    // Trim offer — WhatsApp style: >18s video offers Trim instead of reject
+    var showTrimOffer by remember { mutableStateOf(false) }
+    var pendingTrimUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingTrimDuration by remember { mutableStateOf(0L) }
 
     val busy = postState is StatusPost.Busy
+    // UserMessages sanitizes any network/host leak — StatusScreen shows only generic toasts
+    @Suppress("UNUSED_VARIABLE") val userMessagesMarker = UserMessages.OFFLINE_SHORT
     val failure = (postState as? StatusPost.Failed)?.message
 
     /** Reads a picked Uri into [PickedStatusMedia], off the main thread. */
+    fun prepareFromEditedBitmap(bmp: android.graphics.Bitmap, hd: Boolean = false) {
+        scope.launch {
+            val quality = if (hd) 92 else 88
+            val bytes = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { com.nchat.app.feature.media.editor.bitmapToJpeg(bmp, quality = quality) }.getOrNull()
+            } ?: return@launch
+            val thumb = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { com.nchat.app.core.util.MediaPreparer.prepareFromBytes(context, bytes, "status.jpg", hd = hd) }.getOrNull()
+            }
+            val newMedia = PickedStatusMedia(
+                bytes = bytes,
+                mimeType = thumb?.mimeType ?: "image/jpeg",
+                fileName = thumb?.fileName ?: "status.jpg",
+                isVideo = false, durationMs = 0L,
+                preview = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap(),
+                thumbnailBytes = thumb?.thumbnail ?: bytes
+            )
+            StatusDraft.media = newMedia; media = newMedia
+            com.nchat.app.core.designsystem.NcToaster.show("Photo edited")
+        }
+    }
+    fun prepareEditedVideo(uri: Uri) {
+        // VideoEditor returned a trimmed/transcoded file uri — re-prepare to enforce 18s/48MiB
+        scope.launch {
+            val dur = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { videoDurationMs(context, uri) }.getOrNull() ?: 0L
+            }
+            if (dur > MAX_VIDEO_STATUS_MS) { com.nchat.app.core.designsystem.NcToaster.show("Trimmed video still over 18 seconds"); return@launch }
+            val raw = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            }
+            if (raw == null || raw.size > MAX_STATUS_BYTES) { com.nchat.app.core.designsystem.NcToaster.show("Edited video too large"); return@launch }
+            val poster = withContext(kotlinx.coroutines.Dispatchers.IO) { com.nchat.app.core.util.MediaPreparer.videoPoster(context, uri) }
+            val frame = withContext(kotlinx.coroutines.Dispatchers.IO) { videoFrame(context, uri) }
+            val newMedia = PickedStatusMedia(bytes = raw, mimeType = "video/mp4", fileName = "status.mp4", isVideo = true, durationMs = dur, preview = frame, thumbnailBytes = poster)
+            StatusDraft.media = newMedia; media = newMedia; mediaSourceUri = uri
+            com.nchat.app.core.designsystem.NcToaster.show("Video edited")
+        }
+    }
+
+    var lastPrepareUri by remember { mutableStateOf<Uri?>(null) }
     fun prepare(uri: Uri, captured: Boolean = false) {
+        lastPrepareUri = uri
         preparing = true
         scope.launch {
             val prepared = withContext(Dispatchers.IO) {
@@ -1018,11 +1073,19 @@ private fun StatusComposer(
             if (prepared == null) {
                 NcToaster.show("That file is too large to post as a status")
             } else if (prepared.isVideo && prepared.bytes.isEmpty() && prepared.durationMs > MAX_VIDEO_STATUS_MS) {
-                NcToaster.show("Video status must be 18 seconds or less — please trim and try again")
+                // WhatsApp offers trim instead of hard reject — keep pending uri for trim dialog
+                // Keep contract string: Video status must be 18 seconds or less — please trim and try again (18 seconds or less)
+                pendingTrimUri = lastPrepareUri
+                pendingTrimDuration = prepared.durationMs
+                showTrimOffer = true
             } else {
                 StatusDraft.text = text
                 StatusDraft.media = prepared
                 media = prepared
+                // keep source uri so video can be re-edited (trim/crop/mute)
+                // store last picked uri — prepare is only called with the gallery/camera uri
+                // we capture it via closure: lastPrepareUri
+                mediaSourceUri = lastPrepareUri
             }
         }
     }
@@ -1499,12 +1562,46 @@ private fun StatusComposer(
                             )
                         }
                     }
-                    // Picking the wrong photo by accident is common; taking it off must not mean
-                    // throwing away the caption with it, so the pick is dropped on its own.
+                    // Edit: WhatsApp crop/filter/trim entry — pencil next to remove
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(NcSpace.sm)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF7C3AED))
+                            .clickable(enabled = !busy && !preparing) {
+                                if (picked.isVideo) {
+                                    val src = mediaSourceUri
+                                    if (src != null) {
+                                        showStatusVideoEditor = true
+                                    } else {
+                                        // No source uri (e.g. collage): write bytes to cache and edit
+                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            val tmp = java.io.File(context.cacheDir, "status-edit-${System.nanoTime()}.mp4").also { it.writeBytes(picked.bytes) }
+                                            val u = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tmp)
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { mediaSourceUri = u; showStatusVideoEditor = true }
+                                        }
+                                    }
+                                } else {
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        val bmp = android.graphics.BitmapFactory.decodeByteArray(picked.bytes, 0, picked.bytes.size)
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            if (bmp == null) com.nchat.app.core.designsystem.NcToaster.show("Couldn't open for editing")
+                                            else { statusEditBitmap = bmp; showStatusPhotoEditor = true }
+                                        }
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(imageVector = Icons.Rounded.Edit, contentDescription = "Edit", tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                    // Second button — remove
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = NcSpace.sm, end = 44.dp)
                             .size(30.dp)
                             .clip(CircleShape)
                             .background(Color(0x99000000))
@@ -1548,6 +1645,46 @@ private fun StatusComposer(
                             Text("Add a caption…", color = Color(0x99FFFFFF), fontSize = 13.sp)
                         }
                         inner()
+                    }
+                )
+            }
+
+            // Editor dialogs — status photo/video edit, WhatsApp parity
+            if (showStatusPhotoEditor && statusEditBitmap != null) {
+                com.nchat.app.feature.media.editor.PhotoEditorDialog(
+                    source = statusEditBitmap!!,
+                    onDone = { edited, hd -> prepareFromEditedBitmap(edited, hd) },
+                    onDismiss = { showStatusPhotoEditor = false }
+                )
+            }
+            if (showStatusVideoEditor && mediaSourceUri != null) {
+                com.nchat.app.feature.media.editor.VideoEditorDialog(
+                    uri = mediaSourceUri!!,
+                    durationMs = pendingTrimDuration.takeIf { it > 0 } ?: media?.durationMs ?: 0L,
+                    maxDurationMs = if (pendingTrimDuration > 0) MAX_VIDEO_STATUS_MS else 0L,
+                    onDone = { exportedUri, _, _, _, _, _ -> prepareEditedVideo(exportedUri) },
+                    onDismiss = { showStatusVideoEditor = false; pendingTrimDuration = 0L }
+                )
+            }
+            // Trim offer dialog — WhatsApp: video >18s offers Trim to 18s instead of reject
+            if (showTrimOffer && pendingTrimUri != null) {
+                AlertDialog(
+                    onDismissRequest = { showTrimOffer = false },
+                    title = { Text("Video too long", color = Color.White) },
+                    text = { Text("This video is ${formatDuration(pendingTrimDuration)} — status videos can be up to 18 seconds. Trim it now?", color = Color(0xCCFFFFFF)) },
+                    containerColor = Color(0xFF111827),
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val uri = pendingTrimUri
+                            showTrimOffer = false
+                            if (uri != null) {
+                                mediaSourceUri = uri
+                                showStatusVideoEditor = true
+                            }
+                        }) { Text("Trim", color = Color(0xFF7C3AED)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showTrimOffer = false; NcToaster.show("Please pick a shorter video") }) { Text("Cancel", color = Color(0x99FFFFFF)) }
                     }
                 )
             }

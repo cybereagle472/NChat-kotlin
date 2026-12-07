@@ -29,11 +29,13 @@ object MediaPreparer {
 
     /** Longest side of the uploaded image. */
     private const val MAX_DIMENSION = 1600
+    private const val MAX_DIMENSION_HD = 2800
 
     /** Longest side of the preview stored in `thumbnail_url`. */
     private const val THUMB_DIMENSION = 320
 
     private const val QUALITY = 85
+    private const val QUALITY_HD = 92
     private const val THUMB_QUALITY = 70
 
     data class Prepared(
@@ -103,8 +105,10 @@ object MediaPreparer {
      * thumbnail. Returns null when the image cannot be decoded (the caller then falls back to
      * uploading the original file).
      */
-    fun prepare(context: Context, uri: Uri, fileName: String): Prepared? {
+    fun prepare(context: Context, uri: Uri, fileName: String, hd: Boolean = false): Prepared? {
         val resolver = context.contentResolver
+        val maxDim = if (hd) MAX_DIMENSION_HD else MAX_DIMENSION
+        val quality = if (hd) QUALITY_HD else QUALITY
 
         // Pass 1: bounds only, so a 50 MP photo is never fully decoded.
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -115,7 +119,7 @@ object MediaPreparer {
 
         // Pass 2: decode at the smallest power-of-two sample that is still >= the target.
         val options = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, MAX_DIMENSION)
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDim)
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val decoded = runCatching {
@@ -123,10 +127,10 @@ object MediaPreparer {
         }.getOrNull() ?: return null
 
         val rotated = rotate(decoded, exifRotation(context, uri))
-        val main = scaleDown(rotated, MAX_DIMENSION)
+        val main = scaleDown(rotated, maxDim)
         val thumb = scaleDown(main, THUMB_DIMENSION)
 
-        val jpeg = encode(main, QUALITY) ?: return null
+        val jpeg = encode(main, quality) ?: return null
         val thumbnail = encode(thumb, THUMB_QUALITY)
 
         val stem = fileName.substringBeforeLast('.', fileName).ifBlank { "photo" }
@@ -173,6 +177,19 @@ object MediaPreparer {
         val width = (bitmap.width * ratio).toInt().coerceAtLeast(1)
         val height = (bitmap.height * ratio).toInt().coerceAtLeast(1)
         return Bitmap.createScaledBitmap(bitmap, width, height, true)
+    }
+
+    /** Re-encode already-decoded bytes (e.g. collage/layout edit) without re-reading a Uri. */
+    fun prepareFromBytes(context: Context, bytes: ByteArray, fileName: String, hd: Boolean = false): Prepared? {
+        val maxDim = if (hd) MAX_DIMENSION_HD else MAX_DIMENSION
+        val quality = if (hd) QUALITY_HD else QUALITY
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val main = scaleDown(decoded, maxDim)
+        val thumb = scaleDown(main, THUMB_DIMENSION)
+        val jpeg = encode(main, quality) ?: return null
+        val thumbnail = encode(thumb, THUMB_QUALITY)
+        val stem = fileName.substringBeforeLast('.', fileName).ifBlank { "photo" }
+        return Prepared(bytes = jpeg, thumbnail = thumbnail, fileName = "$stem.jpg", mimeType = "image/jpeg")
     }
 
     private fun encode(bitmap: Bitmap, quality: Int): ByteArray? = runCatching {

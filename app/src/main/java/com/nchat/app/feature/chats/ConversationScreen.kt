@@ -1263,9 +1263,19 @@ fun ConversationScreen(
                 allowViewOnce = picked.allowViewOnce,
                 onCancel = { preview = null },
                 onSend = { caption, viewOnce ->
+                    // fallback path — kept for compat; new path uses onSendWithUri below
                     preview = null
                     deliverPicked(
                         uri = picked.uri,
+                        kind = picked.kind,
+                        viewOnce = viewOnce,
+                        caption = caption.ifBlank { null }
+                    )
+                },
+                onSendWithUri = { editedUri, caption, viewOnce ->
+                    preview = null
+                    deliverPicked(
+                        uri = editedUri,
                         kind = picked.kind,
                         viewOnce = viewOnce,
                         caption = caption.ifBlank { null }
