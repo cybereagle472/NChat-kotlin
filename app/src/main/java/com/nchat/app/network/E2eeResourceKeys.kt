@@ -24,10 +24,15 @@ object E2eeResourceKeys {
     private val sframeCache = mutableMapOf<String, ByteArray>() // callId -> key
 
     private fun storeDir(): File? {
-        val ctx = ServiceLocator.requireContextMaybe() ?: return null
-        val dir = File(ctx.filesDir, "e2ee_resource_keys")
-        if (!dir.exists()) dir.mkdirs()
-        return dir
+        return try {
+            val ctx = ServiceLocator::class.java.getDeclaredField("appContext").let { f ->
+                f.isAccessible = true
+                f.get(ServiceLocator) as? android.content.Context
+            } ?: return null
+            val dir = File(ctx.filesDir, "e2ee_resource_keys")
+            if (!dir.exists()) dir.mkdirs()
+            dir
+        } catch (_: Exception) { null }
     }
 
     private fun fileFor(name: String): File? = storeDir()?.let { File(it, "$name.bin") }

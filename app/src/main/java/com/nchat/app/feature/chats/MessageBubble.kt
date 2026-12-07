@@ -199,11 +199,13 @@ fun MessageBubble(
      * `Orientation.Horizontal`), so the conversation still scrolls normally when the finger moves
      * up or down — the same split WhatsApp makes.
      */
+    // Swipe-to-reply with direction discrimination: vertical scroll owns the gesture until
+    // deliberate horizontal intent is clear (ratio + touchSlop). Fixes accidental replies on fast flicks.
     val swipe = remember(message.id) { Animatable(0f) }
     val swipeScope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val swipeTrigger = with(density) { 56.dp.toPx() }
-    val swipeCeiling = with(density) { 88.dp.toPx() }
+    val swipeTrigger = with(density) { 72.dp.toPx() }
+    val swipeCeiling = with(density) { 96.dp.toPx() }
     val reveal = (swipe.value / swipeCeiling).coerceIn(0f, 1f)
 
     Row(
@@ -213,13 +215,9 @@ fun MessageBubble(
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
     ) {
-        // Selection mode: a tick column on the inner edge of the row, before the bubble, so the
-        // check always sits next to the message it belongs to.
         if (selectionMode) {
             SelectionCheck(selected = selected)
         }
-        // Group chats prefix an incoming run with the sender's 30dp avatar; later bubbles
-        // in the same run keep a spacer so they stay aligned underneath it.
         if (!mine && showAuthor) {
             if (showAvatar) {
                 GroupSenderAvatar(message.authorName)
@@ -227,28 +225,50 @@ fun MessageBubble(
                 Spacer(modifier = Modifier.size(38.dp))
             }
         }
-    /*
-     * The bubble itself is the swipe surface, in a Box of its own so the reply arrow can sit
-     * immediately at its leading edge — the arrow is a sibling of the bubble, not something
-     * measured against the row, which is why it lines up for a right-aligned bubble and a
-     * left-aligned one alike.
-     */
     Box(
         modifier = Modifier
             .offset { IntOffset(swipe.value.roundToInt(), 0) }
-            .draggable(
-                orientation = Orientation.Horizontal,
-                state = rememberDraggableState { delta ->
-                    swipeScope.launch {
-                        swipe.snapTo((swipe.value + delta).coerceIn(0f, swipeCeiling))
+            .pointerInput(message.id) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var pastSlop = false
+                    var horizontalClaimed = false
+                    var dragH = 0f
+                    var dragV = 0f
+                    val slop = viewConfiguration.touchSlop
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ch.pressed) break
+                        val dx = ch.position.x - down.position.x
+                        val dy = ch.position.y - down.position.y
+                        dragH = dx
+                        dragV = dy
+                        val adx = kotlin.math.abs(dx)
+                        val ady = kotlin.math.abs(dy)
+                        if (!pastSlop) {
+                            if (adx < slop && ady < slop) continue
+                            pastSlop = true
+                            // Vertical-dominant → let LazyColumn scroll, abort swipe.
+                            if (ady > adx * 1.4f || ady > slop && adx < slop * 1.2f) break
+                            // Require deliberate horizontal: at least 12dp and ratio >1.5
+                            if (adx < with(density) { 12.dp.toPx() } || adx < ady * 1.5f) break
+                            if (dx < 0) break // only right-swipe replies
+                            horizontalClaimed = true
+                            ch.consume()
+                        } else if (horizontalClaimed) {
+                            val clamped = dx.coerceIn(0f, swipeCeiling)
+                            swipe.snapTo(clamped)
+                            ch.consume()
+                        }
                     }
-                },
-                onDragStopped = {
-                    val quoted = swipe.value >= swipeTrigger
+                    val quoted = horizontalClaimed && dragH >= swipeTrigger && kotlin.math.abs(dragV) < dragH * 0.7f
                     if (quoted) onSwipeReply()
-                    swipeScope.launch { swipe.animateTo(0f, tween(160)) }
+                    if (horizontalClaimed || swipe.value > 0f) {
+                        swipeScope.launch { swipe.animateTo(0f, tween(220)) }
+                    }
                 }
-            )
+            }
     ) {
         if (reveal > 0.01f) {
             Box(
