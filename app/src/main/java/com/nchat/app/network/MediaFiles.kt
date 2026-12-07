@@ -793,12 +793,7 @@ object MediaFiles {
         parsed.path ?: url
     }.getOrDefault(url)
 
-    private fun Throwable.short(): String = when (this) {
-        is java.net.UnknownHostException -> "no connection"
-        is java.net.SocketTimeoutException -> "the server did not answer"
-        is IOException -> message ?: "network error"
-        else -> message ?: javaClass.simpleName
-    }
+    private fun Throwable.short(): String = com.nchat.app.core.util.UserMessages.cause(this)
 }
 
 /**

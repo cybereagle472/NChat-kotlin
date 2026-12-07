@@ -1008,7 +1008,7 @@ class NChatApi(private val client: ApiClient) {
             path = T::class.simpleName ?: "payload",
             status = null,
             millis = 0L,
-            error = error.message?.take(200) ?: error.javaClass.simpleName
+            error = com.nchat.app.core.util.UserMessages.cause(error).take(200)
         )
         throw error
     }

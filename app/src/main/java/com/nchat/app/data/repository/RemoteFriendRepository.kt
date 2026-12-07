@@ -576,12 +576,8 @@ class RemoteFriendRepository(
         }
     }
 
-    /** Turns an HTTP/network failure into the sentence a toast shows. */
-    private fun Throwable.describeAction(): String = when (this) {
-        is com.nchat.app.network.ApiException -> "server said $status: $message"
-        is java.io.IOException -> "network: ${message ?: javaClass.simpleName}"
-        else -> message ?: javaClass.simpleName
-    }
+    /** Turns an HTTP/network failure into the sentence a toast shows — never a host or URL. */
+    private fun Throwable.describeAction(): String = com.nchat.app.core.util.UserMessages.cause(this)
 
     private fun UserDto.toFriend(relation: FriendRelation, requestedAt: Long? = null) = Friend(
         id = id,

@@ -166,7 +166,7 @@ fun StartupUpdateGate(modifier: Modifier = Modifier) {
                     notice = GateNotice("Update cancelled. You can try again later.", isError = true)
                     throw error
                 }
-                notice = GateNotice(error.message ?: "Could not download the update.", isError = true)
+                notice = GateNotice(com.nchat.app.core.util.UserMessages.cause(error), isError = true)
             } finally {
                 installing = false
                 progress = null

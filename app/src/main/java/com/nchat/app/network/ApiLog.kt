@@ -35,9 +35,11 @@ object ApiLog {
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     fun record(method: String, path: String, status: Int?, millis: Long, error: String?) {
+        // Never store a host/URL in diagnostics that Sync check may display
+        val clean = error?.let { if (com.nchat.app.core.util.UserMessages.containsHost(it)) com.nchat.app.core.util.UserMessages.cause(Exception(it)) else it }
         synchronized(entries) {
             if (entries.size >= CAPACITY) entries.removeFirst()
-            entries.addLast(Entry(System.currentTimeMillis(), method, path, status, millis, error))
+            entries.addLast(Entry(System.currentTimeMillis(), method, path, status, millis, clean))
         }
     }
 

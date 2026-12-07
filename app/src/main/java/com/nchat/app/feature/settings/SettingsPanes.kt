@@ -1495,7 +1495,7 @@ fun AccountSecurityPane(onBack: () -> Unit) {
             result.onSuccess { list ->
                 sessions = list
             }.onFailure { err ->
-                sessionsError = err.message ?: "Could not load active sessions"
+                sessionsError = com.nchat.app.core.util.UserMessages.cause(err)
             }
             loadingSessions = false
         }

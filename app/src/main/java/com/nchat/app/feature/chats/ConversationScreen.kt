@@ -864,7 +864,7 @@ fun ConversationScreen(
                                     onVotePoll = { id, indices ->
                                         if (!peerDeleted) scope.launch {
                                             viewModel.onVotePoll(id, indices).onFailure { err ->
-                                                NcToaster.show(err.message ?: "Could not record vote")
+                                                NcToaster.show(com.nchat.app.core.util.UserMessages.forPollVote(err))
                                             }
                                         }
                                     },
@@ -873,7 +873,7 @@ fun ConversationScreen(
                                             viewModel.onClosePoll(id).onSuccess {
                                                 NcToaster.show("Poll closed")
                                             }.onFailure { err ->
-                                                NcToaster.show(err.message ?: "Could not close poll")
+                                                NcToaster.show(com.nchat.app.core.util.UserMessages.cause(err))
                                             }
                                         }
                                     },
@@ -1320,7 +1320,7 @@ fun ConversationScreen(
                             else "Disappearing messages set to ${it.label}"
                         )
                     }.onFailure { err ->
-                        NcToaster.show(err.message ?: "Could not update disappearing timer")
+                        NcToaster.show(com.nchat.app.core.util.UserMessages.cause(err))
                     }
                     disappearingSaving = false
                 }
@@ -1339,7 +1339,7 @@ fun ConversationScreen(
                         createPollOpen = false
                         NcToaster.show("Poll sent")
                     }.onFailure { err ->
-                        NcToaster.show(err.message ?: "Could not create poll")
+                        NcToaster.show(com.nchat.app.core.util.UserMessages.cause(err))
                     }
                     creatingPoll = false
                 }

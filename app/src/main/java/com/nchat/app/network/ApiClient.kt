@@ -250,7 +250,7 @@ class ApiClient(
                 path,
                 null,
                 System.currentTimeMillis() - started,
-                error.message ?: error.javaClass.simpleName
+                com.nchat.app.core.util.UserMessages.cause(error)
             )
             throw error
         }
