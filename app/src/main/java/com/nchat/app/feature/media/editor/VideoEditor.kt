@@ -32,10 +32,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
-import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition as TransformerComposition
 import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -378,17 +376,22 @@ private fun formatMs(ms: Long): String {
     val s = ms / 1000; return "%d:%02d".format(s / 60, s % 60)
 }
 
-/** Export via Media3 Transformer — trim + crop (Presentation) + mute. */
+/** Export via Media3 Transformer — trim + crop + rotate/flip + filter/adjust (RgbMatrix) + overlay burn + mute. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 suspend fun exportVideo(context: Context, uri: Uri, state: VideoEditorState): File? = withContext(Dispatchers.IO) {
     try {
         val out = File(context.cacheDir, "video-edit-${System.nanoTime()}.mp4")
-        val needTransform = state.trimStartMs > 0 || state.effectiveEnd < state.durationMs || state.muted || state.rotationSteps % 4 != 0 || state.cropRect != Rect(0f, 0f, 1f, 1f) || state.overlays.isNotEmpty()
-        if (!needTransform) {
-            return@withContext null
-        }
+        val needTrim = state.trimStartMs > 0 || state.effectiveEnd < state.durationMs
+        val needVisual = state.cropRect != Rect(0f, 0f, 1f, 1f) ||
+            state.rotationSteps % 4 != 0 || state.flipH ||
+            state.filter != ColorFilters.Preset.Original ||
+            state.brightness != 0f || state.contrast != 1f || state.saturation != 1f ||
+            state.overlays.isNotEmpty() || state.hd
+        val needTransform = needTrim || state.muted || needVisual
+        if (!needTransform) return@withContext null
+
         var mediaItemBuilder = MediaItem.Builder().setUri(uri)
-        if (state.trimStartMs > 0 || state.effectiveEnd < state.durationMs) {
+        if (needTrim) {
             val clipping = MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionMs(state.trimStartMs)
                 .setEndPositionMs(state.effectiveEnd)
@@ -397,16 +400,48 @@ suspend fun exportVideo(context: Context, uri: Uri, state: VideoEditorState): Fi
         }
         val mediaItem = mediaItemBuilder.build()
 
-        // HD: original height vs 720 — if hd true, keep 1080
-        val targetHeight = if (state.hd) 1080 else 720
-        var presentation: Presentation? = null
-        if (state.cropRect != Rect(0f, 0f, 1f, 1f) || state.rotationSteps % 4 != 0) {
-            presentation = Presentation.createForHeight(targetHeight)
-        } else if (state.hd) {
-            // hd still needs to preserve height — no transform needed if already hd? Keep as-is
-            presentation = Presentation.createForHeight(targetHeight)
+        // Resolve video dimensions for overlay bitmap sizing — best-effort.
+        var vidW = 0
+        var vidH = 0
+        try {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(context, uri)
+                vidW = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                vidH = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                // Handle rotation swap: Media3 normalizes rotation, but overlay sizing should match storage orientation.
+                val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (rot == 90 || rot == 270) {
+                    val tmp = vidW; vidW = vidH; vidH = tmp
+                }
+            } finally { runCatching { r.release() } }
+        } catch (_: Exception) {}
+        if (vidW <= 0 || vidH <= 0) {
+            // Fallback: square-ish placeholder; overlay still burns centered with correct normalized coords
+            val aspect = if (state.cropRect != Rect(0f, 0f, 1f, 1f)) {
+                val w = state.cropRect.right - state.cropRect.left
+                val h = state.cropRect.bottom - state.cropRect.top
+                if (h == 0f) 1f else w / h
+            } else 1f
+            if (aspect >= 1f) { vidW = 1280; vidH = (1280 / aspect).toInt().coerceIn(16, 4096) }
+            else { vidH = 1280; vidW = (1280 * aspect).toInt().coerceIn(16, 4096) }
         }
-        val effects = if (presentation != null) Effects(emptyList(), listOf(presentation)) else Effects.EMPTY
+
+        val videoEffects = buildVideoEffects(
+            cropRect = state.cropRect,
+            rotationSteps = state.rotationSteps,
+            flipH = state.flipH,
+            hd = state.hd,
+            filter = state.filter,
+            filterStrength = state.filterStrength,
+            brightness = state.brightness,
+            contrast = state.contrast,
+            saturation = state.saturation,
+            overlays = state.overlays,
+            videoWidth = vidW,
+            videoHeight = vidH,
+        )
+        val effects = if (videoEffects.isNotEmpty()) Effects(emptyList(), videoEffects) else Effects.EMPTY
 
         val editedItem = EditedMediaItem.Builder(mediaItem)
             .setRemoveAudio(state.muted)
