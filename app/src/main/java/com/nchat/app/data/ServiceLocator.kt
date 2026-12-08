@@ -770,6 +770,9 @@ object ServiceLocator {
         com.nchat.app.data.media.StorageCleanupManager(requireContext(), mediaDatabase)
     }
 
+    /** Public accessor for media lifecycle (background threads). Null when not yet initialised. */
+    fun appContextForMedia(): android.content.Context? = appContext
+
     val profileRepository: ProfileRepository by lazy {
         RemoteProfileRepository(api, tokens, appScope)
     }

@@ -1331,6 +1331,23 @@ class RemoteChatRepository(
                     markFailed(chatId, localId, "The upload did not return a shareable URL")
                     return@launch
                 }
+                // Phase 2 — persist sent copy into NChat/Media/.../Sent for offline & gallery.
+                runCatching {
+                    val ctx = com.nchat.app.data.ServiceLocator.appContextForMedia()
+                    if (ctx != null) com.nchat.app.data.media.MediaLifecycle.persistSent(
+                        context = ctx,
+                        db = com.nchat.app.data.ServiceLocator.mediaDatabase,
+                        store = com.nchat.app.data.ServiceLocator.mediaStore,
+                        ownerId = myId,
+                        messageId = localId,
+                        chatId = chatId,
+                        remoteUrl = uploadedUrl,
+                        bytes = bytes,
+                        fileName = fileName,
+                        mimeType = mimeType,
+                        senderId = myId
+                    )
+                }
                 // The file is on the server; what is left is a small JSON post, not worth a ring.
                 //
                 // The bubble switches to the uploaded file immediately instead of waiting for the
@@ -2900,6 +2917,7 @@ class RemoteChatRepository(
         val model = dto.toModel(chatId)
         if (stream(chatId).value.any { it.id == model.id }) return
         updateMessages(chatId) { (it + model).sortedBy { message -> message.timestamp } }
+        trackIncomingMedia(dto, model)
     }
 
     /**
@@ -2922,6 +2940,28 @@ class RemoteChatRepository(
         updateMessages(chatId) { messages ->
             if (messages.none { it.id == model.id }) messages else {
                 messages.map { if (it.id == model.id) model else it }
+            }
+        }
+        trackIncomingMedia(dto, model)
+    }
+
+    private fun trackIncomingMedia(dto: MessageDto, model: com.nchat.app.data.model.Message) {
+        val url = model.mediaUrl?.takeIf { it.isNotBlank() } ?: return
+        if (com.nchat.app.network.SealedMedia.isSealed(url)) return
+        if (model.isMine) return
+        val ctx = com.nchat.app.data.ServiceLocator.appContextForMedia() ?: return
+        scope.launch {
+            runCatching {
+                com.nchat.app.data.media.MediaLifecycle.registerRemote(
+                    db = com.nchat.app.data.ServiceLocator.mediaDatabase,
+                    ownerId = myId,
+                    messageId = model.id,
+                    chatId = model.chatId,
+                    remoteUrl = url,
+                    fileName = model.fileName,
+                    mimeType = null,
+                    senderId = model.authorId
+                )
             }
         }
     }

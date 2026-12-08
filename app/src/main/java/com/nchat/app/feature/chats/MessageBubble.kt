@@ -1040,10 +1040,14 @@ private fun VoiceContent(
         if (audioFile != null) return@LaunchedEffect
         loading = true
         loadError = null
+        val ctx = LocalContext.current
         val result = MediaFiles.local(url)
         loading = false
         result.fold(
-            onSuccess = { file -> audioFile = file },
+            onSuccess = { file ->
+                audioFile = file
+                runCatching { com.nchat.app.data.media.MediaLifecycle.persistDownloadedFile(ctx, url, file) }
+            },
             onFailure = { error ->
                 if (MediaFiles.isGone(error)) {
                     // The server no longer has it. Remembered, so the next tap answers at once
