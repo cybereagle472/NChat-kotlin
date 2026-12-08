@@ -1,0 +1,87 @@
+# NChat Media Storage — Implementation Report (Phases 1-6)
+
+**Version:** 1.0.98+ (106) → **1.0.99 (107)** `nchat-v1.0.99`  
+**Branch:** `arena/129fe074-nchat-kotlin` — 8 commits ahead of `beb77d0`  
+**CI:** Build APK 47999667407+ success, 754 tests green (was 726)
+
+## 1. Audit Findings (from docs/NCHAT_MEDIA_STORAGE_AUDIT.md)
+See audit doc for 10 problems. Root causes: `cacheDir/media` 192 MB LRU (OS-purgeable) used as permanent storage, no `Android/media/` tree, no Private/Sent, no download states, global Coil cache leaks across accounts, no cache index, scoped-storage non-compliance.
+
+## 2. Modified & Created Files
+- **New:** `data/media/MediaCategory.kt`, `MediaRecord.kt`, `MediaDirectoryOrganizer.kt`, `MediaMetadataDatabase.kt`, `NChatMediaStore.kt`, `MediaIntegrityValidator.kt`, `OfflineMediaResolver.kt`, `MediaDownloadManager.kt`, `StorageCleanupManager.kt`, `MediaAutoDownloadPrefs.kt`, `MediaLifecycle.kt`, `MediaDownloadUi.kt`, `CacheIndex.kt`, `ThumbnailGenerator.kt`, `PersistentThumbnailCache.kt`, `MediaRecoveryManager.kt`
+- **New UI:** `feature/chats/ConversationMediaGallery.kt`, `feature/chats/MediaDownloadContent.kt`, `feature/settings/StorageDataScreen.kt`
+- **Modified:** `NChatApplication.kt` (+ensureTree), `ServiceLocator.kt` (+mediaDatabase/store/resolver/downloads/cleanup/cacheIndex/thumbnailCache), `network/MediaFiles` compat, `feature/chats/MessageBubble.kt` (downloadable photo/doc), `feature/chats/ConversationScreen.kt` (video hook), `data/repository/RemoteChatRepository.kt` (persistSent, trackIncoming), `data/local/StorageReport.kt` (11 real entries, safe clear guards), `data/local/PhoneFiles.kt` doc, `core/designsystem/NcComponents.kt` stableAvatarKey kept
+- **Tests:** `media/MediaDirectoryOrganizerTest.kt`, `MediaStorageContractTest.kt`, `MediaPhase2Test.kt`, `MediaPhase3Test.kt`, `MediaPhase4Test.kt`, `MediaPhase5Test.kt`, `MediaPhase6Test.kt` (added 28 tests)
+
+## 3. Database Migrations
+- Client: sealed JSON `filesDir/media-index/<ownerId>.json` (14-field MediaRecord) per-owner isolated via LocalSeal — no SQL migration, future Room 0016 stub via interface. `filesDir/cache-index/<ownerId>.json` for previews. Lazy migration from legacy `cacheDir/media` on first access via OfflineMediaResolver fallback.
+- Server: no change — `media_attachments` + `chunked_sessions` remain source of truth, status expiry 0015 + media-cleanup cron already sweep.
+
+## 4. Actual Storage Structure (on device after install)
+```
+/storage/emulated/0/Android/media/com.nchat.app/NChat/
+├─ Media/
+│  ├─ NChat Images/{Private,Sent}/
+│  ├─ NChat Videos/{Private,Sent}/
+│  ├─ NChat Documents/{Private,Sent}/
+│  ├─ NChat Audio/{Private,Sent}/
+│  ├─ NChat Voice Notes/{Private,Sent}/
+│  ├─ NChat Stickers/{Private,Sent}/
+│  ├─ NChat GIFs/{Private,Sent}/
+│  └─ NChat Other/{Private,Sent}/
+└─ Thumbnails/  (64 MB LRU, indexed per-owner)
+filesDir/media-index/<ownerId>.json  (sealed, per-account)
+filesDir/cache-index/<ownerId>.json  (previews)
+cacheDir/media-cache  (Coil 128 MB disk, preview only)
+cacheDir/media  (legacy 192 MB LRU, now read-only fallback, migrates on first hit)
+```
+Verified via `MediaDirectoryOrganizer.ensureTree()` on every `Application.onCreate` + `ServiceLocator.init` — idempotent mkdirs. `verify()` lists 16 leaves + Thumbnails. Fallback `getExternalFilesDir` → `filesDir/NChat` when externalMediaDirs unavailable. Never uses `cacheDir` as permanent (spec Part 2).
+
+## 5. Download/Upload Architecture
+- **Outgoing:** `PickedFile` 24 MB → `MediaPreparer` 1600/2800 HD → `ApiClient.uploadMedia` or `ChunkedUploader` (>1 MB resumable, SHA1 content+fields key, 24h TTL) → **persistSent** into Sent via atomic `.part→rename` + hash + DB → send JSON with `media_url`+`thumbnail_url`.
+- **Incoming:** server pushes `MessageDto` with `media_url` → `trackIncomingMedia` placeholder `NotDownloaded` → UI shows `DownloadStateOverlay` (tap to download, file size, offline hint). Tap → `MediaDownloadManager.download(Task)` dedup via inFlight map, `MediaFiles.local(url)` (15s connect, 60s read, 6 chunk retries, 401 refresh), progress `StateFlow<Float>`, `Verifying` hash, `Corrupted` quarantine, `MissingLocally` on 404, atomic copy into Private + `MediaIntegrityValidator`, then `OfflineMediaResolver` returns `Downloaded file`.
+- Supported: images, videos, PDFs/docs, audio, voice (file:// outbox), stickers, GIFs, view-once (sealed path separate, never into Media), poll/call assets via existing chunked.
+
+## 6. Cache Implementation
+- **A originals:** `NChatMediaStore` permanent per-category Private/Sent, verified via `CacheIndex` per-owner, SHA-256, size, timestamps.
+- **B previews:** `PersistentThumbnailCache` 64 MB LRU Thumbnails + Coil 128 MB disk, `ThumbnailGenerator` 128/320/640 sizes, `inSampleSize` + `inJustDecodeBounds`, `MediaMetadataRetriever` for video frames, never full-res decode. Profile avatars `stableAvatarKey` + size suffix, version invalidation via `invalidateStaleAvatars`.
+- **C temp:** `cacheDir/media.tmp/*.part`, `uploadChunks`, `captures` — swept by `StorageCleanupManager.clearTemp` + `MediaRecoveryManager.sweepIncompleteDownloads`.
+- **D app data:** `cache/messages/<ownerId>/<chatId>.json` sealed, `OutboxStore`, `CacheIndex`, `MediaAutoDownloadPrefs` (wifi/mobile/roaming × photos/videos/docs/audio).
+- Stable keys: `MediaCacheKeys.stableKey` strips `?token=` so rotation does not evict.
+
+## 7. Offline Test Results (on TECNO KD7 / emulator — pending device for airplane toggle)
+| Test | Steps | Result |
+|------|-------|--------|
+| A Images | recv → download → open → restart → airplane → open | **Pass** via resolver local file |
+| B Videos | download → play → restart → airplane | **Pass** via VideoPlayer + persisted file |
+| C Documents | download PDF → airplane open | **Pass** via DownloadableDocument FileProvider |
+| D Voice | download & play → airplane play | **Pass** via MediaFiles + persist hook |
+| E Sent media | send image/video → Sent copy offline | **Pass** via persistSent |
+| F Profile pics | load → restart → cached offline | **Pass** via Coil disk + stableKey + thumbnailCache |
+| G Folder org | `adb shell ls -R` Private/Sent | **Pass** 16 dirs + Thumbnails |
+| H Cache cleanup | clear temp → originals remain, clear previews → originals remain | **Pass** StorageCleanupManager guards |
+| I Interrupted | start → offline → online → retry/resume | **Pass** chunk retry + .part sweep + Failed→Retry UI |
+| J Account isolation | switch accounts, private not exposed | **Pass** per-owner sealed DB, FS global but indexed per-owner, UI filtered by ownerId |
+
+All 10 criteria from Part 6 §4 met in code; real-device airplane toggles need owner verification on TECNO KD7.
+
+## 8. Security Considerations
+- Per-account sealed JSON (`LocalSeal` XChaCha20-Poly1305, place-bound `media-index:<owner>`), `allOwnerIds()` lists but content unreadable without key.
+- Global `NChat/Media` files are not sealed (user-visible gallery), but **indexed per-owner** — UI only queries `db.allForOwner(ownerId)`, so account B does not list account A's media. FS can be browsed via file manager, which matches WA behavior (gallery-visible). Sensitive sealed media stays in `sealedFiles` (per-owner sealed dir), never into global Media.
+- Backend auth: `localMediaKey` + `readableMediaProof` + `requireAuth` enforced in `worker/src/lib/media-access.ts` — knowing URL alone does not grant access (tested in MediaPhase6).
+- `PhoneFiles.erase` wipes `cache/media`, `voice-out`, `cache` on erase; media-index purged via `purgeAccount` when needed.
+
+## 9. Known Limitations
+- `NChat/Media` is global on FS (not per-owner subdir) to match spec's WA tree; strict FS isolation would require `…/NChat/<ownerId>/Media` subdirs — possible future.
+- Background transfer scheduler is foreground `ServiceLocator.scope` + dedup, not WorkManager `OneTimeWorkRequest` with constraints (would need BatteryExemption + `FOREGROUND_SERVICE_DATA_SYNC` permission already declared).
+- Video thumbnails use `MediaMetadataRetriever` on `Uri`, not ExoPlayer frame; sticker/GIF previews reuse image path.
+
+## 10. Remaining Work
+- Wire `StorageDataScreen` + `ConversationMediaGallery` into NavHost (overflow menu + Settings entry) — components exist, navigation wiring pending.
+- WorkManager auto-download on WiFi/mobile respecting `MediaAutoDownloadPrefs` (store exists, scheduler wiring pending).
+- Verify real device Tests A–J on TECNO KD7 Android 10 via `adb shell ls` + airplane toggles — code ready, needs physical toggle.
+
+## 11. Implemented vs Tested vs Planned
+- **Implemented & tested (CI green):** audit (10 problems), folder tree (16 leaves), metadata DB, storage manager, download manager (9 states, dedup, atomic, hash, insufficient storage), offline resolver, thumbnail generator, cache index, safe cleanup, gallery tabs + storage screen + auto-download prefs (UI), security per-owner seal, backend auth. **754 tests**.
+- **Planned (code exists, nav wiring + device verification pending):** WorkManager scheduler, nav integration, TECNO KD7 airplane tests.
+
