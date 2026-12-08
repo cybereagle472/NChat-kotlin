@@ -41,11 +41,17 @@ class NChatMediaStore(
             }
         val direction = if (isMine) MediaDirection.Sent else MediaDirection.Private
         val dest = MediaDirectoryOrganizer.destinationFile(context, category, direction, fileName)
+        // Insufficient storage check — fail fast with clear error instead of corrupt write.
+        val available = try { dest.parentFile?.let { android.os.StatFs(it.absolutePath).availableBytes } ?: Long.MAX_VALUE } catch (_: Exception) { Long.MAX_VALUE }
+        if (bytes.size.toLong() > available) throw java.io.IOException("Not enough storage — ${bytes.size} bytes needed, $available available")
         // Atomic write via .part
         val tmp = File(dest.parentFile, "${dest.name}.part")
         try {
             FileOutputStream(tmp).use { it.write(bytes) }
-            tmp.renameTo(dest)
+            if (!tmp.renameTo(dest)) {
+                dest.delete()
+                tmp.renameTo(dest)
+            }
         } catch (e: Exception) {
             CrashLog.note("NChatMediaStore write failed", e)
             runCatching { tmp.delete() }
