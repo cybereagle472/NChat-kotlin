@@ -99,6 +99,7 @@ fun DownloadablePhotoContent(
                         result.fold(
                             onSuccess = { file -> localFile = file; downloadState = MediaDownloadState.Downloaded },
                             onFailure = { e ->
+                                if (e is kotlinx.coroutines.CancellationException) return@fold
                                 downloadState = if (com.nchat.app.network.MediaFiles.isGone(e)) MediaDownloadState.MissingLocally else MediaDownloadState.Failed
                                 CrashLog.note("photo download failed", e)
                             }
@@ -162,7 +163,10 @@ fun DownloadablePhotoContent(
                 scope.launch {
                     val task = com.nchat.app.data.media.MediaDownloadManager.Task(currentOwnerId(), messageId, chatId, mediaUrl, fileName, null, null, false)
                     val r = manager.download(task) { p -> progress = p }
-                    r.fold({ file -> localFile = file; downloadState = MediaDownloadState.Downloaded }, { e -> downloadState = if (com.nchat.app.network.MediaFiles.isGone(e)) MediaDownloadState.MissingLocally else MediaDownloadState.Failed })
+                    r.fold({ file -> localFile = file; downloadState = MediaDownloadState.Downloaded }, { e ->
+                        if (e is kotlinx.coroutines.CancellationException) return@fold
+                        downloadState = if (com.nchat.app.network.MediaFiles.isGone(e)) MediaDownloadState.MissingLocally else MediaDownloadState.Failed
+                    })
                 }
             },
             onRetry = {
@@ -171,7 +175,10 @@ fun DownloadablePhotoContent(
                 scope.launch {
                     val task = com.nchat.app.data.media.MediaDownloadManager.Task(currentOwnerId(), messageId, chatId, mediaUrl, fileName, null, null, false)
                     val r = manager.download(task) { p -> progress = p }
-                    r.fold({ file -> localFile = file; downloadState = MediaDownloadState.Downloaded }, { e -> downloadState = MediaDownloadState.Failed })
+                    r.fold({ file -> localFile = file; downloadState = MediaDownloadState.Downloaded }, { e ->
+                        if (e is kotlinx.coroutines.CancellationException) return@fold
+                        downloadState = MediaDownloadState.Failed
+                    })
                 }
             }
         )
@@ -225,7 +232,10 @@ fun DownloadableDocumentContent(
                 scope.launch {
                     val task = com.nchat.app.data.media.MediaDownloadManager.Task(currentOwnerId(), messageId, chatId, mediaUrl, fileName, null, null, false)
                     val r = manager.download(task) { p -> progress = p }
-                    r.fold({ f -> file = f; state = MediaDownloadState.Downloaded }, { state = MediaDownloadState.Failed })
+                    r.fold({ f -> file = f; state = MediaDownloadState.Downloaded }, { e ->
+                        if (e is kotlinx.coroutines.CancellationException) return@fold
+                        state = MediaDownloadState.Failed
+                    })
                 }
             }.padding(8.dp))
             else -> {}

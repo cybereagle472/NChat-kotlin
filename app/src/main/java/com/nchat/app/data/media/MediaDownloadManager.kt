@@ -95,6 +95,11 @@ class MediaDownloadManager(
             }
             stateMap[key] = MediaDownloadState.Downloaded
             Result.success(File(record.localPath))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Scope left composition (scroll away, nav, rotation) — not a bug, not a crash.
+            // Don't log to CrashLog; keep as Paused so user can resume.
+            stateMap[key] = MediaDownloadState.Paused
+            throw e
         } catch (e: Exception) {
             CrashLog.note("MediaDownloadManager failed", e)
             stateMap[key] = MediaDownloadState.Failed
