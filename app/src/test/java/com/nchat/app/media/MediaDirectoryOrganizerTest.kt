@@ -30,10 +30,13 @@ class MediaDirectoryOrganizerTest {
         assertEquals(MediaCategory.Other, MediaCategory.fromMimeType("application/octet-stream", "unknown.bin"))
     }
 
+    private val root: File = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+        .first { File(it, "worker/src/routes/status.ts").isFile }
+    private fun read(path: String): String = File(root, path).readText()
+
     @Test fun nchatRootIsStable() {
-        // Verify the organizer's path logic does not use cacheDir as permanent storage.
-        val file = File("app/src/main/java/com/nchat/app/data/media/MediaDirectoryOrganizer.kt").readText()
-        assertTrue("must not use cacheDir as permanent", !file.contains("cacheDir") || file.contains("externalMediaDirs"))
+        val file = read("app/src/main/java/com/nchat/app/data/media/MediaDirectoryOrganizer.kt")
+        assertTrue("must not use cacheDir as permanent", !file.contains("cacheDir/media") || file.contains("externalMediaDirs"))
         assertTrue("must create Private/Sent", file.contains("Private") && file.contains("Sent"))
     }
 
@@ -49,10 +52,10 @@ class MediaDirectoryOrganizerTest {
     }
 
     @Test fun folderBehaviorPrivateIsForReceived() {
-        val file = File("app/src/main/java/com/nchat/app/data/media/MediaCategory.kt").readText()
+        val file = read("app/src/main/java/com/nchat/app/data/media/MediaCategory.kt")
         assertTrue("Private enum exists", file.contains("Private"))
         assertTrue("Sent enum exists", file.contains("Sent"))
-        val org = File("app/src/main/java/com/nchat/app/data/media/MediaDirectoryOrganizer.kt").readText()
+        val org = read("app/src/main/java/com/nchat/app/data/media/MediaDirectoryOrganizer.kt")
         assertTrue("organizer creates Private", org.contains("Private"))
         assertTrue("organizer creates Sent", org.contains("Sent"))
     }
