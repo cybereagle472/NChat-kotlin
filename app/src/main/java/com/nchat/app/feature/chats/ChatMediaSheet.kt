@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -84,6 +85,9 @@ fun ChatMediaSheet(
             .flatMap { message -> linkOf(message).map { message to it } }
             .asReversed()
     }
+    val audio = remember(messages) {
+        messages.filter { !it.deleted && it.kind == MessageKind.Voice }.asReversed()
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -142,6 +146,7 @@ fun ChatMediaSheet(
                             MediaTab.Media -> media.size
                             MediaTab.Docs -> documents.size
                             MediaTab.Links -> links.size
+                            MediaTab.Audio -> audio.size
                         }
                         Text(
                             text = "${entry.label} $count",
@@ -167,6 +172,7 @@ fun ChatMediaSheet(
                     tab == MediaTab.Media && media.isEmpty() -> EmptyMedia("No photos or videos yet")
                     tab == MediaTab.Docs && documents.isEmpty() -> EmptyMedia("No documents shared yet")
                     tab == MediaTab.Links && links.isEmpty() -> EmptyMedia("No links in this chat")
+                    tab == MediaTab.Audio && audio.isEmpty() -> EmptyMedia("No voice messages yet")
 
                     tab == MediaTab.Media -> LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
@@ -262,6 +268,24 @@ fun ChatMediaSheet(
                         }
                     }
 
+                    tab == MediaTab.Audio -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(items = audio, key = { it.id }) { message ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = NcSpace.lg, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(NcSpace.md)
+                            ) {
+                                Box(modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFF3E8FF)), contentAlignment = Alignment.Center) {
+                                    Icon(imageVector = Icons.Rounded.Mic, contentDescription = null, tint = Color(0xFF7C3AED), modifier = Modifier.size(17.dp))
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(text = message.fileName ?: "Voice message", color = extra.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(text = "${message.authorName} · ${TimeFormat.clock(message.timestamp)}", color = extra.textTertiary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+
                     else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(items = links, key = { "${it.first.id}-${it.second}" }) { row ->
                             val message = row.first
@@ -326,7 +350,8 @@ private fun EmptyMedia(text: String) {
 private enum class MediaTab(val label: String) {
     Media("Media"),
     Docs("Docs"),
-    Links("Links")
+    Links("Links"),
+    Audio("Audio")
 }
 
 /** The first `http(s)` address in a message's text, if it has one. */

@@ -138,6 +138,8 @@ object ServiceLocator {
         runCatching {
             com.nchat.app.data.media.MediaDirectoryOrganizer.ensureTree(requireContext())
         }
+        // Auto-download pending media respecting wifi/mobile/roaming prefs (Phase 5).
+        runCatching { com.nchat.app.data.media.MediaAutoDownloadWorker.enqueue(requireContext()) }
         // The two in-chat effects are preloaded once, here, so the first message in the first
         // chat of the session pops on time instead of after a decode.
         runCatching {
@@ -243,6 +245,8 @@ object ServiceLocator {
                 runCatching { socket.setNetworkAvailable(online) }
                 if (!online) return@collect
                 if (tokens.signedIn.value) reportPresence()
+                // Media auto-download on reconnect (wifi/mobile check inside worker)
+                runCatching { com.nchat.app.data.media.MediaAutoDownloadWorker.enqueue(requireContext()) }
             }
         }
     }
