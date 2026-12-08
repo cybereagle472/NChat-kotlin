@@ -21,11 +21,11 @@ object MediaAutoDownloadPrefsStore {
 
     fun load(context: Context): AutoDownloadPrefs = runCatching {
         val s = context.getSharedPreferences("nchat_media_prefs", Context.MODE_PRIVATE).getString(KEY, null) ?: return AutoDownloadPrefs()
-        kotlinx.serialization.json.Json.decodeFromString<AutoDownloadPrefs>(s)
+        kotlinx.serialization.json.Json.decodeFromString(AutoDownloadPrefs.serializer(), s)
     }.getOrDefault(AutoDownloadPrefs())
 
     fun save(context: Context, prefs: AutoDownloadPrefs) {
-        val s = kotlinx.serialization.json.Json.encodeToString(prefs)
+        val s = kotlinx.serialization.json.Json.encodeToString(AutoDownloadPrefs.serializer(), prefs)
         context.getSharedPreferences("nchat_media_prefs", Context.MODE_PRIVATE).edit().putString(KEY, s).apply()
     }
 

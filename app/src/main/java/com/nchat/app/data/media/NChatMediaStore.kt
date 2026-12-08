@@ -9,7 +9,7 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 
 /**
- * Local Media Storage Manager — reliable permanent storage under NChat/Media/*.
+ * Local Media Storage Manager — reliable permanent storage under NChat/Media.
  *
  * - Writes to `.part` temp first, then atomic rename into Private/Sent.
  * - Registers every file in [MediaMetadataDatabase].

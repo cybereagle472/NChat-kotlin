@@ -6,7 +6,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Safe cleanup — temp/preview clear MUST NOT delete NChat/Media/* originals.
+ * Safe cleanup — temp/preview clear MUST NOT delete NChat/Media originals.
  */
 class StorageCleanupManager(
     private val context: Context,

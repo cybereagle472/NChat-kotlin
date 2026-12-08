@@ -63,9 +63,13 @@ class MediaDownloadManager(
                 flow.value = p
                 onProgress?.invoke(p)
             }
-            val tmpFile = tmpResult.getOrElse { err ->
+            val tmpFile: File
+            if (tmpResult.isFailure) {
+                val err = tmpResult.exceptionOrNull()!!
                 stateMap[key] = if (MediaFiles.isGone(err)) MediaDownloadState.MissingLocally else MediaDownloadState.Failed
                 return@withContext Result.failure(err)
+            } else {
+                tmpFile = tmpResult.getOrThrow()
             }
             stateMap[key] = MediaDownloadState.Verifying
             // Move into permanent tree (copy, not move — legacy cache keeps its copy)

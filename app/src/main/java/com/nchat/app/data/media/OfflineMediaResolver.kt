@@ -15,7 +15,7 @@ data class ResolvedMedia(
 /**
  * Offline Media Resolver — single choke point for MessageBubble / ConversationScreen.
  *
- * Order: permanent NChat/Media/* → MediaMetadataDatabase → legacy MediaFiles cache → thumbnail → not-downloaded.
+ * Order: permanent NChat/Media → MediaMetadataDatabase → legacy MediaFiles cache → thumbnail → not-downloaded.
  * Never returns Downloaded when only a URL exists.
  */
 class OfflineMediaResolver(

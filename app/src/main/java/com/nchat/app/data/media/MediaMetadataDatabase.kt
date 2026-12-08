@@ -3,6 +3,7 @@ package com.nchat.app.data.media
 import android.content.Context
 import com.nchat.app.data.local.LocalFiles
 import com.nchat.app.network.LocalSeal
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -31,7 +32,7 @@ class MediaMetadataDatabase(
         val f = indexFile(ownerId)
         when (val stored = files.read(f, placeOf(f))) {
             is com.nchat.app.data.local.Stored.Readable -> {
-                runCatching { json.decodeFromString<List<MediaRecord>>(stored.text).toMutableList() }.getOrDefault(mutableListOf())
+                runCatching { json.decodeFromString(ListSerializer(MediaRecord.serializer()), stored.text).toMutableList() }.getOrDefault(mutableListOf())
             }
             else -> mutableListOf()
         }
@@ -44,7 +45,7 @@ class MediaMetadataDatabase(
             runCatching { f.delete() }
             return true
         }
-        val text = json.encodeToString(records)
+        val text = json.encodeToString(ListSerializer(MediaRecord.serializer()), records)
         files.write(f, placeOf(f), text)
     }
 
