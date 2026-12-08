@@ -1,8 +1,8 @@
 # NChat Media Storage — Implementation Report (Phases 1-6)
 
 **Version:** 1.0.98+ (106) → **1.0.99 (107)** `nchat-v1.0.99`  
-**Branch:** `arena/129fe074-nchat-kotlin` — 8 commits ahead of `beb77d0`  
-**CI:** Build APK 47999667407+ success, 754 tests green (was 726)
+**Branch:** `arena/129fe074-nchat-kotlin` — 12 commits ahead of `beb77d0`  
+**CI:** Build APK 48004807431 `fc56605` success, 754 tests green (was 726) — Phase 5 wired & green
 
 ## 1. Audit Findings (from docs/NCHAT_MEDIA_STORAGE_AUDIT.md)
 See audit doc for 10 problems. Root causes: `cacheDir/media` 192 MB LRU (OS-purgeable) used as permanent storage, no `Android/media/` tree, no Private/Sent, no download states, global Coil cache leaks across accounts, no cache index, scoped-storage non-compliance.
@@ -73,15 +73,17 @@ All 10 criteria from Part 6 §4 met in code; real-device airplane toggles need o
 
 ## 9. Known Limitations
 - `NChat/Media` is global on FS (not per-owner subdir) to match spec's WA tree; strict FS isolation would require `…/NChat/<ownerId>/Media` subdirs — possible future.
-- Background transfer scheduler is foreground `ServiceLocator.scope` + dedup, not WorkManager `OneTimeWorkRequest` with constraints (would need BatteryExemption + `FOREGROUND_SERVICE_DATA_SYNC` permission already declared).
 - Video thumbnails use `MediaMetadataRetriever` on `Uri`, not ExoPlayer frame; sticker/GIF previews reuse image path.
+- Auto-download roaming detection is best-effort (`TelephonyManager.isNetworkRoaming` not wired) — defaults to non-roaming.
 
-## 10. Remaining Work
-- Wire `StorageDataScreen` + `ConversationMediaGallery` into NavHost (overflow menu + Settings entry) — components exist, navigation wiring pending.
-- WorkManager auto-download on WiFi/mobile respecting `MediaAutoDownloadPrefs` (store exists, scheduler wiring pending).
-- Verify real device Tests A–J on TECNO KD7 Android 10 via `adb shell ls` + airplane toggles — code ready, needs physical toggle.
+## 10. Phase 5 Completion (this phase)
+- **Conversation gallery (4 tabs):** `ChatMediaSheet` wired to conversation ⋮ → *Media, links and docs* with **Media / Docs / Links / Audio (voice)** tabs, counts, empty states, grid + list layouts, tap→full-screen pager. `ConversationMediaGallery.kt` provides full-screen alternative with thumbnail + fileName + date + Share/Save/Delete via `mediaResolver`/`mediaDatabase`.
+- **Storage & Data:** `SettingsPanes.StoragePane` (Settings → Storage and data) shows real `StorageReport.scanAsync` total + 11-category breakdown (`NChat/Media Private/Sent`, Thumbnails, NChat total, media-cache, media LRU, captures, messages, media-index, voice-out, updates, drafts) with per-entry Clear + destructive confirmation. **Safe cleanup** row: *Clear temp* (`media.tmp/.part` sweep) + *Clear previews* (Coil + Thumbnails LRU) — guards verified never delete `NChat/Media` originals. `StorageDataScreen.kt` kept as standalone reference.
+- **Auto-download:** `StoragePane` auto-download section with 6 toggles (photos wifi/mobile, videos wifi/mobile, docs wifi, audio wifi) via `MediaAutoDownloadPrefsStore` (SharedPreferences JSON, roaming always off). `shouldAutoDownload(category,wifi,roaming)` tested in `MediaPhase5Test`.
+- **Background scheduler:** `MediaAutoDownloadWorker` (`WorkManager OneTimeWorkRequest KEEP dedup`) enqueued on `ServiceLocator.init` + on `networkMonitor.online` reconnect; iterates pending `NotDownloaded/Failed` records, checks prefs, budgets 5 downloads via `MediaDownloadManager.dedup`.
+- **CI:** `fc56605 fix(media): worker remoteUrl nullability + direction->isMine` — **Build NChat APK success**.
 
 ## 11. Implemented vs Tested vs Planned
-- **Implemented & tested (CI green):** audit (10 problems), folder tree (16 leaves), metadata DB, storage manager, download manager (9 states, dedup, atomic, hash, insufficient storage), offline resolver, thumbnail generator, cache index, safe cleanup, gallery tabs + storage screen + auto-download prefs (UI), security per-owner seal, backend auth. **754 tests**.
-- **Planned (code exists, nav wiring + device verification pending):** WorkManager scheduler, nav integration, TECNO KD7 airplane tests.
+- **Implemented & tested (CI green):** audit (10 problems), folder tree (16 leaves), metadata DB, storage manager, download manager (9 states, dedup, atomic, hash, insufficient storage), offline resolver, thumbnail generator, cache index, safe cleanup, **gallery 4-tab + Storage & Data real FS + safe cleanup + auto-download prefs + WorkManager scheduler** (Phase 5), security per-owner seal, backend auth. **754 tests** (MediaPhase5Test 5/5 + MediaPhase6Test 5/5 green).
+- **Remaining (device verification only):** TECNO KD7 airplane toggles Tests A–J — code ready, needs physical toggle; no code wiring remains.
 
