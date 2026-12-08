@@ -769,6 +769,12 @@ object ServiceLocator {
     val mediaCleanup: com.nchat.app.data.media.StorageCleanupManager by lazy {
         com.nchat.app.data.media.StorageCleanupManager(requireContext(), mediaDatabase)
     }
+    val cacheIndex: com.nchat.app.data.media.CacheIndex by lazy {
+        com.nchat.app.data.media.CacheIndex(requireContext(), localSeal)
+    }
+    val thumbnailCache: com.nchat.app.data.media.PersistentThumbnailCache by lazy {
+        com.nchat.app.data.media.PersistentThumbnailCache(requireContext(), cacheIndex)
+    }
 
     /** Public accessor for media lifecycle (background threads). Null when not yet initialised. */
     fun appContextForMedia(): android.content.Context? = appContext
