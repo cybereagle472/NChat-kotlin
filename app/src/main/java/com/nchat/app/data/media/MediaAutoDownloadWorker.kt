@@ -33,7 +33,7 @@ class MediaAutoDownloadWorker(context: Context, params: WorkerParameters) : Coro
             var started = 0
             for (record in pending) {
                 if (started >= 5) break // budget: 5 at a time
-                val cat = record.category
+                val cat = record.categoryEnum
                 val allowed = MediaAutoDownloadPrefsStore.shouldAutoDownload(prefs, cat, isWifi, isRoaming)
                 if (!allowed) continue
                 val task = MediaDownloadManager.Task(
