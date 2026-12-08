@@ -57,6 +57,7 @@ import com.nchat.app.data.repository.AccountOnPhone
 import com.nchat.app.data.repository.RestoreOffer
 import com.nchat.app.data.repository.StatusRepository
 import com.nchat.app.network.ApiClient
+import com.nchat.app.network.ApiException
 import com.nchat.app.network.ApiKeyDirectory
 import com.nchat.app.network.EndToEnd
 import com.nchat.app.network.LocalSeal
@@ -723,6 +724,12 @@ object ServiceLocator {
                 throw cancelled
             } catch (_: IOException) {
                 // No connection, or a server that is busy: expected, and tried again later.
+            } catch (error: ApiException) {
+                // Invalid or expired token — the session is being cleared (401) or forbidden (403).
+                // Not a crash; the sign-in screen handles it via TokenStore.sessionLost.
+                if (error.status != 401 && error.status != 403) {
+                    CrashLog.note("e2ee key sync", error)
+                }
             } catch (error: Throwable) {
                 CrashLog.note("e2ee key sync", error)
             }
