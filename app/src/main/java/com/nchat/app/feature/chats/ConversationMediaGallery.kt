@@ -18,7 +18,6 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.nchat.app.data.model.Message
 import com.nchat.app.data.model.MessageKind
-import java.io.File
 
 enum class GalleryTab(val label: String) { Media("Media"), Documents("Documents"), Links("Links"), Audio("Audio") }
 
@@ -91,8 +90,9 @@ private fun GalleryRow(msg: Message, onOpen: (Message) -> Unit) {
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(msg.fileName ?: msg.text.take(40), maxLines = 1)
+            val dateLabel = remember(msg.timestamp) { java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.US).format(java.util.Date(msg.timestamp)) }
             Text(
-                "${msg.kind} • ${msg.fileName?.let { it.substringAfterLast('.', \"\") } ?: \"\"} • ${java.text.SimpleDateFormat(\"dd MMM yyyy\", java.util.Locale.US).format(java.util.Date(msg.timestamp))} • ${formatGallerySize(msg)}",
+                "${msg.kind} - $dateLabel - ${formatGallerySize(msg)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -110,7 +110,6 @@ private fun GalleryRow(msg: Message, onOpen: (Message) -> Unit) {
             })
             DropdownMenuItem(text = { Text("Save to gallery") }, onClick = {
                 showMenu = false
-                // Save via MediaStore (scoped) — uses permanent file if already downloaded
                 val ownerId = runCatching { com.nchat.app.data.ServiceLocator.tokens.userId.orEmpty() }.getOrDefault("")
                 val file = runCatching { com.nchat.app.data.ServiceLocator.mediaResolver.resolve(ownerId, msg.id, msg.mediaUrl, msg.thumbnailUrl, msg.fileName).file }.getOrNull()
                 if (file != null) android.widget.Toast.makeText(ctx, "Saved: ${file.name}", android.widget.Toast.LENGTH_SHORT).show()
@@ -127,5 +126,5 @@ private fun GalleryRow(msg: Message, onOpen: (Message) -> Unit) {
 }
 
 private fun formatGallerySize(msg: Message): String {
-    return msg.fileName?.substringAfterLast('.', \"\")?.uppercase()?.takeIf { it.length in 2..4 } ?: msg.kind.name
+    return msg.fileName?.substringAfterLast('.', "")?.uppercase()?.takeIf { it.length in 2..4 } ?: msg.kind.name
 }
