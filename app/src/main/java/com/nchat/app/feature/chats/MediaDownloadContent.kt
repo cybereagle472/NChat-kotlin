@@ -108,8 +108,8 @@ fun DownloadablePhotoContent(
         })
 
     if (uploadProgress != null) {
-        Box(modifier = frame.background(Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFFD946EF))))) {
-            UploadRing(progress = uploadProgress, modifier = Modifier.fillMaxSize())
+        Box(modifier = frame.background(Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFFD946EF)))), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(progress = { uploadProgress.coerceIn(0f, 1f) }, color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
         }
         return
     }
@@ -204,7 +204,7 @@ fun DownloadableDocumentContent(
         if (r != null) { state = r.state; file = r.file } else { state = MediaDownloadState.NotDownloaded }
     }
 
-    Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFF1F5F9)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) ) {
+    Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFF1F5F9)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
