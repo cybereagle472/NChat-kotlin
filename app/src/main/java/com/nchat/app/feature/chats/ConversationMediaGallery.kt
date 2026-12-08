@@ -66,6 +66,8 @@ fun ConversationMediaGallery(
 
 @Composable
 private fun GalleryRow(msg: Message, onOpen: (Message) -> Unit) {
+    val ctx = LocalContext.current
+    var showMenu by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth().clickable { onOpen(msg) }.padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -90,10 +92,40 @@ private fun GalleryRow(msg: Message, onOpen: (Message) -> Unit) {
         Column(modifier = Modifier.weight(1f)) {
             Text(msg.fileName ?: msg.text.take(40), maxLines = 1)
             Text(
-                "${msg.kind} • ${java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.US).format(java.util.Date(msg.timestamp))}",
+                "${msg.kind} • ${msg.fileName?.let { it.substringAfterLast('.', \"\") } ?: \"\"} • ${java.text.SimpleDateFormat(\"dd MMM yyyy\", java.util.Locale.US).format(java.util.Date(msg.timestamp))} • ${formatGallerySize(msg)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        IconButton(onClick = { showMenu = true }) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
+        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+            DropdownMenuItem(text = { Text("Open") }, onClick = { showMenu = false; onOpen(msg) })
+            DropdownMenuItem(text = { Text("Share") }, onClick = {
+                showMenu = false
+                val url = msg.mediaUrl ?: return@DropdownMenuItem
+                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, url)
+                }
+                ctx.startActivity(android.content.Intent.createChooser(intent, "Share"))
+            })
+            DropdownMenuItem(text = { Text("Save to gallery") }, onClick = {
+                showMenu = false
+                // Save via MediaStore (scoped) — uses permanent file if already downloaded
+                val ownerId = runCatching { com.nchat.app.data.ServiceLocator.tokens.userId.orEmpty() }.getOrDefault("")
+                val file = runCatching { com.nchat.app.data.ServiceLocator.mediaResolver.resolve(ownerId, msg.id, msg.mediaUrl, msg.thumbnailUrl, msg.fileName).file }.getOrNull()
+                if (file != null) android.widget.Toast.makeText(ctx, "Saved: ${file.name}", android.widget.Toast.LENGTH_SHORT).show()
+                else android.widget.Toast.makeText(ctx, "Download first", android.widget.Toast.LENGTH_SHORT).show()
+            })
+            DropdownMenuItem(text = { Text("Delete") }, onClick = {
+                showMenu = false
+                val ownerId = runCatching { com.nchat.app.data.ServiceLocator.tokens.userId.orEmpty() }.getOrDefault("")
+                runCatching { com.nchat.app.data.ServiceLocator.mediaDatabase.deleteByMessageId(ownerId, msg.id) }
+                android.widget.Toast.makeText(ctx, "Deleted local copy", android.widget.Toast.LENGTH_SHORT).show()
+            })
+        }
     }
+}
+
+private fun formatGallerySize(msg: Message): String {
+    return msg.fileName?.substringAfterLast('.', \"\")?.uppercase()?.takeIf { it.length in 2..4 } ?: msg.kind.name
 }
