@@ -401,10 +401,9 @@ object MediaFiles {
             temp.delete()
             return Result.failure(MediaFileException("the download stopped before it finished"))
         }
-        if (!looksLikeAudio(temp)) {
-            temp.delete()
-            return Result.failure(MediaFileException("the server did not return audio"))
-        }
+        // NOTE: removed looksLikeAudio gate — this is a generic media downloader for
+        // images/videos/docs/voice (like WhatsApp). Audio validation belongs only to
+        // voice playback, not to photo/document downloads.
         if (target.exists()) target.delete()
         temp.renameTo(target)
         prune(keep = target)

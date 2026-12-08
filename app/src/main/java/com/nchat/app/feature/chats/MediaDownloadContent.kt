@@ -49,7 +49,8 @@ fun DownloadablePhotoContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val ownerId = remember { runCatching { com.nchat.app.data.ServiceLocator.tokens.userId.orEmpty() }.getOrDefault("") }
+    // Don't cache ownerId — it changes after login; read live from TokenStore
+    fun currentOwnerId(): String = runCatching { com.nchat.app.data.ServiceLocator.tokens.userId.orEmpty() }.getOrDefault("")
     val resolver = remember { runCatching { com.nchat.app.data.ServiceLocator.mediaResolver }.getOrNull() }
     val manager = remember { runCatching { com.nchat.app.data.ServiceLocator.mediaDownloads }.getOrNull() }
 
@@ -57,9 +58,10 @@ fun DownloadablePhotoContent(
     var progress by remember(messageId) { mutableStateOf(0f) }
     var localFile by remember(messageId, mediaUrl) { mutableStateOf<java.io.File?>(null) }
 
-    // Initial resolution: check permanent store first
-    LaunchedEffect(messageId, mediaUrl) {
+    // Initial resolution: check permanent store first — re-run when ownerId changes (login)
+    LaunchedEffect(messageId, mediaUrl, currentOwnerId()) {
         if (mediaUrl.isNullOrBlank()) return@LaunchedEffect
+        val ownerId = currentOwnerId()
         val resolved = resolver?.resolve(ownerId, messageId, mediaUrl, thumbnailUrl, fileName)
         if (resolved != null) {
             downloadState = resolved.state
@@ -84,7 +86,7 @@ fun DownloadablePhotoContent(
                     downloadState = MediaDownloadState.Downloading
                     scope.launch {
                         val task = com.nchat.app.data.media.MediaDownloadManager.Task(
-                            ownerId = ownerId,
+                            ownerId = currentOwnerId(),
                             messageId = messageId,
                             chatId = chatId,
                             remoteUrl = mediaUrl,
@@ -158,7 +160,7 @@ fun DownloadablePhotoContent(
                 if (mediaUrl.isNullOrBlank() || manager == null) return@DownloadStateOverlay
                 downloadState = MediaDownloadState.Downloading
                 scope.launch {
-                    val task = com.nchat.app.data.media.MediaDownloadManager.Task(ownerId, messageId, chatId, mediaUrl, fileName, null, null, false)
+                    val task = com.nchat.app.data.media.MediaDownloadManager.Task(currentOwnerId(), messageId, chatId, mediaUrl, fileName, null, null, false)
                     val r = manager.download(task) { p -> progress = p }
                     r.fold({ file -> localFile = file; downloadState = MediaDownloadState.Downloaded }, { e -> downloadState = if (com.nchat.app.network.MediaFiles.isGone(e)) MediaDownloadState.MissingLocally else MediaDownloadState.Failed })
                 }
@@ -167,7 +169,7 @@ fun DownloadablePhotoContent(
                 if (mediaUrl.isNullOrBlank() || manager == null) return@DownloadStateOverlay
                 downloadState = MediaDownloadState.Downloading
                 scope.launch {
-                    val task = com.nchat.app.data.media.MediaDownloadManager.Task(ownerId, messageId, chatId, mediaUrl, fileName, null, null, false)
+                    val task = com.nchat.app.data.media.MediaDownloadManager.Task(currentOwnerId(), messageId, chatId, mediaUrl, fileName, null, null, false)
                     val r = manager.download(task) { p -> progress = p }
                     r.fold({ file -> localFile = file; downloadState = MediaDownloadState.Downloaded }, { e -> downloadState = MediaDownloadState.Failed })
                 }
@@ -191,16 +193,16 @@ fun DownloadableDocumentContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val ownerId = remember { runCatching { com.nchat.app.data.ServiceLocator.tokens.userId.orEmpty() }.getOrDefault("") }
+    fun currentOwnerId(): String = runCatching { com.nchat.app.data.ServiceLocator.tokens.userId.orEmpty() }.getOrDefault("")
     val resolver = remember { runCatching { com.nchat.app.data.ServiceLocator.mediaResolver }.getOrNull() }
     val manager = remember { runCatching { com.nchat.app.data.ServiceLocator.mediaDownloads }.getOrNull() }
     var state by remember(messageId, mediaUrl) { mutableStateOf(MediaDownloadState.NotDownloaded) }
     var progress by remember { mutableStateOf(0f) }
     var file by remember { mutableStateOf<java.io.File?>(null) }
 
-    LaunchedEffect(messageId, mediaUrl) {
+    LaunchedEffect(messageId, mediaUrl, currentOwnerId()) {
         if (mediaUrl.isNullOrBlank()) return@LaunchedEffect
-        val r = resolver?.resolve(ownerId, messageId, mediaUrl, null, fileName)
+        val r = resolver?.resolve(currentOwnerId(), messageId, mediaUrl, null, fileName)
         if (r != null) { state = r.state; file = r.file } else { state = MediaDownloadState.NotDownloaded }
     }
 
@@ -221,7 +223,7 @@ fun DownloadableDocumentContent(
                 if (mediaUrl.isNullOrBlank() || manager == null) return@clickable
                 state = MediaDownloadState.Downloading
                 scope.launch {
-                    val task = com.nchat.app.data.media.MediaDownloadManager.Task(ownerId, messageId, chatId, mediaUrl, fileName, null, null, false)
+                    val task = com.nchat.app.data.media.MediaDownloadManager.Task(currentOwnerId(), messageId, chatId, mediaUrl, fileName, null, null, false)
                     val r = manager.download(task) { p -> progress = p }
                     r.fold({ f -> file = f; state = MediaDownloadState.Downloaded }, { state = MediaDownloadState.Failed })
                 }
