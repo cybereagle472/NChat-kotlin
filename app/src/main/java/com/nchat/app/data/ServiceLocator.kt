@@ -134,6 +134,10 @@ object ServiceLocator {
                 }
             )
         }
+        // NChat Media Storage — ensure NChat/Media/* tree exists on every start (Phase 1).
+        runCatching {
+            com.nchat.app.data.media.MediaDirectoryOrganizer.ensureTree(requireContext())
+        }
         // The two in-chat effects are preloaded once, here, so the first message in the first
         // chat of the session pops on time instead of after a decode.
         runCatching {
@@ -749,6 +753,23 @@ object ServiceLocator {
         // the ones registered now are the other phone's.
         if (refresh != null) appScope.launch { runCatching { api.logout(refresh) } }
     }
+    // ---- Media Storage System (audit docs/NCHAT_MEDIA_STORAGE_AUDIT.md) ----
+    val mediaDatabase: com.nchat.app.data.media.MediaMetadataDatabase by lazy {
+        com.nchat.app.data.media.MediaMetadataDatabase(requireContext(), localSeal)
+    }
+    val mediaStore: com.nchat.app.data.media.NChatMediaStore by lazy {
+        com.nchat.app.data.media.NChatMediaStore(requireContext(), mediaDatabase)
+    }
+    val mediaResolver: com.nchat.app.data.media.OfflineMediaResolver by lazy {
+        com.nchat.app.data.media.OfflineMediaResolver(requireContext(), mediaStore, mediaDatabase)
+    }
+    val mediaDownloads: com.nchat.app.data.media.MediaDownloadManager by lazy {
+        com.nchat.app.data.media.MediaDownloadManager(requireContext(), mediaStore, mediaDatabase)
+    }
+    val mediaCleanup: com.nchat.app.data.media.StorageCleanupManager by lazy {
+        com.nchat.app.data.media.StorageCleanupManager(requireContext(), mediaDatabase)
+    }
+
     val profileRepository: ProfileRepository by lazy {
         RemoteProfileRepository(api, tokens, appScope)
     }
