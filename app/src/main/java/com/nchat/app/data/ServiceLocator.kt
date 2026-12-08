@@ -134,6 +134,22 @@ object ServiceLocator {
                 }
             )
         }
+        // NChat Media Storage — ensure NChat/Media/* tree exists on every start (Phase 1).
+        runCatching {
+            com.nchat.app.data.media.MediaDirectoryOrganizer.ensureTree(requireContext())
+        }
+        // Auto-download pending media respecting wifi/mobile/roaming prefs (Phase 5).
+        runCatching { com.nchat.app.data.media.MediaAutoDownloadWorker.enqueue(requireContext()) }
+        // Phase 6 — recovery sweep on every start: .part cleanup + DB↔FS reconcile for current owner.
+        runCatching {
+            val ownerId = tokens.userId
+            if (!ownerId.isNullOrBlank()) {
+                appScope.launch {
+                    runCatching { com.nchat.app.data.media.MediaRecoveryManager(requireContext(), mediaDatabase, cacheIndex).sweepIncompleteDownloads() }
+                    runCatching { com.nchat.app.data.media.MediaRecoveryManager(requireContext(), mediaDatabase, cacheIndex).reconcile(ownerId) }
+                }
+            }
+        }
         // The two in-chat effects are preloaded once, here, so the first message in the first
         // chat of the session pops on time instead of after a decode.
         runCatching {
@@ -239,6 +255,8 @@ object ServiceLocator {
                 runCatching { socket.setNetworkAvailable(online) }
                 if (!online) return@collect
                 if (tokens.signedIn.value) reportPresence()
+                // Media auto-download on reconnect (wifi/mobile check inside worker)
+                runCatching { com.nchat.app.data.media.MediaAutoDownloadWorker.enqueue(requireContext()) }
             }
         }
     }
@@ -632,10 +650,20 @@ object ServiceLocator {
                 notifications.cancelAll()
             },
             // "Log out and erase", and a phone that starts anew for an account: nothing of
-            // whoever was here before stays, sealed or in the open.
+            // whoever was here before stays, sealed or in the open — including sealed media indices.
             eraseLocalState = {
                 val gone = runCatching { local.erase() }.getOrDefault(false)
                 if (!gone) CrashLog.note("erase", IllegalStateException("not everything of the account could be removed"))
+                // Phase 6 — per-owner sealed purge: media-index + cache-index + orphan files.
+                runCatching {
+                    val currentOwner = tokens.userId
+                    if (!currentOwner.isNullOrBlank()) {
+                        runCatching { mediaDatabase.clearOwner(currentOwner) }
+                        runCatching { cacheIndex.clearOwner(currentOwner) }
+                        // Fire-and-forget file purge (runs on IO via mediaCleanup.scope if needed)
+                        appScope.launch { runCatching { mediaCleanup.purgeAccount(currentOwner) } }
+                    }
+                }
                 notifications.cancelAll()
             },
             restoreOffer = restoreOffer
@@ -749,6 +777,32 @@ object ServiceLocator {
         // the ones registered now are the other phone's.
         if (refresh != null) appScope.launch { runCatching { api.logout(refresh) } }
     }
+    // ---- Media Storage System (audit docs/NCHAT_MEDIA_STORAGE_AUDIT.md) ----
+    val mediaDatabase: com.nchat.app.data.media.MediaMetadataDatabase by lazy {
+        com.nchat.app.data.media.MediaMetadataDatabase(requireContext(), localSeal)
+    }
+    val mediaStore: com.nchat.app.data.media.NChatMediaStore by lazy {
+        com.nchat.app.data.media.NChatMediaStore(requireContext(), mediaDatabase)
+    }
+    val mediaResolver: com.nchat.app.data.media.OfflineMediaResolver by lazy {
+        com.nchat.app.data.media.OfflineMediaResolver(requireContext(), mediaStore, mediaDatabase)
+    }
+    val mediaDownloads: com.nchat.app.data.media.MediaDownloadManager by lazy {
+        com.nchat.app.data.media.MediaDownloadManager(requireContext(), mediaStore, mediaDatabase)
+    }
+    val mediaCleanup: com.nchat.app.data.media.StorageCleanupManager by lazy {
+        com.nchat.app.data.media.StorageCleanupManager(requireContext(), mediaDatabase)
+    }
+    val cacheIndex: com.nchat.app.data.media.CacheIndex by lazy {
+        com.nchat.app.data.media.CacheIndex(requireContext(), localSeal)
+    }
+    val thumbnailCache: com.nchat.app.data.media.PersistentThumbnailCache by lazy {
+        com.nchat.app.data.media.PersistentThumbnailCache(requireContext(), cacheIndex)
+    }
+
+    /** Public accessor for media lifecycle (background threads). Null when not yet initialised. */
+    fun appContextForMedia(): android.content.Context? = appContext
+
     val profileRepository: ProfileRepository by lazy {
         RemoteProfileRepository(api, tokens, appScope)
     }

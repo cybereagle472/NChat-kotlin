@@ -28,25 +28,51 @@ object StorageReport {
 
     /** The directories, in the order the screen lists them. */
     fun scan(context: Context): List<StorageEntry> = with(context) {
-        listOf(
-            entry("images", "Photos and avatars", "cache/media-cache", File(cacheDir, "media-cache")),
-            entry("media", "Voice notes and videos", "cache/media", File(cacheDir, "media")),
-            entry("captures", "Camera captures", "cache/captures", File(cacheDir, "captures")),
-            entry(
-                key = "messages",
-                label = "Message history",
-                detail = "cache/messages — kept so chats open offline",
-                file = File(filesDir, "cache/messages"),
-                destructive = true
-            ),
-            entry("voice_out", "Recorded voice notes", "voice-out", File(filesDir, "voice-out")),
-            entry("updates", "Downloaded updates", "updates", File(filesDir, "updates")),
-            smallFiles(context)
-        )
+        // Real device measurements — NChat/Media/* is permanent, cache/* is evictable.
+        val nchatRoot = com.nchat.app.data.media.MediaDirectoryOrganizer.nchatRoot(context)
+        val mediaRoot = com.nchat.app.data.media.MediaDirectoryOrganizer.mediaRoot(context)
+        val thumbsRoot = com.nchat.app.data.media.MediaDirectoryOrganizer.thumbnailsRoot(context)
+        buildList {
+            add(entry("nchat_media", "NChat media (Private/Sent)", "Android/media/NChat/Media — permanent, survives cache clear", mediaRoot))
+            add(entry("nchat_thumbs", "Thumbnails & previews", "Android/media/NChat/Thumbnails — persistent cache", thumbsRoot))
+            add(entry("nchat_root", "NChat total", "All NChat files on this device", nchatRoot))
+            add(entry("images", "Photos & avatar cache", "cache/media-cache (Coil 128 MB, preview only)", File(cacheDir, "media-cache")))
+            add(entry("media", "Voice notes & videos (cache)", "cache/media (192 MB LRU, migrates to NChat/Media)", File(cacheDir, "media")))
+            add(entry("captures", "Camera captures", "cache/captures", File(cacheDir, "captures")))
+            add(
+                entry(
+                    key = "messages",
+                    label = "Message history",
+                    detail = "cache/messages — kept so chats open offline",
+                    file = File(filesDir, "cache/messages"),
+                    destructive = true
+                )
+            )
+            add(entry("media_index", "Media index", "media-index — per-account file registry (sealed)", File(filesDir, "media-index")))
+            add(entry("voice_out", "Recorded voice notes", "voice-out", File(filesDir, "voice-out")))
+            add(entry("updates", "Downloaded updates", "updates", File(filesDir, "updates")))
+            add(smallFiles(context))
+        }
     }
 
     /** Deletes one category. Returns the bytes freed. */
     suspend fun clear(context: Context, key: String): Long = withContext(Dispatchers.IO) {
+        // Safe cleanup: temp/preview MUST NOT delete NChat/Media/* originals.
+        when (key) {
+            "nchat_media", "nchat_root" -> return@withContext 0L // Permanent — use deleteDownloaded() instead
+            "nchat_thumbs" -> {
+                val thumbs = com.nchat.app.data.media.MediaDirectoryOrganizer.thumbnailsRoot(context)
+                val freed = sizeOf(thumbs)
+                thumbs.listFiles()?.forEach { runCatching { it.delete() } }
+                return@withContext freed
+            }
+            "media_index" -> {
+                val dir = File(context.filesDir, "media-index")
+                val freed = sizeOf(dir)
+                dir.listFiles()?.forEach { runCatching { it.delete() } }
+                return@withContext freed
+            }
+        }
         val target = when (key) {
             "images" -> File(context.cacheDir, "media-cache")
             "media" -> File(context.cacheDir, "media")
@@ -64,6 +90,30 @@ object StorageReport {
             freed += sizeOf(target)
             deleteRecursively(target)
         }
+        freed
+    }
+
+    /** Safe clear helpers exposed for storage screen — never touch permanent media. */
+    suspend fun clearTemp(context: Context): Long = withContext(Dispatchers.IO) {
+        var freed = 0L
+        listOf(File(context.cacheDir, "media.tmp"), File(context.cacheDir, "captures")).forEach { dir ->
+            freed += sizeOf(dir)
+            dir.listFiles()?.forEach { f -> if (f.name.endsWith(".part") || f.isFile) runCatching { f.delete() } }
+        }
+        File(context.cacheDir, "media").listFiles()?.forEach { f ->
+            if (f.name.endsWith(".part")) { freed += f.length(); runCatching { f.delete() } }
+        }
+        freed
+    }
+
+    suspend fun clearPreviewCache(context: Context): Long = withContext(Dispatchers.IO) {
+        var freed = 0L
+        val coil = File(context.cacheDir, "media-cache")
+        freed += sizeOf(coil)
+        runCatching { coil.deleteRecursively() }
+        val thumbs = com.nchat.app.data.media.MediaDirectoryOrganizer.thumbnailsRoot(context)
+        freed += sizeOf(thumbs)
+        thumbs.listFiles()?.forEach { runCatching { it.delete() } }
         freed
     }
 

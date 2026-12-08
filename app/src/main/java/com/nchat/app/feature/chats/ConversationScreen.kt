@@ -1677,10 +1677,14 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
     // A plain holder, not state: assigning during composition would recompose for nothing.
     val view = remember(url) { arrayOfNulls<VideoView>(1) }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(url) {
         if (file != null) return@LaunchedEffect
         MediaFiles.local(url).fold(
-            onSuccess = { downloaded -> file = downloaded },
+            onSuccess = { downloaded ->
+                file = downloaded
+                runCatching { com.nchat.app.data.media.MediaLifecycle.persistDownloadedFile(context, url, downloaded) }
+            },
             onFailure = { error ->
                 if (MediaFiles.isGone(error)) {
                     // The owner's rule of 2026-11-30: the bubble looks as it always does, and the

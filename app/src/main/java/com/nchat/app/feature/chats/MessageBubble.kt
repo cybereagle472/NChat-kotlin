@@ -365,14 +365,19 @@ fun MessageBubble(
                 MessageKind.Photo -> if (message.viewOnce) {
                     ViewOnceBubbleContent(message = message, mine = mine, onOpen = onOpenViewOnce)
                 } else {
-                    PhotoContent(
+                    DownloadablePhotoContent(
+                        messageId = message.id,
+                        chatId = message.chatId,
                         mediaUrl = message.mediaUrl,
+                        thumbnailUrl = message.thumbnailUrl,
+                        fileName = message.fileName,
+                        fileSize = null,
+                        uploadProgress = message.uploadProgress,
                         onClick = {
                             if (MissingMedia.isGone(message.mediaUrl)) NcToaster.show(MissingMedia.GONE_TOAST)
                             else onMediaClick()
                         },
                         onLongPress = onLongPress,
-                        uploadProgress = message.uploadProgress,
                         isOffline = isOffline
                     )
                 }
@@ -385,9 +390,22 @@ fun MessageBubble(
                     uploadProgress = message.uploadProgress,
                     onLongPress = onLongPress
                 )
-                MessageKind.Document -> DocumentContent(
-                    name = message.fileName ?: "document.pdf",
-                    mine = mine
+                MessageKind.Document -> DownloadableDocumentContent(
+                    messageId = message.id,
+                    chatId = message.chatId,
+                    mediaUrl = message.mediaUrl,
+                    fileName = message.fileName ?: "document.pdf",
+                    fileSize = null,
+                    onOpen = { file ->
+                        val ctx = com.nchat.app.data.ServiceLocator.appContextForMedia()
+                        if (ctx != null) runCatching {
+                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                setDataAndType(androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file), file.mimeTypeFromExtension())
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            ctx.startActivity(intent)
+                        }
+                    }
                 )
                 MessageKind.Location -> LocationContent(mine = mine, raw = message.text)
                 MessageKind.Video -> if (message.viewOnce) {
@@ -1035,6 +1053,7 @@ private fun VoiceContent(
      * `Dispatchers.IO` inside [MediaFiles] (never on the frame), the result is cached, and a clip
      * that has been played once plays again offline.
      */
+    val downloadCtx = LocalContext.current
     LaunchedEffect(mediaUrl, retryKey) {
         val url = mediaUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (audioFile != null) return@LaunchedEffect
@@ -1043,7 +1062,10 @@ private fun VoiceContent(
         val result = MediaFiles.local(url)
         loading = false
         result.fold(
-            onSuccess = { file -> audioFile = file },
+            onSuccess = { file ->
+                audioFile = file
+                runCatching { com.nchat.app.data.media.MediaLifecycle.persistDownloadedFile(downloadCtx, url, file) }
+            },
             onFailure = { error ->
                 if (MediaFiles.isGone(error)) {
                     // The server no longer has it. Remembered, so the next tap answers at once
@@ -1590,6 +1612,11 @@ private fun LocationContent(mine: Boolean, raw: String) {
             }
         }
     }
+}
+
+private fun java.io.File.mimeTypeFromExtension(): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
 }
 
 /** `lat,lng` out of a location message, or null when the content is not a position. */

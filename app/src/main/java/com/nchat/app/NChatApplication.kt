@@ -86,6 +86,8 @@ class NChatApplication : Application(), ImageLoaderFactory {
             }
             trace.callEnded()
         }
+        // NChat/Media/* — ensure organised media tree exists before any chat touches it.
+        runCatching { com.nchat.app.data.media.MediaDirectoryOrganizer.ensureTree(this) }
         ServiceLocator.init(this)
         // A view-once viewer keeps its transient media only in cache; sweep files left by a process death.
         runCatching { com.nchat.app.network.MediaFiles.clearTemporaryMedia(this) }
