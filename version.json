@@ -1,9 +1,9 @@
 {
-  "versionCode": 105,
-  "versionName": "1.0.97",
-  "releaseTag": "nchat-v1.0.97",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.97/nchat-ui-lab.apk",
+  "versionCode": 106,
+  "versionName": "1.0.98",
+  "releaseTag": "nchat-v1.0.98",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.98/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.97 — instant chats + reliable offline.\n\n- **Chats open instantly:** local-first render from MessageStore (already present) refined — scroll list contentType split by kind recycles correctly, header offline-aware, no blank loader when cached.\n- **Scroll is smooth:** LazyColumn slot reuse per kind, stable image keys prevent thrash on mixed photo/video/voice/poll.\n- **Swipe-to-reply fixed:** vertical flicks no longer trigger reply — pointerInput with touchSlop + horizontal/vertical ratio guard; deliberate swipe still reliable (72dp trigger, 96dp ceiling).\n- **Offline media works:** photos/videos/posters cached with stable URL key survive signed-URL rotation — previously viewed media shows immediately offline, no endless spinner; missing shows offline placeholder.\n- **Avatars stay offline:** profile/group DPs cached with stable key survive URL rotation and app restart; account isolation preserved.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.98 — WhatsApp-parity media editor + E2EE crash fix.\n\n- **Edit photos & videos like WhatsApp:** crop (Free/1:1/16:9/4:3/3:2 with 3×3 grid), rotate 90°, flip, 6 filters (Original/Pop/B&W/Cool/Warm/Film), brightness/contrast/saturation, draw (8 colors), text & emoji overlays, HD toggle and undo. Video timeline trim with 18s status cap, mute, and export burned via Media3 Transformer (Crop/ScaleAndRotate/Presentation/RgbMatrix/OverlayEffect).\n- **No more crash on expired session:** phones idle past refresh expiry (e.g. TECNO KD7 Android 10) no longer file a crash report on e2ee key sync — 401 Invalid or expired token now clears the session silently and shows the sign-in screen via TokenStore.sessionLost.\n- **Tests:** MediaEditorTest expanded 8→29 (NDC crop, GL matrix 4×5→4×4, palettes, overlay types) — 726 tests green.\n\nThe Android signing identity is unchanged."
 }
