@@ -36,15 +36,16 @@ class MediaAutoDownloadWorker(context: Context, params: WorkerParameters) : Coro
                 val cat = record.categoryEnum
                 val allowed = MediaAutoDownloadPrefsStore.shouldAutoDownload(prefs, cat, isWifi, isRoaming)
                 if (!allowed) continue
+                val url = record.remoteUrl ?: continue
                 val task = MediaDownloadManager.Task(
                     ownerId = ownerId,
                     messageId = record.messageId,
                     chatId = record.chatId,
-                    remoteUrl = record.remoteUrl,
+                    remoteUrl = url,
                     fileName = record.fileName,
                     mimeType = record.mimeType,
                     senderId = record.senderId,
-                    isMine = record.isMine
+                    isMine = record.direction == MediaDirection.Sent.name
                 )
                 // Fire-and-wait one at a time — WorkManager serialises these workers anyway
                 runCatching { manager.download(task) }
