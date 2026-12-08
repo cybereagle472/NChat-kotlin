@@ -1035,18 +1035,18 @@ private fun VoiceContent(
      * `Dispatchers.IO` inside [MediaFiles] (never on the frame), the result is cached, and a clip
      * that has been played once plays again offline.
      */
+    val downloadCtx = LocalContext.current
     LaunchedEffect(mediaUrl, retryKey) {
         val url = mediaUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (audioFile != null) return@LaunchedEffect
         loading = true
         loadError = null
-        val ctx = LocalContext.current
         val result = MediaFiles.local(url)
         loading = false
         result.fold(
             onSuccess = { file ->
                 audioFile = file
-                runCatching { com.nchat.app.data.media.MediaLifecycle.persistDownloadedFile(ctx, url, file) }
+                runCatching { com.nchat.app.data.media.MediaLifecycle.persistDownloadedFile(downloadCtx, url, file) }
             },
             onFailure = { error ->
                 if (MediaFiles.isGone(error)) {
