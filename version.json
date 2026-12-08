@@ -1,9 +1,9 @@
 {
-  "versionCode": 108,
-  "versionName": "1.0.100",
-  "releaseTag": "nchat-v1.0.100",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.100/nchat-ui-lab.apk",
+  "versionCode": 109,
+  "versionName": "1.0.101",
+  "releaseTag": "nchat-v1.0.101",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.101/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.100 — media download reliability fix.\n\n- **Fix:** photos/videos/documents showed progress but never completed — generic media download was gated by audio-only validation (`looksLikeAudio`) and returned \"the server did not return audio\" for JPG/MP4/PDF. Gate removed; downloads now complete via authenticated `MediaFiles.local()` → `NChatMediaStore` atomic .part→Private/Sent + SHA-256 + sealed per-owner DB, with real progress/pause/retry and offline open after restart.\n- **Fix:** chat bubbles cached `ownerId` once at first compose and kept wrong account after login/account switch — now reads live `TokenStore.userId` at resolve and on tap/retry.\n- **Your media, always offline:** every image/video/document/audio/voice note/sticker/GIF lives in Android/media/com.nchat.app/NChat/Media/{NChat Images,Videos,Documents,Audio,Voice Notes,Stickers,GIFs,Other}/{Private,Sent}/ — permanent, not cache; airplane-mode opens instantly.\n- **Downloads that finish:** 9 states (NotDownloaded→Downloading→Paused→Failed→Downloaded→Verifying→Corrupted→MissingLocally), progress %, retry/cancel, dedup, background + atomic .part→rename + hash + storage guard + .part sweep on crash.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.101 — crash fix for media downloads.\n\n- **Crash fix:** `MediaDownloadManager failed` with `LeftCompositionCancellationException` on Android 10 TECNO KD7 — download coroutine tied to `rememberCoroutineScope` was cancelled when bubble left composition (scroll/nav/rotation) and logged as error via `CrashLog.note`. Now `CancellationException` is treated as `Paused` (not `Failed`, not logged) and all UI `onFailure` paths ignore cancellation.\n- **Prev 1.0.100:** photos/videos/documents showed progress but never completed — generic media was gated by audio-only `looksLikeAudio` check (\"the server did not return audio\"); gate removed.\n\nThe Android signing identity is unchanged."
 }
