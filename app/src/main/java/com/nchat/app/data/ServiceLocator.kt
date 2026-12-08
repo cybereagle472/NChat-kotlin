@@ -140,6 +140,16 @@ object ServiceLocator {
         }
         // Auto-download pending media respecting wifi/mobile/roaming prefs (Phase 5).
         runCatching { com.nchat.app.data.media.MediaAutoDownloadWorker.enqueue(requireContext()) }
+        // Phase 6 — recovery sweep on every start: .part cleanup + DB↔FS reconcile for current owner.
+        runCatching {
+            val ownerId = tokens.userId
+            if (!ownerId.isNullOrBlank()) {
+                appScope.launch {
+                    runCatching { com.nchat.app.data.media.MediaRecoveryManager(requireContext(), mediaDatabase, cacheIndex).sweepIncompleteDownloads() }
+                    runCatching { com.nchat.app.data.media.MediaRecoveryManager(requireContext(), mediaDatabase, cacheIndex).reconcile(ownerId) }
+                }
+            }
+        }
         // The two in-chat effects are preloaded once, here, so the first message in the first
         // chat of the session pops on time instead of after a decode.
         runCatching {
@@ -640,10 +650,20 @@ object ServiceLocator {
                 notifications.cancelAll()
             },
             // "Log out and erase", and a phone that starts anew for an account: nothing of
-            // whoever was here before stays, sealed or in the open.
+            // whoever was here before stays, sealed or in the open — including sealed media indices.
             eraseLocalState = {
                 val gone = runCatching { local.erase() }.getOrDefault(false)
                 if (!gone) CrashLog.note("erase", IllegalStateException("not everything of the account could be removed"))
+                // Phase 6 — per-owner sealed purge: media-index + cache-index + orphan files.
+                runCatching {
+                    val currentOwner = tokens.userId
+                    if (!currentOwner.isNullOrBlank()) {
+                        runCatching { mediaDatabase.clearOwner(currentOwner) }
+                        runCatching { cacheIndex.clearOwner(currentOwner) }
+                        // Fire-and-forget file purge (runs on IO via mediaCleanup.scope if needed)
+                        appScope.launch { runCatching { mediaCleanup.purgeAccount(currentOwner) } }
+                    }
+                }
                 notifications.cancelAll()
             },
             restoreOffer = restoreOffer
