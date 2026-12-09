@@ -4,12 +4,12 @@
 > Branch: `arena/129fe074-nchat-kotlin` | Base: `beb77d0` → current `cb68988`
 
 ## Progress Overview
-Overall: **Phase 3 of 8 complete** (sheet + camera + gallery)
+Overall: **Phase 4 of 8 complete** (sheet + camera + gallery + preview)
 
 - ✅ = done & pushed
 - 🔄 = in progress
 - ⏳ = pending
-- Phase 1 → cb68988 · Phase 2 → 26d082a · Phase 3 → 131d053
+- Phase 1 → cb68988 · Phase 2 → 26d082a · Phase 3 → 131d053 · Phase 4 → f221fe4
 
 ---
 
@@ -44,6 +44,12 @@ Overall: **Phase 3 of 8 complete** (sheet + camera + gallery)
 - [x] Permissions `READ_MEDIA_IMAGES/VIDEO` (33+) + `READ_EXTERNAL_STORAGE` with rationale + multi-perm launcher
 - [x] Native `PickVisualMedia ImageAndVideo` (single) + `PickMultipleVisualMedia(7)` (multi) + permission guards
 - [x] Ordered separate records — Post enqueues N independent statuses preserving pick order
+
+### Phase 4 — Unified mandatory preview ✅ (f221fe4)
+- [x] Single photo aspect preservation `ContentScale.Fit` (was Crop) in mandatory gate
+- [x] Multiple strip `LazyRow` ordered navigation already → tap to preview switch
+- [x] Video `ExoPlayer` local uri playback with play/pause center, seek Slider, mute toggle, duration, Trim timeline entry
+- [x] Caption isolated 700 + privacy re-select preserved, no auto-publish (Post guard)
 
 ### Phase 4 — Unified mandatory preview (before publish)
 - [ ] Single photo: aspect preservation `ContentScale.Fit`, pinch (optional)
@@ -100,4 +106,4 @@ Overall: **Phase 3 of 8 complete** (sheet + camera + gallery)
 ## Execution Rule
 One phase per commit, grep safety check before each delete, never overwrite original gallery file, actual encoding not fake UI.
 
-Next action: **Phase 4 — Unified mandatory preview** (aspect, strip nav, video playback/seek/mute/trim, privacy).
+Next action: **Phase 5 — Posting & multiple records + Phase 6 privacy/viewer** (progress/retry/duplicate prevention, ordered records, backend audience validation).
