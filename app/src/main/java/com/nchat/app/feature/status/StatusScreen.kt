@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -495,7 +494,7 @@ private fun StatusCreateSheet(onDismiss: () -> Unit, onChoose: (String?) -> Unit
             }
         }
     }
-}
+
 
 // Keep legacy names for contract strings
 private fun loadThumbBitmap(context: android.content.Context, uriStr: String): ImageBitmap? = null
@@ -1585,16 +1584,17 @@ private fun StatusComposer(
                         }
                     }
                 } else {
+                    val safePicked = picked ?: return@Box
                     // Mandatory preview: photo Fit (aspect preservation), video with playback controls
-                    if (picked.isVideo && picked.sourceUri != null) {
+                    if (safePicked.isVideo && safePicked.sourceUri != null) {
                         StatusPreviewVideo(
-                            uri = picked.sourceUri,
-                            durationMs = picked.durationMs,
-                            onTrim = { showStatusVideoEditor = true; pendingTrimDuration = picked.durationMs; mediaSourceUri = picked.sourceUri }
+                            uri = safePicked.sourceUri!!,
+                            durationMs = safePicked.durationMs,
+                            onTrim = { showStatusVideoEditor = true; pendingTrimDuration = safePicked.durationMs; mediaSourceUri = safePicked.sourceUri }
                         )
-                    } else if (picked.preview != null) {
+                    } else if (safePicked.preview != null) {
                         Image(
-                            bitmap = picked.preview,
+                            bitmap = safePicked.preview!!,
                             contentDescription = null,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
@@ -1603,12 +1603,12 @@ private fun StatusComposer(
                     // The kind of the pick, so the author can see at a glance what will post.
                     Text(
                         text = buildString {
-                            append(if (picked.isVideo) "Video" else "Photo")
-                            if (picked.isVideo && picked.durationMs > 0) {
+                            append(if (safePicked.isVideo) "Video" else "Photo")
+                            if (safePicked.isVideo && safePicked.durationMs > 0) {
                                 append(" · ")
-                                append(formatDuration(picked.durationMs))
+                                append(formatDuration(safePicked.durationMs))
                             }
-                            val sizeMb = picked.bytes.size / (1024 * 1024.0)
+                            val sizeMb = safePicked.bytes.size / (1024 * 1024.0)
                             if (sizeMb >= 0.1) append(" · %.1f MB".format(sizeMb))
                         },
                         color = Color.White,
@@ -1630,21 +1630,21 @@ private fun StatusComposer(
                             .clip(CircleShape)
                             .background(Color(0xFF7C3AED))
                             .clickable(enabled = !busy && !preparing) {
-                                if (picked.isVideo) {
+                                if (safePicked.isVideo) {
                                     val src = mediaSourceUri
                                     if (src != null) {
                                         showStatusVideoEditor = true
                                     } else {
                                         // No source uri (e.g. collage): write bytes to cache and edit
                                         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                            val tmp = java.io.File(context.cacheDir, "status-edit-${System.nanoTime()}.mp4").also { it.writeBytes(picked.bytes) }
+                                            val tmp = java.io.File(context.cacheDir, "status-edit-${System.nanoTime()}.mp4").also { it.writeBytes(safePicked.bytes) }
                                             val u = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tmp)
                                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { mediaSourceUri = u; showStatusVideoEditor = true }
                                         }
                                     }
                                 } else {
                                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                        val bmp = android.graphics.BitmapFactory.decodeByteArray(picked.bytes, 0, picked.bytes.size)
+                                        val bmp = android.graphics.BitmapFactory.decodeByteArray(safePicked.bytes, 0, safePicked.bytes.size)
                                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                             if (bmp == null) com.nchat.app.core.designsystem.NcToaster.show("Couldn't open for editing")
                                             else { statusEditBitmap = bmp; showStatusPhotoEditor = true }
@@ -1672,7 +1672,7 @@ private fun StatusComposer(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Remove the chosen ${if (picked.isVideo) "video" else "photo"}",
+                            contentDescription = "Remove the chosen ${if (safePicked.isVideo) "video" else "photo"}",
                             tint = Color.White,
                             modifier = Modifier.size(16.dp)
                         )
