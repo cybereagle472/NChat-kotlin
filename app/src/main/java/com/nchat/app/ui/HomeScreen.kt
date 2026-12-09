@@ -124,6 +124,7 @@ fun HomeScreen(
      */
     var syncDiag by remember { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableStateOf(0) }
+    var statusComposing by remember { mutableStateOf(false) }
     // The realtime socket coming up means the account is reachable again: pull everything once
     // more instead of leaving the user on the empty state they were shown while it was down.
     val connection by ServiceLocator.connection.collectAsStateWithLifecycle()
@@ -225,6 +226,7 @@ fun HomeScreen(
                         friends = friends,
                         myAvatarUrl = me.avatarUrl,
                         postState = postState,
+                        onComposingChange = { statusComposing = it },
                         onCreateText = { text, background, font, privacy, audienceIds ->
                             ServiceLocator.statusRepository.createText(text, background, font, privacy, audienceIds)
                         },
@@ -364,10 +366,12 @@ fun HomeScreen(
                 }
             }
 
-            NcBottomBar(
-                selected = navigator.tab,
-                onSelect = navigator::selectTab
-            )
+            androidx.compose.animation.AnimatedVisibility(visible = !statusComposing, enter = fadeIn(), exit = fadeOut()) {
+                NcBottomBar(
+                    selected = navigator.tab,
+                    onSelect = navigator::selectTab
+                )
+            }
         }
         }
 
