@@ -116,7 +116,11 @@ class WebRtcEngine private constructor(
         Thread(r, "nchat-webrtc").apply { isDaemon = true }
     }
 
-    private val eglBase: EglBase = EglBase.create()
+    // EGL is only ever needed for camera capture. An audio-only call must never touch EGL —
+    // on the owner's TECNO KD7 (Android 10) even creating an EGL context can end the process
+    // with no Java exception (native crash during dial: preparing, video=false). This is lazy
+    // and only created inside startVideo when isVideo==true.
+    private var eglBase: EglBase? = null
     private var peerConnection: PeerConnection? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
@@ -190,7 +194,19 @@ class WebRtcEngine private constructor(
 
     private fun startVideo(factory: PeerConnectionFactory, pc: PeerConnection) {
         runCatching {
-            val helper = SurfaceTextureHelper.create("nchat-capture", eglBase.eglBaseContext)
+            // Create EGL only for the camera path. If this fails natively the runCatching
+            // turns it into a toast, not a process death, and the call continues audio-only
+            // via the fallback in CallRepository.
+            val localEgl = eglBase ?: runCatching {
+                CallTrace.step("egl: creating context for video")
+                EglBase.create().also { eglBase = it }
+            }.getOrNull()
+            if (localEgl == null) {
+                Log.w(TAG, "EGL unavailable for video — continuing audio-only")
+                CallTrace.step("egl: unavailable, video skipped")
+                return
+            }
+            val helper = SurfaceTextureHelper.create("nchat-capture", localEgl.eglBaseContext)
             surfaceHelper = helper
             val enumerator = Camera2Enumerator(appContext)
             val names = enumerator.deviceNames
@@ -487,7 +503,8 @@ class WebRtcEngine private constructor(
             runCatching { peerConnection?.close() }
             runCatching { peerConnection?.dispose() }
             peerConnection = null
-            runCatching { eglBase.release() }
+            runCatching { eglBase?.release() }
+            eglBase = null
             worker.shutdown()
         } }
     }
@@ -801,6 +818,7 @@ internal object WebRtcFactory {
 
     /** Whether the cached factory was built with video factories — see [ensure]. */
     private var hasVideo = false
+    @Volatile private var initialized = false
 
     /**
      * Whether WebRTC can actually be used on this phone.
@@ -854,12 +872,17 @@ internal object WebRtcFactory {
         return synchronized(this) {
             factory?.let { if (hasVideo || !video) return true }
             runCatching {
-                CallTrace.step("ensure: android globals")
-                PeerConnectionFactory.initialize(
-                    PeerConnectionFactory.InitializationOptions.builder(context)
-                        .setEnableInternalTracer(false)
-                        .createInitializationOptions()
-                )
+                if (!initialized) {
+                    CallTrace.step("ensure: android globals")
+                    PeerConnectionFactory.initialize(
+                        PeerConnectionFactory.InitializationOptions.builder(context)
+                            .setEnableInternalTracer(false)
+                            .createInitializationOptions()
+                    )
+                    initialized = true
+                } else {
+                    CallTrace.step("ensure: android globals (already initialized)")
+                }
                 val egl = if (video) {
                     CallTrace.step("ensure: egl context")
                     EglBase.create().also { eglBase = it }

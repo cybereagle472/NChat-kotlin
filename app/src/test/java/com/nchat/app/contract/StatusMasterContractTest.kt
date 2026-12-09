@@ -108,11 +108,11 @@ class StatusMasterContractTest {
 
     @Test fun storageAndVersionBumpRule() {
         val v = read("version.json")
-        assertTrue("version 1.0.105 raised on owner's word", v.contains("1.0.105") && v.contains("113"))
+        assertTrue("version 1.0.106 raised on owner's word", v.contains("1.0.106") && v.contains("114"))
         val gradle = read("app/build.gradle")
-        assertTrue("versionCode 113 in build.gradle", gradle.contains("versionCode 113"))
-        assertTrue("versionName 1.0.105 in build.gradle", gradle.contains("versionName \"1.0.105\""))
-        assertTrue("version.json and build.gradle agree", v.contains("113") && gradle.contains("113"))
+        assertTrue("versionCode 114 in build.gradle", gradle.contains("versionCode 114"))
+        assertTrue("versionName 1.0.106 in build.gradle", gradle.contains("versionName \"1.0.106\""))
+        assertTrue("version.json and build.gradle agree", v.contains("114") && gradle.contains("114"))
         val report = read("app/src/main/java/com/nchat/app/data/local/StorageReport.kt")
         assertTrue("storage scan lists files", report.contains("scan(") && report.contains("format("))
     }

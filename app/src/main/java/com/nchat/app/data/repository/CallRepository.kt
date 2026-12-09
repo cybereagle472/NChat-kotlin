@@ -752,7 +752,12 @@ class RemoteCallRepository(
                 NcToaster.show(message)
             }
 
-            val ice = iceServers()
+            com.nchat.app.core.diagnostics.CallTrace.step("dial: fetching turn")
+            val ice = runCatching { iceServers() }.getOrElse {
+                com.nchat.app.core.diagnostics.CallTrace.step("dial: turn fetch failed, using STUN only")
+                emptyList()
+            }
+            com.nchat.app.core.diagnostics.CallTrace.step("dial: turn ready (${ice.size} servers), creating engine (video=$video)")
             var effectiveVideo = video
             val callEngine = withContext(Dispatchers.Default) {
                 WebRtcEngine.create(context, video, listener)
@@ -773,6 +778,9 @@ class RemoteCallRepository(
             } else {
                 null
             }
+            com.nchat.app.core.diagnostics.CallTrace.step(
+                "dial: engine ${if (callEngine == null) "unavailable" else "ready"} (effectiveVideo=$effectiveVideo)"
+            )
             if (callEngine != null) {
                 /*
                  * The screen goes up **after** the engine exists — this is the 1.0.81 order, and it
