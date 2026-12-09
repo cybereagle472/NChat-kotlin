@@ -1943,15 +1943,20 @@ private fun StatusComposer(
                         .padding(horizontal = NcSpace.md, vertical = NcSpace.sm),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = failure,
-                        color = Color(0xFFFECACA),
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = onClearPostError) {
-                        Text("Dismiss", color = Color.White, fontSize = 12.sp)
-                    }
+                    Text(text = failure, color = Color(0xFFFECACA), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        val retryPicked = media
+                        onClearPostError()
+                        if (mode == StatusComposerMode.TEXT) {
+                            if (text.isNotBlank()) onPostText(text.trim(), background, font, privacy, audienceIds.toList())
+                        } else if (galleryPicks.size > 1) {
+                            galleryPicks.forEach { item -> onPostMedia(item.bytes, item.mimeType, if (item.isVideo) "video" else "image", caption.trim(), item.fileName, item.durationMs, privacy, audienceIds.toList(), item.thumbnailBytes) }
+                            NcToaster.show("${galleryPicks.size} retry posting in order")
+                        } else if (retryPicked != null) {
+                            onPostMedia(retryPicked.bytes, retryPicked.mimeType, if (retryPicked.isVideo) "video" else "image", caption.trim(), retryPicked.fileName, retryPicked.durationMs, privacy, audienceIds.toList(), retryPicked.thumbnailBytes)
+                        }
+                    }) { Text("Retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    TextButton(onClick = onClearPostError) { Text("Dismiss", color = Color(0x99FFFFFF), fontSize = 12.sp) }
                 }
             }
         }
