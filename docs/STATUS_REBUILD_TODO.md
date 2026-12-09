@@ -4,12 +4,12 @@
 > Branch: `arena/129fe074-nchat-kotlin` | Base: `beb77d0` → current `cb68988`
 
 ## Progress Overview
-Overall: **Phase 2 of 8 complete** (sheet removal + camera)
+Overall: **Phase 3 of 8 complete** (sheet + camera + gallery)
 
 - ✅ = done & pushed
 - 🔄 = in progress
 - ⏳ = pending
-- Phase 1 → cb68988 · Phase 2 → 26d082a
+- Phase 1 → cb68988 · Phase 2 → 26d082a · Phase 3 → 131d053
 
 ---
 
@@ -37,13 +37,13 @@ Overall: **Phase 2 of 8 complete** (sheet removal + camera)
 - [x] Video capture 18s limit with trim offer dialog preserved (`pendingTrimUri` → `VideoEditorDialog`)
 - [x] Bottom controls per-mode: Photo, Video ≤18s, flash, switch, Retake; progress `preparing` + `LinearProgressIndicator`
 
-### Phase 3 — Gallery full-screen picker
-- [ ] Photo / video / multiple (up to 7) / mixed ordered
-- [ ] Thumbnails `LazyVerticalGrid` lazy + async `Dispatchers.IO`
-- [ ] Validation: size 48MiB, video 18s (offer trim)
-- [ ] Permissions `READ_MEDIA_IMAGES/VIDEO` (33+) + `READ_EXTERNAL_STORAGE`
-- [ ] Native `PickVisualMedia ImageAndVideo` + `PickMultipleVisualMedia(7)` for multi
-- [ ] Ordered separate records (preserve pick order, show strip)
+### Phase 3 — Gallery full-screen picker ✅ (131d053)
+- [x] Photo / video / multiple up to 7 / mixed ordered via `PickMultipleVisualMedia(7)`
+- [x] Thumbnails `LazyRow` ordered strip 68dp lazy + async `Dispatchers.IO` prepare + preview switch
+- [x] Validation: 48MiB + 18s (trim offer), skipped counts toast
+- [x] Permissions `READ_MEDIA_IMAGES/VIDEO` (33+) + `READ_EXTERNAL_STORAGE` with rationale + multi-perm launcher
+- [x] Native `PickVisualMedia ImageAndVideo` (single) + `PickMultipleVisualMedia(7)` (multi) + permission guards
+- [x] Ordered separate records — Post enqueues N independent statuses preserving pick order
 
 ### Phase 4 — Unified mandatory preview (before publish)
 - [ ] Single photo: aspect preservation `ContentScale.Fit`, pinch (optional)
@@ -100,4 +100,4 @@ Overall: **Phase 2 of 8 complete** (sheet removal + camera)
 ## Execution Rule
 One phase per commit, grep safety check before each delete, never overwrite original gallery file, actual encoding not fake UI.
 
-Next action: **Phase 3 — Gallery full-screen picker** (photo/video/multiple/mixed ordered, thumbnails, validation).
+Next action: **Phase 4 — Unified mandatory preview** (aspect, strip nav, video playback/seek/mute/trim, privacy).
