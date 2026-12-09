@@ -47,6 +47,8 @@ import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -1007,16 +1009,16 @@ private fun StatusComposer(
                                 android.util.Log.d("StatusCompress", "skip <200KB ${bytes.size} mime $mime")
                             }
                         }
-                        bytes = bytes ?: return@runCatching null
-                        if (bytes.size > MAX_STATUS_BYTES) return@runCatching null
+                        val b = bytes ?: return@runCatching null
+                        if (b.size > MAX_STATUS_BYTES) return@runCatching null
                         PickedStatusMedia(
-                            bytes = bytes,
+                            bytes = b,
                             mimeType = mimeOut,
                             fileName = preparedImage?.fileName ?: "status.jpg",
                             isVideo = false,
                             durationMs = 0L,
                             preview = android.graphics.BitmapFactory
-                                .decodeByteArray(bytes, 0, bytes.size)
+                                .decodeByteArray(b, 0, b.size)
                                 ?.asImageBitmap(),
                             thumbnailBytes = thumb ?: runCatching { MediaPreparer.videoPoster(context, uri) }.getOrNull(),
                             sourceUri = null

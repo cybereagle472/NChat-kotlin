@@ -85,7 +85,7 @@ class RemoteStatusRepository(
     private val tokens: TokenStore,
     private val socket: NChatSocket,
     private val scope: CoroutineScope,
-    private val context: android.content.Context = com.nchat.app.data.ServiceLocator.requireContext()
+    private val context: android.content.Context
 ) : StatusRepository {
 
     private val _statuses = MutableStateFlow<List<StatusUpdate>>(emptyList())
@@ -159,13 +159,11 @@ class RemoteStatusRepository(
     } catch (_: Exception) { null }
     private fun cleanupExpiredCache() {
         try {
-            // File cache expiry already filtered above; also clear video cache files older than 24h
+            val cutoff = System.currentTimeMillis() - 24 * 3600 * 1000L
             val cacheDir = java.io.File(context.cacheDir, "status-video")
             if (cacheDir.exists()) {
-                val cutoff = System.currentTimeMillis() - 24 * 3600 * 1000L
                 cacheDir.listFiles()?.forEach { f -> if (f.lastModified() < cutoff) runCatching { f.delete() } }
             }
-            // Temp captures cleanup
             java.io.File(context.cacheDir, "captures").listFiles()?.forEach { f ->
                 if (f.lastModified() < cutoff) runCatching { f.delete() }
             }
