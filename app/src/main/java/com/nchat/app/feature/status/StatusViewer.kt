@@ -847,7 +847,6 @@ private fun streamingSource(
 ): ProgressiveMediaSource {
     val resolved = resolveStatusMediaUrl(url)
     val upstream = OkHttpDataSource.Factory(http)
-        .setAllowCrossProtocolRedirects(true)
     // A cache is an optimisation, never a requirement: if it cannot be opened (storage full,
     // a stale lock), the clip still plays straight from the network.
     val cache = runCatching { statusVideoCache(context) }.getOrNull()
