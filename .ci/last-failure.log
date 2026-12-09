@@ -1,4 +1,4 @@
-run: 48243236200
+run: 48246173478
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -27,18 +27,11 @@ Warning: SDK processing. This version only understands SDK XML versions up to 3 
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:javaPreCompileDebugUnitTest FROM-CACHE
 > Task :app:compileDebugKotlin
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt:88:86 Cannot access 'requireContext': it is private in 'ServiceLocator'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt:170:40 Unresolved reference: cutoff
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt:173:40 Unresolved reference: cutoff
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:498:1 Expecting a top level declaration
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:28:39 Conflicting import, imported name 'TextAlign' is ambiguous
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:76:39 Conflicting import, imported name 'TextAlign' is ambiguous
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:1110:50 Smart cast to 'ByteArray' is impossible, because 'bytes' is a local variable that is captured by a changing closure
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:1112:103 Smart cast to 'ByteArray' is impossible, because 'bytes' is a local variable that is captured by a changing closure
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:2134:36 Unresolved reference: VolumeOff
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:1111:50 Smart cast to 'ByteArray' is impossible, because 'bytes' is a local variable that is captured by a changing closure
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:1113:103 Smart cast to 'ByteArray' is impossible, because 'bytes' is a local variable that is captured by a changing closure
 
 > Task :app:compileDebugKotlin FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796797462805.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796798817459.json
 
 FAILURE: Build failed with an exception.
 
@@ -244,5 +237,5 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 1m 6s
+BUILD FAILED in 53s
 17 actionable tasks: 5 executed, 12 from cache
