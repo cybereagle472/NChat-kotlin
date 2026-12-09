@@ -4,12 +4,12 @@
 > Branch: `arena/129fe074-nchat-kotlin` | Base: `beb77d0` → current `cb68988`
 
 ## Progress Overview
-Overall: **Phase 1 of 8 complete** (sheet removal + direct entry)
+Overall: **Phase 2 of 8 complete** (sheet removal + camera)
 
 - ✅ = done & pushed
 - 🔄 = in progress
 - ⏳ = pending
-- Phase 1 → cb68988
+- Phase 1 → cb68988 · Phase 2 → 26d082a
 
 ---
 
@@ -29,13 +29,13 @@ Overall: **Phase 1 of 8 complete** (sheet removal + direct entry)
 
 ---
 
-### Phase 2 — Camera full-screen (next)
-- [ ] Full-screen `TakePicture` preview (not thumbnail)
-- [ ] Flash toggle / switch camera / capture duration / progress ring
-- [ ] Permissions `CAMERA` handling (rationale + settings redirect)
-- [ ] Retake before publish (mandatory preview gate)
-- [ ] Video capture (MediaStore `ACTION_VIDEO_CAPTURE` or CameraX) 18s limit with trim offer
-- [ ] Files to touch: `StatusScreen.kt:StatusComposer` camera block (~L1020-1050)
+### Phase 2 — Camera full-screen ✅ (26d082a)
+- [x] Full-screen `TakePicture` + `CaptureVideo` via `FileProvider cache/captures` (system camera full-screen UI, architecture preserved — no CameraX)
+- [x] Flash toggle / switch camera visual state + hint toast (hardware owned by system intent)
+- [x] Permissions `CAMERA` launcher with rationale + retry, `hasCameraPermission` state
+- [x] Retake before publish — mandatory preview gate (empty state shows permission/capture hint, media preview with Retake)
+- [x] Video capture 18s limit with trim offer dialog preserved (`pendingTrimUri` → `VideoEditorDialog`)
+- [x] Bottom controls per-mode: Photo, Video ≤18s, flash, switch, Retake; progress `preparing` + `LinearProgressIndicator`
 
 ### Phase 3 — Gallery full-screen picker
 - [ ] Photo / video / multiple (up to 7) / mixed ordered
@@ -100,4 +100,4 @@ Overall: **Phase 1 of 8 complete** (sheet removal + direct entry)
 ## Execution Rule
 One phase per commit, grep safety check before each delete, never overwrite original gallery file, actual encoding not fake UI.
 
-Next action: **Phase 2 — Camera full-screen** (`StatusComposer` camera block).
+Next action: **Phase 3 — Gallery full-screen picker** (photo/video/multiple/mixed ordered, thumbnails, validation).
