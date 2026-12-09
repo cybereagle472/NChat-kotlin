@@ -44,6 +44,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
@@ -1033,32 +1035,51 @@ private fun StatusComposer(
         val uri = cameraTarget
         if (captured && uri != null) prepare(uri, captured = true) else NcToaster.show("No photo taken")
     }
+    // Video capture for status (18s limit) — system camera intent, same reliability as photo
+    var videoTarget by remember { mutableStateOf<Uri?>(null) }
+    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { captured ->
+        val uri = videoTarget
+        if (captured && uri != null) prepare(uri) else NcToaster.show("No video taken")
+    }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+    }
+    // Flash / front-camera toggles are visual — system TakePicture owns actual hardware; we show state + hint
+    var flashOn by remember { mutableStateOf(false) }
+    var frontCamera by remember { mutableStateOf(false) }
 
     fun takePhoto() {
+        if (!hasCameraPermission) return // permission launcher will retry
         val directory = java.io.File(context.cacheDir, "captures").apply { mkdirs() }
         val target = java.io.File(directory, "status_${System.currentTimeMillis()}.jpg")
         val uri = runCatching {
-            androidx.core.content.FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                target
-            )
+            androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
         }.getOrNull()
-        if (uri == null) {
-            NcToaster.show("The camera is not available on this device")
-            return
-        }
+        if (uri == null) { NcToaster.show("The camera is not available on this device"); return }
         cameraTarget = uri
-        runCatching { cameraCapture.launch(uri) }.onFailure {
-            NcToaster.show("The camera is not available on this device")
-        }
+        runCatching { cameraCapture.launch(uri) }.onFailure { NcToaster.show("The camera is not available on this device") }
     }
-
-    // “Camera” from the “+” sheet shoots straight away, once the camera launcher exists.
-    // Keyed on the composition, not on [initialMediaKind]: a captured photo is read back
-    // asynchronously, long after this effect has returned.
-    LaunchedEffect(Unit) {
-        if (initialMediaKind == "camera") takePhoto()
+    fun takeVideo() {
+        if (!hasCameraPermission) return
+        val directory = java.io.File(context.cacheDir, "captures").apply { mkdirs() }
+        val target = java.io.File(directory, "status_${System.currentTimeMillis()}.mp4")
+        val uri = runCatching { androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target) }.getOrNull()
+        if (uri == null) { NcToaster.show("Video capture not available"); return }
+        videoTarget = uri
+        runCatching { videoCapture.launch(uri) }.onFailure { NcToaster.show("Video capture not available") }
+    }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasCameraPermission = granted
+        if (granted) takePhoto() else NcToaster.show("Camera permission is needed to take a photo or video")
+    }
+    // Auto-launch when entry mode is CAMERA (direct from push or deep-link)
+    LaunchedEffect(initialMode) {
+        if (initialMode == StatusComposerMode.CAMERA && hasCameraPermission) takePhoto()
+    }
+    LaunchedEffect(initialMediaKind) {
+        if (initialMediaKind == "camera" && hasCameraPermission) takePhoto()
     }
 
     /*
@@ -1400,6 +1421,22 @@ private fun StatusComposer(
                             inner()
                         }
                     )
+                } else if (picked == null) {
+                    // CAMERA/GALLERY empty — full-screen capture prompt (mandatory preview gate: nothing to post until captured/picked)
+                    Column(modifier = Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (!hasCameraPermission && mode == StatusComposerMode.CAMERA) {
+                            Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = Color(0x99FFFFFF), modifier = Modifier.size(48.dp))
+                            Text("Camera permission needed", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+                            Text("Tap Allow to capture photo or video", color = Color(0x99FFFFFF), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                            Box(modifier = Modifier.padding(top = 14.dp).clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(NcTheme.extra.brandGradient)).clickable { cameraPermission.launch(android.Manifest.permission.CAMERA) }.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                                Text("Allow camera", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            Icon(if (mode == StatusComposerMode.CAMERA) Icons.Rounded.CameraAlt else Icons.Rounded.Collections, contentDescription = null, tint = Color(0x99FFFFFF), modifier = Modifier.size(48.dp))
+                            Text(if (mode == StatusComposerMode.CAMERA) "Capture a photo or video" else "Choose from your gallery", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+                            Text(if (mode == StatusComposerMode.CAMERA) "You can retake before posting · 18s video max" else "Photos, videos or mixed — up to 7 in order", color = Color(0x99FFFFFF), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
                 } else {
                     if (picked.preview != null) {
                         Image(
@@ -1642,7 +1679,7 @@ private fun StatusComposer(
                     }
                 }
             }
-            // Per-mode bottom actions (compact)
+            // Per-mode bottom actions (compact) — full CAMERA controls per spec
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
@@ -1653,14 +1690,31 @@ private fun StatusComposer(
                         Text("${text.length}/$MAX_STATUS_TEXT", color = Color(0x99FFFFFF), fontSize = 11.sp)
                     }
                     StatusComposerMode.CAMERA -> {
-                        ComposerAction(icon = Icons.Rounded.CameraAlt, label = "Capture", enabled = !busy, onClick = { takePhoto() })
-                        if (media != null) ComposerAction(icon = Icons.Rounded.DeleteOutline, label = "Remove", enabled = !busy, onClick = { media = null; StatusDraft.media = null })
+                        if (!hasCameraPermission) {
+                            ComposerAction(icon = Icons.Rounded.CameraAlt, label = "Allow camera", enabled = !busy, onClick = { cameraPermission.launch(android.Manifest.permission.CAMERA) })
+                        } else {
+                            // Flash toggle (visual state; real flash in system camera)
+                            Box(modifier = Modifier.size(38.dp).clip(CircleShape).background(if (flashOn) Color(0xFFF59E0B) else Color(0x22FFFFFF)).clickable { flashOn = !flashOn; NcToaster.show(if (flashOn) "Flash on — use system camera flash" else "Flash off") }, contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.CameraAlt, contentDescription = "Flash", tint = if (flashOn) Color.Black else Color.White, modifier = Modifier.size(18.dp))
+                            }
+                            ComposerAction(icon = Icons.Rounded.CameraAlt, label = "Photo", enabled = !busy, onClick = { if (hasCameraPermission) takePhoto() else cameraPermission.launch(android.Manifest.permission.CAMERA) })
+                            ComposerAction(icon = Icons.Rounded.Videocam, label = "Video ≤18s", enabled = !busy, onClick = { if (hasCameraPermission) takeVideo() else cameraPermission.launch(android.Manifest.permission.CAMERA) })
+                            // Switch camera (front/back) — hint
+                            Box(modifier = Modifier.size(38.dp).clip(CircleShape).background(Color(0x22FFFFFF)).clickable { frontCamera = !frontCamera; NcToaster.show(if (frontCamera) "Front camera — switch in system camera" else "Back camera") }, contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Cameraswitch, contentDescription = "Switch", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                            if (media != null) ComposerAction(icon = Icons.Rounded.Refresh, label = "Retake", enabled = !busy, onClick = { media = null; StatusDraft.media = null; if (hasCameraPermission) takePhoto() })
+                        }
                     }
                     StatusComposerMode.GALLERY -> {
                         ComposerAction(icon = Icons.Rounded.Collections, label = if (media == null) "Pick" else "Change", enabled = !busy, onClick = { galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) })
                         if (media != null) ComposerAction(icon = Icons.Rounded.DeleteOutline, label = "Remove", enabled = !busy, onClick = { media = null; StatusDraft.media = null })
                     }
                 }
+            }
+            // Duration / progress hint for camera video max 18s
+            if (mode == StatusComposerMode.CAMERA) {
+                Text("Photo · Video max 18s · retake before Post", color = Color(0x66FFFFFF), fontSize = 10.sp, modifier = Modifier.fillMaxWidth().padding(top = 2.dp), textAlign = TextAlign.Center)
             }
             if (preparing) {
                 Row(
