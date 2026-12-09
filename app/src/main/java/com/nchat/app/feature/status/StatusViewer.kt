@@ -201,10 +201,11 @@ fun StatusViewer(
         }
     }
 
+    // Reference nchat-friends: pause while viewers list open, like WhatsApp - user's attention is on that UI
     // The timer only drives text and photos, and a photo only once it has arrived; a video is
     // measured by the player below.
-    LaunchedEffect(index, paused, isVideo, photoReady) {
-        if (paused || isVideo || (isPhoto && !photoReady)) return@LaunchedEffect
+    LaunchedEffect(index, paused, isVideo, photoReady, viewersFor) {
+        if (paused || viewersFor != null || isVideo || (isPhoto && !photoReady)) return@LaunchedEffect
         val remaining = ((1f - progress.value) * STATUS_DURATION_MS).toInt().coerceAtLeast(1)
         progress.animateTo(1f, tween(remaining, easing = LinearEasing))
         if (progress.value >= 1f) advance()

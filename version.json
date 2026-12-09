@@ -1,9 +1,9 @@
 {
-  "versionCode": 114,
-  "versionName": "1.0.106",
-  "releaseTag": "nchat-v1.0.106",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.106/nchat-ui-lab.apk",
+  "versionCode": 115,
+  "versionName": "1.0.107",
+  "releaseTag": "nchat-v1.0.107",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.107/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.106 — Voice-call native crash fix for TECNO KD7 (Android 10).\n\n- **Fix crash:** dial: preparing USA (video=false) ended the process with no Java error — native EGL init ran even for audio. Audio calls now never touch EGL or video codecs (WebRtcEngine lazy EGL, WebRtcFactory audio-only path, initialized guard). Extra CallTrace steps (fetching turn, creating engine) pinpoint next native death.\n- **Prev 1.0.105:** crash-free uploads + WhatsApp-like status video; compile + contracts green.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.107 — Status matched to nchat-friends reference (WhatsApp-like).\n\n- **Status UI:** My Status ring + Plus, 3 quick actions Text/Photo/Video (violet-100), Recent Updates with unread violet ring / read grey ring, time-ago, muted handling — 1:1 with web app.\n- **Create:** 12 backgrounds + 5 fonts (700 text, 200 caption), media picker + native camera still available, HD/smart compression, 18s video, 48MB cap — WhatsApp limits kept as requested, privacy picker kept.\n- **Viewer:** Progress bars per segment, hold-to-pause, tap edges, center toggle, mute, view-count eye, reply as DM, delete, viewers list; pauses while viewers panel open (reference behavior). Live realtime status:new / status:view via socket.\n- **Prev 1.0.106:** TECNO KD7 audio EGL fix; 1.0.105: uploads + status video.\n\nThe Android signing identity is unchanged."
 }
