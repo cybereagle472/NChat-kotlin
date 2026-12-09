@@ -52,18 +52,17 @@ class StatusChunkedContractTest {
     @Test
     fun theStatusTabHasOnePlusEntryInsteadOfThreeButtons() {
         val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
-        // The old row of three TextButtons is gone …
         assertFalse(
             "the old Text/Photo/Video button row is back",
             screen.contains("listOf(\"Text\", \"Photo\", \"Video\").forEach")
         )
-        // … and the “+” sheet offers exactly the four kinds, including the camera.
+        // Sheet now offers Camera/Text/Gallery — not image/video flat buttons
         assertTrue("no create sheet", screen.contains("private fun StatusCreateSheet"))
         assertTrue("no text choice", screen.contains("onChoose(null)"))
-        assertTrue("no photo choice", screen.contains("onChoose(\"image\")"))
-        assertTrue("no video choice", screen.contains("onChoose(\"video\")"))
+        assertTrue("no gallery choice", screen.contains("onChoose(\"gallery\")"))
         assertTrue("no camera choice", screen.contains("onChoose(\"camera\")"))
         assertTrue("camera choice does not open the camera", screen.contains("if (initialMediaKind == \"camera\") takePhoto()"))
+        assertFalse("old image/video choices must be gone from sheet", screen.contains("onChoose(\"image\")") && screen.contains("onChoose(\"video\")") && !screen.contains("onChoose(\"video:"))
     }
 
     @Test

@@ -1,9 +1,9 @@
 {
-  "versionCode": 110,
-  "versionName": "1.0.102",
-  "releaseTag": "nchat-v1.0.102",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.102/nchat-ui-lab.apk",
+  "versionCode": 111,
+  "versionName": "1.0.103",
+  "releaseTag": "nchat-v1.0.103",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.103/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.102 — Status 3-option sheet + gallery multi + viewer Add.\n\n- **Sheet:** top row now **Camera | Text | Gallery** per spec (was Text/Layout/Voice); Gallery launches `PickMultipleVisualMedia(7)` for 5 photos+2 videos ordered batch; Recents grid with Camera tile kept. Layout/Voice remain in composer for compat.\n- **Gallery multi:** `galleryMultiPicker` loops uris preserving order → `onCreateMedia` per item (18s/48 MiB guards), sequential posts, toasts for success/partial/fail; no overwrite.\n- **Viewer:** own status now shows **Add update** pill (blue) alongside viewers count, opens sheet without overwriting existing.\n- **Prev 1.0.101:** crash fix `LeftCompositionCancellationException` → Paused not crash.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.103 — Status cleanup + beautiful redesign.\n\n- **Cleanup:** completely removed legacy Voice/Layout status code (VoiceRecorder, PickMultipleVisualMedia(4) collage, MAX_VOICE_STATUS_MS, duplicate if(false) blocks); Status now supports only Text/Photo/Video via Camera/Gallery as per spec.\n- **Add status sheet:** redesigned to be wide, calm and responsive — centered 28dp sheet with 64dp pill actions (Camera green / Text purple / Gallery blue), breathing 20dp spacing, 16dp rounded Recents grid with video badges, cancel centered.\n- **New status composer:** polished — gradient obsidian background, 38dp close, 24dp Post pill, privacy card (14dp label + 14sp All friends pill with eye), preview 300-520dp 24dp rounded with border, caption field 16dp, color circles 36/40dp with white selection, segmented font control (Sans/Serif/Mono), action chips 24dp rounded with border.\n- **Prev 1.0.102:** 3-option sheet + gallery multi 7.\n\nThe Android signing identity is unchanged."
 }
