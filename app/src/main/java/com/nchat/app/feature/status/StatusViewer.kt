@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -208,14 +210,16 @@ fun StatusViewer(
         if (progress.value >= 1f) advance()
     }
 
+    // WhatsApp-style: hold to pause with visual feedback, tap edges to navigate, center tap toggles
     Box(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { translationY = dragOffset }
             .background(Color.Black)
-            .pointerInput(index) {
+            .pointerInput(index, isVideo) {
                 detectTapGestures(
                     onPress = {
+                        // Hold anywhere pauses — WhatsApp behavior
                         paused = true
                         tryAwaitRelease()
                         paused = false
@@ -225,7 +229,10 @@ fun StatusViewer(
                         when {
                             offset.x <= width * 0.3f -> rewind()
                             offset.x >= width * 0.7f -> advance()
-                            else -> Unit
+                            else -> {
+                                // Center tap toggles pause for photo/video — show control
+                                if (isVideo || isPhoto) paused = !paused
+                            }
                         }
                     }
                 )
@@ -283,6 +290,65 @@ fun StatusViewer(
                         )
                     )
             )
+        }
+
+        // Professional WhatsApp-like pause indicator — visible only when paused
+        if (paused) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.25f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.92f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = "Paused",
+                        tint = Color.Black,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+            }
+        }
+
+        // WhatsApp-like video HUD: bottom bar with mute + time (like WhatsApp status)
+        if (isVideo) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 86.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                    contentDescription = if (muted) "Unmute" else "Mute",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable { muted = !muted }
+                )
+                Text(
+                    text = if (current.durationMs > 0) {
+                        val pos = (videoProgress * current.durationMs).toLong()
+                        "${formatVideoTime(pos)} / ${formatVideoTime(current.durationMs)}"
+                    } else {
+                        if (muted) "Muted" else "Sound on"
+                    },
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
 
         val caption = current.caption.takeIf {
@@ -762,12 +828,24 @@ private fun statusVideoCache(context: android.content.Context): SimpleCache {
 
 private const val STATUS_VIDEO_CACHE_BYTES = 128L * 1024 * 1024
 
+/** Resolve a status media URL that may be relative (\"/media/file/...\") to an absolute one. */
+private fun resolveStatusMediaUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return trimmed
+    if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) return trimmed
+    // Relative — prepend the backend root the APK was built with
+    val root = runCatching { com.nchat.app.data.ServiceLocator.serverUrl }.getOrNull()?.trim()?.trimEnd('/') ?: return trimmed
+    if (root.isEmpty()) return trimmed
+    return if (trimmed.startsWith("/")) root + trimmed else "$root/$trimmed"
+}
+
 /** Authenticated progressive source: network through the app's OkHttp client, cache in front. */
 private fun streamingSource(
     context: android.content.Context,
     http: OkHttpClient,
     url: String
 ): ProgressiveMediaSource {
+    val resolved = resolveStatusMediaUrl(url)
     val upstream = OkHttpDataSource.Factory(http)
     // A cache is an optimisation, never a requirement: if it cannot be opened (storage full,
     // a stale lock), the clip still plays straight from the network.
@@ -776,11 +854,12 @@ private fun streamingSource(
         CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstream)
+            .setCacheWriteDataSinkFactory(null) // don't cache failed partials
     } else {
         upstream
     }
     return ProgressiveMediaSource.Factory(sourceFactory)
-        .createMediaSource(MediaItem.fromUri(url))
+        .createMediaSource(MediaItem.fromUri(resolved))
 }
 
 /** The composer's hex colour, as a backdrop; the fallback is the app's own violet. */
@@ -805,4 +884,11 @@ private fun relativeTime(timestamp: Long): String {
         minutes < 1_440L -> "${minutes / 60L} h ago"
         else -> "${minutes / 1_440L} d ago"
     }
+}
+
+private fun formatVideoTime(ms: Long): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val m = totalSec / 60
+    val s = totalSec % 60
+    return "%d:%02d".format(m, s)
 }
