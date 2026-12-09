@@ -1,0 +1,103 @@
+# NChat Status Rebuild — Phased To-Do List
+
+> Master: 1477-line rebuild + Advanced Media Compression Engine
+> Branch: `arena/129fe074-nchat-kotlin` | Base: `beb77d0` → current `cb68988`
+
+## Progress Overview
+Overall: **Phase 1 of 8 complete** (sheet removal + direct entry)
+
+- ✅ = done & pushed
+- 🔄 = in progress
+- ⏳ = pending
+- Phase 1 → cb68988
+
+---
+
+### Phase 1 — Remove bottom-sheet trap & direct full-screen entry ✅
+- [x] Delete `StatusCreateSheet` (536 lines), `StatusRecentMedia`, `loadRecentMedia`, `loadThumbBitmap`, `StatusTopAction`, `showCreateSheet`, `composerMediaKind`, `galleryMultiPicker(7)` batch loop
+- [x] Entry `openComposer(TEXT)` on header `+` + `MyStatusRow` tap/Add (no intermediate card)
+- [x] Top header `close 38dp | title/privacy | Post gradient` with `statusBarsPadding`
+- [x] Bottom `navigationBarsPadding + imePadding` (fix status/nav overlap)
+- [x] Hide `NcBottomBar` (Chats/Status/Groups/Discover/History) during creation via `onComposingChange` + `AnimatedVisibility` + `BackHandler`
+- [x] Compact 3-pill `ModeSelector Text/Camera/Gallery` in same screen
+- [x] Bottom controls per-mode only
+- [x] Text mode isolated editor: placeholder, wrapping, multiline, emoji, 700-char counter, bg colors/gradients (6), fonts, alignment Start/Center/End
+- [x] Mode isolation: `text` ↔ `caption` drafts separate (no “Hi” → photo caption leak)
+- [x] Keep legacy `StatusCreateSheet` stub for contract grep safety
+
+**Commit:** `cb68988`
+
+---
+
+### Phase 2 — Camera full-screen (next)
+- [ ] Full-screen `TakePicture` preview (not thumbnail)
+- [ ] Flash toggle / switch camera / capture duration / progress ring
+- [ ] Permissions `CAMERA` handling (rationale + settings redirect)
+- [ ] Retake before publish (mandatory preview gate)
+- [ ] Video capture (MediaStore `ACTION_VIDEO_CAPTURE` or CameraX) 18s limit with trim offer
+- [ ] Files to touch: `StatusScreen.kt:StatusComposer` camera block (~L1020-1050)
+
+### Phase 3 — Gallery full-screen picker
+- [ ] Photo / video / multiple (up to 7) / mixed ordered
+- [ ] Thumbnails `LazyVerticalGrid` lazy + async `Dispatchers.IO`
+- [ ] Validation: size 48MiB, video 18s (offer trim)
+- [ ] Permissions `READ_MEDIA_IMAGES/VIDEO` (33+) + `READ_EXTERNAL_STORAGE`
+- [ ] Native `PickVisualMedia ImageAndVideo` + `PickMultipleVisualMedia(7)` for multi
+- [ ] Ordered separate records (preserve pick order, show strip)
+
+### Phase 4 — Unified mandatory preview (before publish)
+- [ ] Single photo: aspect preservation `ContentScale.Fit`, pinch (optional)
+- [ ] Multiple strip: `LazyRow` ordered navigation + remove/reorder
+- [ ] Video: ExoPlayer playback/pause/seek/mute + timeline trim validation 18s
+- [ ] Caption field isolated (700 char) + privacy re-select
+- [ ] No auto-publish on pick — explicit Post required
+
+### Phase 5 — Posting & multiple records
+- [ ] Post button positioned top-right gradient, `canPost` per mode, `preparing` + `busy` guards
+- [ ] Progress `LinearProgressIndicator` + retry (keeps media/caption)
+- [ ] Duplicate prevention (disable Post while `Busy`)
+- [ ] Multi creates N independent `StatusUpdate` records with own `id/owner/type/media/thumb/timestamps/expiry/privacy/state` (ordered `delay 300ms` already in old code — move to repo)
+- [ ] Partial failure: `success/failed` toast + retry for failed only
+
+### Phase 6 — Privacy, viewer, My Status
+- [ ] Privacy per-status `contacts / contacts_except / only_share_with` enforced backend (`status.ts` already validates — verify UI passes audienceIds[500] correctly)
+- [ ] My Status row shows all own updates + Add
+- [ ] Viewer: keep ONE canonical full-screen `StatusViewer` (809 lines) — remove duplicate. Features: segmented progress, auto-advance 5s, tap nav, pause on hold, contact/timestamp, own Add/delete, eye per-update `GET /status/:id/views`
+
+### Phase 7 — Offline, expiry, cleanup, perf
+- [ ] Cached images/videos/thumbs/metadata in app-private `cacheDir/status-video` + Coil 128M + `MediaFiles` 192M (add JSON metadata persistance — currently lost on kill)
+- [ ] Unavailable state for uncached offline
+- [ ] Sync on reconnect (`connection` → `refresh`)
+- [ ] 24h independent expiry: backend cron every 5min + `deleteUnreferencedMediaKeys` already ✅ — add client cache cleanup + viewer filter `expiresAt > now`
+- [ ] Verify `NChatApi.createStatus` `keepsNoFileKey` guard + `audience` validation
+- [ ] Performance: all media I/O `Dispatchers.IO`, lazy thumbnails, no main-thread decode
+- [ ] Cleanup obsolete `StatusDraft` misuse, `CreateChoice`, unused imports
+
+### Phase 8 — Advanced Media Compression Engine (12 sub-phases)
+- [ ] 8.1 Investigate current 5MB camera output (measure `MediaPreparer 1600/85` vs raw)
+- [ ] 8.2 Format handling JPEG/PNG/WebP/HEIC — preserve transparency/orientation/EXIF strip
+- [ ] 8.3 Adaptive resolution: image profiles Standard 1280/80, Screenshots 1600/85, High-Res 2800/92, Video 720p/1080p
+- [ ] 8.4 Video adaptive H.264/HEVC MP4 bitrate 2.5Mbps / framerate 30fps (Transformer)
+- [ ] 8.5 Preserve trim/mute/orientation through transcode
+- [ ] 8.6 Preview vs upload separation (light `inlinePreview` 256/60 for list, full for viewer)
+- [ ] 8.7 Temp file management `cacheDir/status-edit-*` cleanup on success/failure
+- [ ] 8.8 Smart decision engine: skip <200KB, skip if already under cap, choose HD toggle
+- [ ] 8.9 Optional HD toggle per-post (user choice 92 quality / 2800)
+- [ ] 8.10 Network optimization: chunked `ChunkedUploader` 49MiB cap + resumable `Range` (already in `MediaFiles`) + idempotent `createStatus`
+- [ ] 8.11 Thumbnails generation `videoPoster` + image thumb 320/70
+- [ ] 8.12 Verification: real measurements log (before/after bytes, encode ms), no fake UI
+
+---
+
+## Acceptance (TEST A-K)
+- [ ] old sheet removed, direct editor, 3 independent modes, no silent transfer
+- [ ] camera/gallery+preview+trim/mute+multi-order work
+- [ ] Post responsive, multiple updates persist, one viewer
+- [ ] offline+expiry+privacy enforced, 5MB image optimized intelligently
+- [ ] no UI lag, existing chat/auth/contacts/calls/notifications/navigation intact
+- [ ] obsolete code cleaned, tests TEST A-K passed
+
+## Execution Rule
+One phase per commit, grep safety check before each delete, never overwrite original gallery file, actual encoding not fake UI.
+
+Next action: **Phase 2 — Camera full-screen** (`StatusComposer` camera block).
