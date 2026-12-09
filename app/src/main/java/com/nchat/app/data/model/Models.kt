@@ -373,7 +373,8 @@ data class Chat(
     val muted: Boolean = false
 )
 
-/** Status (24h story) entry. */
+/** Status (24h story) entry — cached for offline. */
+@Serializable
 @Immutable
 data class StatusUpdate(
     val id: String,

@@ -84,7 +84,8 @@ class RemoteStatusRepository(
     private val api: NChatApi,
     private val tokens: TokenStore,
     private val socket: NChatSocket,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val context: android.content.Context = com.nchat.app.data.ServiceLocator.requireContext()
 ) : StatusRepository {
 
     private val _statuses = MutableStateFlow<List<StatusUpdate>>(emptyList())
@@ -130,8 +131,48 @@ class RemoteStatusRepository(
             val myName = tokens.fullName ?: "You"
             val decryptedMine = mine.map { it.decryptedModel(myName, isMine = true) }
             val decryptedFeed = feed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
-            _statuses.value = decryptedMine + decryptedFeed
+            val merged = (decryptedMine + decryptedFeed).filter { it.expiresAt == 0L || it.expiresAt > System.currentTimeMillis() }
+            if (merged.isNotEmpty() || (mine.isNotEmpty() || feed.isNotEmpty())) {
+                _statuses.value = merged
+                saveCache(merged)
+                cleanupExpiredCache()
+            } else {
+                // Network failed — try offline cache
+                loadCache()?.let { cached ->
+                    val valid = cached.filter { it.expiresAt == 0L || it.expiresAt > System.currentTimeMillis() }
+                    if (valid.isNotEmpty()) _statuses.value = valid
+                }
+            }
         }
+    }
+
+    private fun statusCacheFile() = java.io.File(context.filesDir, "status-cache.json")
+    private fun saveCache(list: List<StatusUpdate>) {
+        try {
+            val json = com.nchat.app.network.NcJson.format.encodeToString(kotlinx.serialization.builtins.ListSerializer(StatusUpdate.serializer()), list)
+            statusCacheFile().writeText(json)
+        } catch (_: Exception) {}
+    }
+    private fun loadCache(): List<StatusUpdate>? = try {
+        val f = statusCacheFile()
+        if (!f.exists()) null else com.nchat.app.network.NcJson.format.decodeFromString(kotlinx.serialization.builtins.ListSerializer(StatusUpdate.serializer()), f.readText())
+    } catch (_: Exception) { null }
+    private fun cleanupExpiredCache() {
+        try {
+            // File cache expiry already filtered above; also clear video cache files older than 24h
+            val cacheDir = java.io.File(context.cacheDir, "status-video")
+            if (cacheDir.exists()) {
+                val cutoff = System.currentTimeMillis() - 24 * 3600 * 1000L
+                cacheDir.listFiles()?.forEach { f -> if (f.lastModified() < cutoff) runCatching { f.delete() } }
+            }
+            // Temp captures cleanup
+            java.io.File(context.cacheDir, "captures").listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) runCatching { f.delete() }
+            }
+            java.io.File(context.cacheDir, "status-edit").listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) runCatching { f.delete() }
+            }
+        } catch (_: Exception) {}
     }
 
     private suspend fun StatusDto.decryptedModel(authorName: String, isMine: Boolean): StatusUpdate {

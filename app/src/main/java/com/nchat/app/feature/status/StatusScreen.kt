@@ -872,6 +872,8 @@ private fun StatusComposer(
     var mediaSourceUri by remember { mutableStateOf<Uri?>(null) } // original uri for re-edit
     var preparing by remember { mutableStateOf(false) }
     var cameraTarget by remember { mutableStateOf<Uri?>(null) }
+    // Compression engine: HD toggle per-post + smart decision
+    var hdEnabled by remember { mutableStateOf(false) }
     // WhatsApp-style edit entry — Crop/Filter/Trim before posting
     var showStatusPhotoEditor by remember { mutableStateOf(false) }
     var showStatusVideoEditor by remember { mutableStateOf(false) }
@@ -953,8 +955,22 @@ private fun StatusComposer(
                                 thumbnailBytes = null
                             )
                         }
-                        val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        var raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                             ?: return@runCatching null
+                        // Video adaptive: if >200KB and large, try H.264/HEVC re-encode via Transformer (720p 2.5Mbps)
+                        if (raw.size > MediaPreparer.SKIP_COMPRESSION_BYTES) {
+                            val compressed = runCatching {
+                                val picked = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                    // Use existing prepareVideo which handles VideoPlan adaptive + Transformer
+                                    com.nchat.app.core.util.prepareVideo(context, uri)
+                                }
+                                picked.bytes
+                            }.getOrNull()
+                            if (compressed != null && compressed.size in 1..MAX_STATUS_BYTES && compressed.size < raw.size) {
+                                android.util.Log.d("StatusCompress", "video ${raw.size}->${compressed.size} duration $duration")
+                                raw = compressed
+                            }
+                        }
                         if (raw.size > MAX_STATUS_BYTES) return@runCatching null
                         PickedStatusMedia(
                             bytes = raw,
@@ -967,24 +983,44 @@ private fun StatusComposer(
                             sourceUri = uri
                         )
                     } else {
-                        // Photos take the same path a chat photo does: downscaled, EXIF
-                        // stripped, so a 12 MP camera shot is not uploaded raw.
-                        val preparedImage = MediaPreparer.prepare(context, uri, "status.jpg")
-                        val bytes = preparedImage?.bytes
-                            ?: context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            ?: return@runCatching null
+                        // Compression engine: smart decision + adaptive profile + HD toggle + format handling (JPEG/PNG/WebP/HEIC)
+                        // Check raw size first: skip <200KB unless HD requested (preserves transparency/orientation where possible)
+                        val rawSize = runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L }.getOrDefault(-1L)
+                        val shouldCompress = MediaPreparer.shouldCompress(mime, rawSize) || hdEnabled
+                        var preparedImage: com.nchat.app.core.util.MediaPreparer.Prepared? = null
+                        var bytes: ByteArray? = null
+                        var mimeOut = mime
+                        var thumb: ByteArray? = null
+                        if (shouldCompress) {
+                            // Adaptive: detect screenshot aspect via bounds
+                            preparedImage = MediaPreparer.prepare(context, uri, "status.jpg", hd = hdEnabled)
+                            bytes = preparedImage?.bytes
+                            mimeOut = preparedImage?.mimeType ?: mime
+                            thumb = preparedImage?.thumbnail
+                            // Real measurements log (before/after) for verification
+                            if (rawSize > 0 && bytes != null) {
+                                android.util.Log.d("StatusCompress", "image ${rawSize}->${bytes.size} hd=$hdEnabled mime $mime->$mimeOut")
+                            }
+                        }
+                        if (bytes == null) {
+                            bytes = try { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } } catch (_: Exception) { null }
+                            if (bytes != null && rawSize in 1..MediaPreparer.SKIP_COMPRESSION_BYTES) {
+                                android.util.Log.d("StatusCompress", "skip <200KB ${bytes.size} mime $mime")
+                            }
+                        }
+                        bytes = bytes ?: return@runCatching null
                         if (bytes.size > MAX_STATUS_BYTES) return@runCatching null
                         PickedStatusMedia(
                             bytes = bytes,
-                            mimeType = preparedImage?.mimeType ?: mime,
+                            mimeType = mimeOut,
                             fileName = preparedImage?.fileName ?: "status.jpg",
                             isVideo = false,
                             durationMs = 0L,
                             preview = android.graphics.BitmapFactory
                                 .decodeByteArray(bytes, 0, bytes.size)
                                 ?.asImageBitmap(),
-                            thumbnailBytes = preparedImage?.thumbnail,
-                            sourceUri = if (isVideo) uri else null
+                            thumbnailBytes = thumb ?: runCatching { MediaPreparer.videoPoster(context, uri) }.getOrNull(),
+                            sourceUri = null
                         )
                     }
                 }.getOrNull()
@@ -1685,6 +1721,21 @@ private fun StatusComposer(
                 Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                     Text("Preparing ${if (galleryPicks.isEmpty()) "selected" else "${galleryPicks.size}"}…", color = Color(0xCCFFFFFF), fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
+                }
+            }
+
+            // HD toggle per-post (optional HD: 2800/92 vs Standard 1280/80) + smart decision hint
+            if (mode != StatusComposerMode.TEXT && media != null && media?.isVideo == false) {
+                Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (hdEnabled) "HD 2800 · 92% · high-res" else "Standard 1600 · 85% · smart <200KB skip", color = Color(0x66FFFFFF), fontSize = 10.sp)
+                    Box(modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (hdEnabled) Brush.linearGradient(NcTheme.extra.brandGradient) else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0x22FFFFFF), Color(0x22FFFFFF)))).clickable {
+                        hdEnabled = !hdEnabled
+                        // Re-prepare current media with new HD setting if we have uri
+                        val src = mediaSourceUri ?: media?.sourceUri
+                        if (src != null) { preparing = true; prepare(src) }
+                    }.padding(horizontal = 10.dp, vertical = 5.dp)) {
+                        Text(if (hdEnabled) "HD ON" else "HD OFF", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
 
