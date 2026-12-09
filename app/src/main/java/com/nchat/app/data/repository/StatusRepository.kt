@@ -3,6 +3,7 @@ package com.nchat.app.data.repository
 import com.nchat.app.core.util.IsoTime
 import com.nchat.app.data.model.StatusUpdate
 import com.nchat.app.data.model.StatusViewer
+import com.nchat.app.network.ApiException
 import com.nchat.app.network.NChatApi
 import com.nchat.app.network.NcJson
 import com.nchat.app.network.NChatSocket
@@ -250,52 +251,62 @@ class RemoteStatusRepository(
         thumbnailBytes: ByteArray?
     ) {
         scope.launch {
-            _post.value = StatusPost.Busy(null)
-            // Media bytes stay plaintext for status so viewer can render without extra
-            // decrypt step; caption + pointers are E2EE (payload). Media E2EE is deferred
-            // until StatusViewer can chunk-download + decrypt (screenshot "Couldn't load").
-            val e2eeKey = com.nchat.app.network.E2eeStatus.newKey()
-            val media = runCatching {
-                api.uploadMedia(fileName, mimeType, bytes, onProgress = { fraction ->
-                    _post.value = StatusPost.Busy(fraction)
-                }, purpose = "status")
-            }.getOrElse { error ->
-                _post.value = StatusPost.Failed(postError(error))
-                return@launch
-            }
-            val thumbnailUrl = thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
-                runCatching { api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url }.getOrNull()
-            }
-            // Caption + contentUrl pointers go in the E2EE JSON payload — upload is chunked
-            // when >1 MiB via NChatApi.uploadMedia → ChunkedUploader (parts 1 MiB, resume,
-            // progress). Plaintext media ensures StatusPhoto/Video load immediately.
-            val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(e2eeKey, com.nchat.app.network.E2eeStatus.Payload(caption = caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = caption))
-            val e2eeKeyId = if (e2eePayload != null) com.nchat.app.network.encodeBase64(e2eeKey).take(32).replace("/","_").replace("+","-") else null
-            val result = runCatching {
-                if (e2eePayload != null && e2eeKeyId != null) {
-                    try { api.createE2eeStatus(caption, contentType, e2eePayload, e2eeKeyId, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds, durationMs = durationMs, caption = caption.takeIf { it.isNotBlank() }) } catch (_: Exception) {
+            try {
+                _post.value = StatusPost.Busy(null)
+                val e2eeKey = com.nchat.app.network.E2eeStatus.newKey()
+                val media = runCatching {
+                    api.uploadMedia(fileName, mimeType, bytes, onProgress = { fraction ->
+                        _post.value = StatusPost.Busy(fraction)
+                    }, purpose = "status")
+                }.getOrElse { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    _post.value = StatusPost.Failed(postError(error))
+                    return@launch
+                }
+                val thumbnailUrl = thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                    runCatching { api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url }.getOrNull()
+                }
+                val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(e2eeKey, com.nchat.app.network.E2eeStatus.Payload(caption = caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = caption))
+                val e2eeKeyId = if (e2eePayload != null) com.nchat.app.network.encodeBase64(e2eeKey).take(32).replace("/","_").replace("+","-") else null
+                val result = runCatching {
+                    if (e2eePayload != null && e2eeKeyId != null) {
+                        try { api.createE2eeStatus(caption, contentType, e2eePayload, e2eeKeyId, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds, durationMs = durationMs, caption = caption.takeIf { it.isNotBlank() }) } catch (_: Exception) {
+                            api.createStatus(textContent = caption, contentType = contentType, caption = caption.takeIf { it.isNotBlank() }, contentUrl = media.url, thumbnailUrl = thumbnailUrl, durationMs = durationMs, privacy = privacy, audienceIds = audienceIds)
+                        }
+                    } else {
                         api.createStatus(textContent = caption, contentType = contentType, caption = caption.takeIf { it.isNotBlank() }, contentUrl = media.url, thumbnailUrl = thumbnailUrl, durationMs = durationMs, privacy = privacy, audienceIds = audienceIds)
                     }
-                } else {
-                    api.createStatus(textContent = caption, contentType = contentType, caption = caption.takeIf { it.isNotBlank() }, contentUrl = media.url, thumbnailUrl = thumbnailUrl, durationMs = durationMs, privacy = privacy, audienceIds = audienceIds)
                 }
+                if (result.isFailure) {
+                    val err = result.exceptionOrNull()!!
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    _post.value = StatusPost.Failed(postError(err)); return@launch
+                }
+                if (e2eePayload != null && e2eeKeyId != null) {
+                    val statusId = result.getOrNull()?.status?.id
+                    if (statusId != null) runCatching { distributeStatusKey(statusId, e2eeKey, audienceIds, privacy) }
+                }
+                _post.value = StatusPost.Idle
+                refresh()
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Throwable) {
+                android.util.Log.w("StatusRepository", "createMedia failed", e)
+                _post.value = StatusPost.Failed(postError(e))
             }
-            if (result.isFailure) { _post.value = StatusPost.Failed(postError(result.exceptionOrNull()!!)); return@launch }
-            if (e2eePayload != null && e2eeKeyId != null) {
-                val statusId = result.getOrNull()?.status?.id
-                if (statusId != null) runCatching { distributeStatusKey(statusId, e2eeKey, audienceIds, privacy) }
-            }
-            _post.value = StatusPost.Idle
-            refresh()
         }
     }
 
-    /** The composer shows this verbatim — never a host or URL. */
-    private fun postError(error: Throwable): String = com.nchat.app.core.util.UserMessages.cause(error).let {
-        // Status posting has only two user actions: retry or check connection
-        if (error is java.io.IOException) "Couldn't reach NChat. Check your connection and try again."
-        else if (it.contains("server said", ignoreCase = true)) it
-        else "Couldn't post your status. Please try again."
+    /** Human, non-technical messages for the composer — never leak host/URL. */
+    private fun postError(error: Throwable): String {
+        val raw = com.nchat.app.core.util.UserMessages.cause(error)
+        return when {
+            error is ApiException && error.status == 500 -> "Server is busy. Please try again in a moment."
+            error is ApiException && error.status in 400..499 -> raw.takeIf { it.isNotBlank() && !it.contains("http", true) } ?: "Couldn't post your status. Please try again."
+            error is java.io.IOException -> "Couldn't reach NChat. Check your connection and try again."
+            raw.contains("server said", ignoreCase = true) -> raw
+            raw.contains("too large", ignoreCase = true) -> "That file is too large. Try a shorter video or smaller photo."
+            else -> "Couldn't post your status. Please try again."
+        }
     }
 
     override suspend fun viewers(statusId: String): List<StatusViewer> =

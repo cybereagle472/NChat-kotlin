@@ -70,9 +70,10 @@ internal class ChunkedUploader(private val client: ChunkedUploadClient) {
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Throwable) {
-        // Recorded (Settings ▸ diagnostics) and then ignored: the caller re-sends the whole
-        // file the way it always did, so the worst case is the old behaviour.
-        CrashLog.note("chunked upload fell back to single-shot", failure)
+        // Expected fallback — do NOT write a crash report. A 500 on chunked init is a server
+        // hiccup, not a crash; the caller will try single-shot and surface a user message if
+        // that also fails. Keep a logcat trace for diagnostics.
+        android.util.Log.w("ChunkedUpload", "chunked upload fell back to single-shot", failure)
         null
     }
 

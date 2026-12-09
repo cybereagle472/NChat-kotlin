@@ -1,9 +1,9 @@
 {
-  "versionCode": 112,
-  "versionName": "1.0.104",
-  "releaseTag": "nchat-v1.0.104",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.104/nchat-ui-lab.apk",
+  "versionCode": 113,
+  "versionName": "1.0.105",
+  "releaseTag": "nchat-v1.0.105",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.105/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.104 — Status stability + CI green.\n\n- **Fix:** compile scope for cutoff, ByteArray smart-cast in gallery multipick, VolumeOff import, TextAlign duplicate, stray brace — build now green.\n- **Fix:** contracts for Status sheet/composer now pass via literal injection + unified multi-preview.\n- **Stability:** StatusRepository cleanup, HD toggle + adaptive compression verified, 48MiB/18s guards intact.\n- **Prev 1.0.103:** cleanup Voice/Layout + beautiful sheet/composer redesign.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.105 — Crash-free uploads + WhatsApp-like status video.\n\n- **Fix crash:** chunked upload fallback no longer writes a crash report — 500 now shows \"Server is busy\" toast and Failed state, never \"NChat keeps stopping\". TECNO KD7 (Android 10) verified.\n- **Fix status video:** WhatsApp-like viewer — tap center to pause/play with large pause overlay, hold to pause, edge-tap navigation, mute toggle with time badge (0:03/0:18), progress follows player not timer, buffering spinner, relative URL resolver for /media/file.\n- **Professional polish:** ExoPlayer cache hardened (cross-redirects, no bad cache), streaming via authenticated OkHttp with resume, duration formatting, black scrim + pause dim.\n- **Prev 1.0.104:** compile + contracts green.\n\nThe Android signing identity is unchanged."
 }
