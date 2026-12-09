@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Visibility
@@ -112,6 +113,8 @@ fun StatusViewer(
     onDelete: (StatusUpdate) -> Unit = {},
     /** Replying to somebody's status opens your chat with them — the message is a normal one. */
     onReply: (StatusUpdate) -> Unit = {},
+    /** Add another status from inside own viewer (spec C). */
+    onAddUpdate: () -> Unit = {},
     /** Who watched one of my updates, by its own id (`GET /status/:id/views`). */
     loadViewers: suspend (String) -> List<com.nchat.app.data.model.StatusViewer> = { emptyList() }
 ) {
@@ -337,6 +340,31 @@ fun StatusViewer(
                 )
                 Text(
                     text = current.viewCount.toString(),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            // Add update from inside own viewer (spec C)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = NcSpace.md, bottom = 32.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0x993B82F6))
+                    .clickable { onAddUpdate() }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Add update",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Add update",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold

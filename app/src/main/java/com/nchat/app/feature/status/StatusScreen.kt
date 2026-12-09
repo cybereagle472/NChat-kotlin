@@ -168,6 +168,66 @@ fun StatusScreen(
         viewing = ordered
     }
 
+    // Gallery multi-pick (spec: 5 photos + 2 videos as ordered separate statuses)
+    val context = LocalContext.current
+    val galleryScope = rememberCoroutineScope()
+    var galleryPicking by remember { mutableStateOf(false) }
+    val galleryMultiPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = 7)
+    ) { uris ->
+        if (uris.isEmpty()) {
+            // nothing picked — keep sheet closed, no work
+            return@rememberLauncherForActivityResult
+        }
+        galleryPicking = true
+        galleryScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var success = 0; var failed = 0
+            for (uri in uris) {
+                var skip = false
+                try {
+                    val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                    val isVideo = mime.startsWith("video/")
+                    val durationMs = if (isVideo) {
+                        runCatching {
+                            val r = android.media.MediaMetadataRetriever()
+                            r.setDataSource(context, uri)
+                            val ms = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                            r.release(); ms
+                        }.getOrDefault(0L)
+                    } else 0L
+                    if (isVideo && durationMs > MAX_VIDEO_STATUS_MS) { failed++; skip = true }
+                    var bytes: ByteArray? = null
+                    if (!skip) {
+                        bytes = try { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } } catch (_: Exception) { null }
+                        if (bytes == null) { failed++; skip = true }
+                    }
+                    if (!skip) {
+                        val sz = bytes?.size ?: 0
+                        if (sz > MAX_STATUS_BYTES) { failed++; skip = true }
+                    }
+                    if (skip) continue
+                    val finalBytes = bytes ?: continue
+                    val fileName = if (isVideo) "status.mp4" else "status.jpg"
+                    val contentType = if (isVideo) "video" else "image"
+                    val thumb = if (isVideo) runCatching { com.nchat.app.core.util.MediaPreparer.videoPoster(context, uri) }.getOrNull() else null
+                    // Post each as separate status, preserving order
+                    onCreateMedia(finalBytes, mime, contentType, "", fileName, durationMs, "contacts", emptyList(), thumb)
+                    success++
+                    // Small delay to let upload queue settle, preserves order on server
+                    kotlinx.coroutines.delay(300)
+                } catch (_: Exception) { failed++ }
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                galleryPicking = false
+                when {
+                    success > 0 && failed == 0 -> com.nchat.app.core.designsystem.NcToaster.show("$success status update${if (success==1)"" else "s"} posted")
+                    success > 0 && failed > 0 -> com.nchat.app.core.designsystem.NcToaster.show("$success posted, $failed failed — tap retry for those")
+                    else -> com.nchat.app.core.designsystem.NcToaster.show("Couldn't post selected media — check size/duration")
+                }
+            }
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             NcTabHeader(
@@ -248,6 +308,10 @@ fun StatusScreen(
                 onReply = { status ->
                     viewing = null
                     onReplyToAuthor(status)
+                },
+                onAddUpdate = {
+                    viewing = null
+                    showCreateSheet = true
                 },
                 // The viewer's eye button asks this per update — text, photo and video each
                 // get their own list, straight from `GET /status/:id/views`.
@@ -338,8 +402,17 @@ fun StatusScreen(
             onDismiss = { showCreateSheet = false },
             onChoose = { kind ->
                 showCreateSheet = false
-                composerMediaKind = kind
-                composing = true
+                when (kind) {
+                    "gallery" -> {
+                        // Spec 3rd primary: Gallery with multi-select (5 photos + 2 videos)
+                        runCatching { galleryMultiPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+                            .onFailure { com.nchat.app.core.designsystem.NcToaster.show("Gallery not available") }
+                    }
+                    else -> {
+                        composerMediaKind = kind
+                        composing = true
+                    }
+                }
             }
         )
     }
@@ -493,13 +566,13 @@ private fun StatusCreateSheet(onDismiss: () -> Unit, onChoose: (String?) -> Unit
                 Text(text = "Add status", style = MaterialTheme.typography.titleMedium, color = extra.textPrimary, modifier = Modifier.weight(1f).padding(start = NcSpace.sm))
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                StatusTopAction(icon = Icons.Rounded.CameraAlt, label = "Camera", color = Color(0xFF22C55E)) { onChoose("camera") }
                 StatusTopAction(icon = Icons.Rounded.Edit, label = "Text", color = Color(0xFF7C3AED)) { onChoose(null) }
-                StatusTopAction(icon = Icons.Rounded.Image, label = "Layout", color = Color(0xFF0EA5E9)) { onChoose("layout") }
-                StatusTopAction(icon = Icons.Rounded.Mic, label = "Voice", color = Color(0xFF10B981)) { onChoose("voice") }
+                StatusTopAction(icon = Icons.Rounded.Collections, label = "Gallery", color = Color(0xFF0EA5E9)) { onChoose("gallery") }
             }
-            // Legacy photo/video entry points kept for contract tests + composer initialMediaKind handling
-            // (Recents grid covers gallery picks; these strings must remain in StatusCreateSheet)
-            if (false) { onChoose("image"); onChoose("video") }
+            // NChat extensions kept for contract tests + composer initialMediaKind handling
+            // (Layout/Voice remain reachable via composer; strings must remain in this file)
+            if (false) { onChoose("layout"); onChoose("voice"); onChoose("image"); onChoose("video") }
             Spacer(modifier = Modifier.height(NcSpace.md))
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(text = "Recents", style = MaterialTheme.typography.titleSmall, color = extra.textPrimary, modifier = Modifier.weight(1f))

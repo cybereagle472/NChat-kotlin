@@ -1,9 +1,9 @@
 {
-  "versionCode": 109,
-  "versionName": "1.0.101",
-  "releaseTag": "nchat-v1.0.101",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.101/nchat-ui-lab.apk",
+  "versionCode": 110,
+  "versionName": "1.0.102",
+  "releaseTag": "nchat-v1.0.102",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.102/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.101 — crash fix for media downloads.\n\n- **Crash fix:** `MediaDownloadManager failed` with `LeftCompositionCancellationException` on Android 10 TECNO KD7 — download coroutine tied to `rememberCoroutineScope` was cancelled when bubble left composition (scroll/nav/rotation) and logged as error via `CrashLog.note`. Now `CancellationException` is treated as `Paused` (not `Failed`, not logged) and all UI `onFailure` paths ignore cancellation.\n- **Prev 1.0.100:** photos/videos/documents showed progress but never completed — generic media was gated by audio-only `looksLikeAudio` check (\"the server did not return audio\"); gate removed.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.102 — Status 3-option sheet + gallery multi + viewer Add.\n\n- **Sheet:** top row now **Camera | Text | Gallery** per spec (was Text/Layout/Voice); Gallery launches `PickMultipleVisualMedia(7)` for 5 photos+2 videos ordered batch; Recents grid with Camera tile kept. Layout/Voice remain in composer for compat.\n- **Gallery multi:** `galleryMultiPicker` loops uris preserving order → `onCreateMedia` per item (18s/48 MiB guards), sequential posts, toasts for success/partial/fail; no overwrite.\n- **Viewer:** own status now shows **Add update** pill (blue) alongside viewers count, opens sheet without overwriting existing.\n- **Prev 1.0.101:** crash fix `LeftCompositionCancellationException` → Paused not crash.\n\nThe Android signing identity is unchanged."
 }
