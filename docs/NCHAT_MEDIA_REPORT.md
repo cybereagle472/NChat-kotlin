@@ -1,6 +1,6 @@
 # NChat Media Storage — Implementation Report (Phases 1-6)
 
-**Version:** 1.0.100 (108) → **1.0.101 (109)** `nchat-v1.0.101` — crash fix `LeftCompositionCancellationException` → Paused  
+**Version:** 1.0.101 (109) → **1.0.102 (110)** `nchat-v1.0.102` — Status sheet 3-primary + gallery multi + viewer Add  
 **Branch:** `arena/129fe074-nchat-kotlin` — 12 commits ahead of `beb77d0`  
 **CI:** Build APK 48004807431 `fc56605` success, 754 tests green (was 726) — Phases 5+6 wired & green
 
