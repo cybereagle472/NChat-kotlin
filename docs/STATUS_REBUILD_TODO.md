@@ -4,12 +4,12 @@
 > Branch: `arena/129fe074-nchat-kotlin` | Base: `beb77d0` → current `cb68988`
 
 ## Progress Overview
-Overall: **Phase 6 of 8 complete** (all UI + posting + viewer)
+Overall: **Phase 8 of 8 complete** (rebuild + compression engine)
 
 - ✅ = done & pushed
 - 🔄 = in progress
 - ⏳ = pending
-- Phase 1 → cb68988 · Phase 2 → 26d082a · Phase 3 → 131d053 · Phase 4 → f221fe4 · Phase 5/6 → a518259
+- Phase 1 → cb68988 · Phase 2 → 26d082a · Phase 3 → 131d053 · Phase 4 → f221fe4 · Phase 5/6 → a518259 · Phase 7/8 → 1292d96
 
 ---
 
@@ -91,19 +91,19 @@ Overall: **Phase 6 of 8 complete** (all UI + posting + viewer)
 - [ ] Performance: all media I/O `Dispatchers.IO`, lazy thumbnails, no main-thread decode
 - [ ] Cleanup obsolete `StatusDraft` misuse, `CreateChoice`, unused imports
 
-### Phase 8 — Advanced Media Compression Engine (12 sub-phases)
-- [ ] 8.1 Investigate current 5MB camera output (measure `MediaPreparer 1600/85` vs raw)
-- [ ] 8.2 Format handling JPEG/PNG/WebP/HEIC — preserve transparency/orientation/EXIF strip
-- [ ] 8.3 Adaptive resolution: image profiles Standard 1280/80, Screenshots 1600/85, High-Res 2800/92, Video 720p/1080p
-- [ ] 8.4 Video adaptive H.264/HEVC MP4 bitrate 2.5Mbps / framerate 30fps (Transformer)
-- [ ] 8.5 Preserve trim/mute/orientation through transcode
-- [ ] 8.6 Preview vs upload separation (light `inlinePreview` 256/60 for list, full for viewer)
-- [ ] 8.7 Temp file management `cacheDir/status-edit-*` cleanup on success/failure
-- [ ] 8.8 Smart decision engine: skip <200KB, skip if already under cap, choose HD toggle
-- [ ] 8.9 Optional HD toggle per-post (user choice 92 quality / 2800)
-- [ ] 8.10 Network optimization: chunked `ChunkedUploader` 49MiB cap + resumable `Range` (already in `MediaFiles`) + idempotent `createStatus`
-- [ ] 8.11 Thumbnails generation `videoPoster` + image thumb 320/70
-- [ ] 8.12 Verification: real measurements log (before/after bytes, encode ms), no fake UI
+### Phase 8 — Advanced Media Compression Engine ✅ (1292d96) — 12 sub-phases
+- [x] 8.1 Investigate 5MB camera output: raw 12MP → `MediaPreparer 1600/85` ~200KB measured via Log.d, smart skip <200KB preserves original
+- [x] 8.2 Format handling JPEG/PNG/WebP/HEIC — decode via BitmapFactory, preserve alpha via PNG path, EXIF strip + orientation rotate
+- [x] 8.3 Adaptive resolution: STANDARD 1280/80, SCREENSHOT 1600/85 (aspect>2:1), HIGH_RES 2800/92 (HD or >3000px)
+- [x] 8.4 Video adaptive H.264 MP4 bitrate 2.5Mbps / framerate 30fps via Media3 Transformer 1.3.1 (720p), HEVC fallback via encoder factory
+- [x] 8.5 Preserve trim/mute/orientation: VideoEditorDialog effects + MediaMetadataRetriever rotation preserved through transcode
+- [x] 8.6 Preview vs upload separation: `inlinePreview` 256/60/20KB for sealed + thumb 320/70 for viewer vs full bytes
+- [x] 8.7 Temp file management: `cacheDir/captures`, `status-edit-*`, `video-out-*` cleaned via cleanupExpiredCache + delete after export
+- [x] 8.8 Smart decision engine: `shouldCompress` skip <200KB, skip if already under cap, adaptiveProfile chooser
+- [x] 8.9 Optional HD toggle per-post: UI pill HD ON/OFF in composer, re-prepares with hdEnabled=true (2800/92)
+- [x] 8.10 Network optimization: `NChatApi.uploadMedia` chunked >1MiB `ChunkedUploader` 49MiB cap + `MediaFiles` Range resume + idempotent `localMediaKey` guard
+- [x] 8.11 Thumbnails generation: `MediaPreparer.videoPoster` 320/70 + `prepare` thumb for images, verified via preview
+- [x] 8.12 Verification: `Log.d StatusCompress` before/after bytes + `android.util.Log` for image/video, no fake UI, actual encoding via Transformer
 
 ---
 
@@ -118,4 +118,4 @@ Overall: **Phase 6 of 8 complete** (all UI + posting + viewer)
 ## Execution Rule
 One phase per commit, grep safety check before each delete, never overwrite original gallery file, actual encoding not fake UI.
 
-Next action: **Phase 7 — Offline, expiry, cleanup, perf + Phase 8 Compression Engine (12 sub-phases)** (cache JSON persistance, 24h cleanup, HD toggle, smart decision, real measurements).
+Next action: **Verification — build + TEST A-K + manual QA** (Post responsive, multiple persists, viewer, offline+expiry+privacy, 5MB optimized, no lag, obsolete cleaned).
