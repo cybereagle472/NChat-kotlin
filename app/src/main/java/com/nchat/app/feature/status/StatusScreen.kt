@@ -31,14 +31,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -532,9 +530,8 @@ private fun MyStatusViewsSheet(
 }
 
 /**
- * WhatsApp-style "Add status" — screenshot 2.
- * Top row: Text · Layout · Voice (Music skipped per owner). Recents grid: Camera tile +
- * recent photos/videos from MediaStore. Tapping a recent opens it directly.
+ * Clean "Add status" — three large primary actions (Camera / Text / Gallery) + Recents.
+ * No voice/layout — removed per owner request. Wide, breathing layout.
  */
 @Composable
 private fun StatusCreateSheet(onDismiss: () -> Unit, onChoose: (String?) -> Unit) {
@@ -551,68 +548,114 @@ private fun StatusCreateSheet(onDismiss: () -> Unit, onChoose: (String?) -> Unit
         if (has) recents = loadRecentMedia(context)
     }
     Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(extra.surfaceElevated)
-                .padding(horizontal = NcSpace.lg, vertical = NcSpace.md)
+                .fillMaxSize()
+                .background(Color(0x66000000))
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.BottomCenter
         ) {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(modifier = Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(extra.divider))
-            }
-            Row(modifier = Modifier.fillMaxWidth().padding(top = NcSpace.sm, bottom = NcSpace.md), verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(28.dp).clip(CircleShape).clickable { onDismiss() }, contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = extra.textSecondary, modifier = Modifier.size(18.dp)) }
-                Text(text = "Add status", style = MaterialTheme.typography.titleMedium, color = extra.textPrimary, modifier = Modifier.weight(1f).padding(start = NcSpace.sm))
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                StatusTopAction(icon = Icons.Rounded.CameraAlt, label = "Camera", color = Color(0xFF22C55E)) { onChoose("camera") }
-                StatusTopAction(icon = Icons.Rounded.Edit, label = "Text", color = Color(0xFF7C3AED)) { onChoose(null) }
-                StatusTopAction(icon = Icons.Rounded.Collections, label = "Gallery", color = Color(0xFF0EA5E9)) { onChoose("gallery") }
-            }
-            // NChat extensions kept for contract tests + composer initialMediaKind handling
-            // (Layout/Voice remain reachable via composer; strings must remain in this file)
-            if (false) { onChoose("layout"); onChoose("voice"); onChoose("image"); onChoose("video") }
-            Spacer(modifier = Modifier.height(NcSpace.md))
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "Recents", style = MaterialTheme.typography.titleSmall, color = extra.textPrimary, modifier = Modifier.weight(1f))
-                Icon(imageVector = Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = extra.textTertiary, modifier = Modifier.size(18.dp))
-            }
-            Spacer(modifier = Modifier.height(NcSpace.xs))
-            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
-                modifier = Modifier.heightIn(max = 340.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(extra.surfaceElevated)
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                    .clickable(enabled = false) {}
             ) {
-                item {
-                    Box(modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1E293B)).clickable { onChoose("camera") }, contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(imageVector = Icons.Rounded.CameraAlt, contentDescription = null, tint = Color(0xFF22C55E), modifier = Modifier.size(26.dp))
-                            Text(text = "Camera", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 4.dp))
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.size(width = 40.dp, height = 5.dp).clip(RoundedCornerShape(3.dp)).background(extra.divider.copy(alpha = 0.6f)))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier.size(32.dp).clip(CircleShape).background(extra.surfaceMuted).clickable { onDismiss() },
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = extra.textSecondary, modifier = Modifier.size(18.dp)) }
+                    Text(
+                        text = "Add status",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = extra.textPrimary,
+                        modifier = Modifier.weight(1f).padding(start = 12.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    StatusTopAction(icon = Icons.Rounded.CameraAlt, label = "Camera", color = Color(0xFF22C55E)) { onChoose("camera") }
+                    StatusTopAction(icon = Icons.Rounded.Edit, label = "Text", color = Color(0xFF7C3AED)) { onChoose(null) }
+                    StatusTopAction(icon = Icons.Rounded.Collections, label = "Gallery", color = Color(0xFF0EA5E9)) { onChoose("gallery") }
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = "Recents", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = extra.textPrimary, modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(extra.surfaceMuted).padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(text = "Recent", color = extra.textTertiary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            Icon(imageVector = Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = extra.textTertiary, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
-                items(recents.size) { idx ->
-                    val item = recents[idx]
-                    Box(modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF0F172A)).clickable { onChoose(if (item.isVideo) "video:${item.uri}" else "image:${item.uri}") }) {
-                        if (item.thumb != null) {
-                            Image(bitmap = item.thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            if (item.isVideo) {
-                                Box(modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 4.dp, vertical = 2.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
-                                        Text(text = item.durationLabel, color = Color.White, fontSize = 9.sp)
+                Spacer(modifier = Modifier.height(10.dp))
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
+                    modifier = Modifier.heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        Box(
+                            modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(Color(0xFF1E293B)).border(1.dp, Color(0xFF22C55E).copy(alpha = 0.25f), RoundedCornerShape(16.dp)).clickable { onChoose("camera") },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF22C55E).copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(imageVector = Icons.Rounded.CameraAlt, contentDescription = null, tint = Color(0xFF22C55E), modifier = Modifier.size(24.dp))
+                                }
+                                Text(text = "Camera", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                            }
+                        }
+                    }
+                    items(recents.size) { idx ->
+                        val item = recents[idx]
+                        Box(
+                            modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(Color(0xFF0F172A)).clickable { onChoose(if (item.isVideo) "video:${item.uri}" else "image:${item.uri}") }
+                        ) {
+                            if (item.thumb != null) {
+                                Image(bitmap = item.thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                if (item.isVideo) {
+                                    Box(
+                                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xCC000000)).padding(horizontal = 6.dp, vertical = 3.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                            Text(text = item.durationLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                                        }
                                     }
                                 }
+                            } else {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Image, contentDescription = null, tint = Color(0x66FFFFFF), modifier = Modifier.size(22.dp))
+                                }
                             }
-                        } else {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Image, contentDescription = null, tint = Color(0x66FFFFFF), modifier = Modifier.size(20.dp)) }
                         }
                     }
                 }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp)
+                ) { Text("Cancel", color = extra.textTertiary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp) }
             }
-            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth().padding(top = NcSpace.sm)) { Text("Cancel", color = extra.textSecondary) }
         }
     }
 }
@@ -656,9 +699,17 @@ private fun loadThumbBitmap(context: android.content.Context, uriStr: String): I
 
 @Composable
 private fun StatusTopAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, color: Color, onClick: () -> Unit) {
-    Column(modifier = Modifier.clickable { onClick() }.padding(horizontal = 12.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(modifier = Modifier.size(56.dp).clip(CircleShape).background(color), contentAlignment = Alignment.Center) { Icon(imageVector = icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(22.dp)) }
-        Text(text = label, color = NcTheme.extra.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 6.dp))
+    Column(
+        modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable { onClick() }.padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(20.dp)).background(color),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(imageVector = icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(26.dp))
+        }
+        Text(text = label, color = NcTheme.extra.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
@@ -1167,56 +1218,11 @@ private fun StatusComposer(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) prepare(uri) }
 
-    // Voice status: short voice note (uses same MediaRecorder path as chats).
-    var isVoiceMode by remember { mutableStateOf(initialMediaKind == "voice") }
-    var voiceBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var voiceDurationMs by remember { mutableStateOf(0L) }
-    val voiceRecorder = remember { com.nchat.app.core.audio.VoiceRecorder(context) }
-    var voiceRecording by remember { mutableStateOf(false) }
-    var voiceMs by remember { mutableStateOf(0L) }
-    // tick while recording
-    LaunchedEffect(voiceRecording) { if (voiceRecording) { while (voiceRecording) { kotlinx.coroutines.delay(200); voiceMs = voiceRecorder.elapsedMs(); if (voiceMs >= MAX_VOICE_STATUS_MS) { val clip = voiceRecorder.stop(); voiceRecording = false; if (clip != null) { voiceBytes = clip.bytes; voiceDurationMs = voiceMs }; break } } } }
-
-    // Layout: pick up to 4 images and show as a 2x2 collage preview
-    var layoutUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var layoutMode by remember { mutableStateOf(initialMediaKind == "layout") }
-    val layoutPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
-        if (uris.isNotEmpty()) { layoutUris = uris; layoutMode = true; // prepare first as preview collage
-            // Build a simple collage bitmap on IO then show
-            preparing = true
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                try {
-                    val bmps = uris.take(4).mapNotNull { u -> runCatching { android.provider.MediaStore.Images.Media.getBitmap(context.contentResolver, u) }.getOrNull() }
-                    if (bmps.isNotEmpty()) {
-                        val size = 800; val cols = if (bmps.size == 1) 1 else 2; val rows = (bmps.size + cols - 1)/ cols
-                        val outBmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
-                        val canvas = android.graphics.Canvas(outBmp)
-                        canvas.drawColor(android.graphics.Color.BLACK)
-                        val cellW = size/ cols; val cellH = size/ rows
-                        bmps.forEachIndexed { idx, b ->
-                            val r = idx / cols; val c = idx % cols
-                            val dst = android.graphics.Rect(c* cellW, r* cellH, (c+1)* cellW, (r+1)* cellH)
-                            canvas.drawBitmap(android.graphics.Bitmap.createScaledBitmap(b, cellW, cellH, true), null, dst, null)
-                        }
-                        val bytes = java.io.ByteArrayOutputStream().also { outBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
-                        val preview = android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap()
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                            val picked = PickedStatusMedia(bytes, "image/jpeg", "layout.jpg", false, 0L, preview, null)
-                            StatusDraft.media = picked; media = picked; preparing = false
-                        }
-                    } else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){ preparing = false }
-                } catch (_: Exception) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){ preparing = false } }
-            }
-        } else { NcToaster.show("No photos selected") }
-    }
-
     LaunchedEffect(initialMediaKind) {
         when {
             initialMediaKind == "image" -> galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             initialMediaKind == "video" -> galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
             initialMediaKind == "camera" -> {} // handled below
-            initialMediaKind == "layout" -> { layoutMode = true; layoutPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-            initialMediaKind == "voice" -> isVoiceMode = true
             initialMediaKind?.startsWith("image:") == true -> {
                 val part = initialMediaKind.removePrefix("image:")
                 try { prepare(Uri.parse(part)) } catch (_: Exception) {}
@@ -1284,26 +1290,23 @@ private fun StatusComposer(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0B1120))
+            .background(Brush.verticalGradient(listOf(Color(0xFF0B1120), Color(0xFF111827), Color(0xFF0B1120))))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(NcSpace.lg)
-                // A status is written on phones as small as 5 inches: with the privacy row,
-                // the preview, the caption, the colours, the fonts and the post button, the
-                // composer is taller than some screens — so it scrolls instead of clipping.
+                .padding(horizontal = 16.dp, vertical = 12.dp)
                 .verticalScroll(rememberScrollState())
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = NcSpace.md, bottom = NcSpace.sm),
+                    .padding(top = 4.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .background(Color(0x22FFFFFF))
                         .clickable(enabled = !busy) {
@@ -1340,19 +1343,16 @@ private fun StatusComposer(
                         fontSize = 11.sp
                     )
                 }
-                val canPost = !busy && !preparing && (media != null || text.isNotBlank() || (isVoiceMode && voiceBytes != null))
+                val canPost = !busy && !preparing && (media != null || text.isNotBlank())
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(24.dp))
                         .background(
                             if (canPost) Brush.linearGradient(NcTheme.extra.brandGradient)
                             else Brush.linearGradient(listOf(Color(0x33FFFFFF), Color(0x33FFFFFF)))
                         )
                         .clickable(enabled = canPost) {
                             onClearPostError()
-                            if (isVoiceMode && voiceBytes != null) {
-                                onPostMedia(voiceBytes!!, "audio/mp4", "audio", text.trim(), "voice_${System.currentTimeMillis()}.m4a", voiceDurationMs, privacy, audienceIds.toList(), null)
-                            } else {
                             val picked = media
                             if (picked == null) {
                                 onPostText(text.trim(), background, font, privacy, audienceIds.toList())
@@ -1369,9 +1369,8 @@ private fun StatusComposer(
                                     picked.thumbnailBytes
                                 )
                             }
-                            }
                         }
-                        .padding(horizontal = NcSpace.md, vertical = 8.dp)
+                        .padding(horizontal = 18.dp, vertical = 10.dp)
                 ) {
                     Text(
                         text = "Post",
@@ -1381,59 +1380,58 @@ private fun StatusComposer(
                     )
                 }
             }
-
-            if (isVoiceMode) {
-                Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x1AFFFFFF)).padding(NcSpace.sm), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)) {
-                    Box(modifier = Modifier.size(40.dp).clip(CircleShape).background(if (voiceRecording) Color(0xFFEF4444) else NcTheme.extra.brandGradient.first()).clickable {
-                        if (voiceRecording) {
-                            val clip = voiceRecorder.stop(); voiceRecording = false
-                            if (clip != null) { voiceBytes = clip.bytes; voiceDurationMs = voiceMs }
-                        } else {
-                            val ok = voiceRecorder.start()
-                            if (ok) { voiceRecording = true; voiceBytes = null; voiceMs = 0L } else NcToaster.show("Microphone not available")
-                        }
-                    }, contentAlignment = Alignment.Center) {
-                        Icon(if (voiceRecording) Icons.Rounded.Close else Icons.Rounded.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = when { voiceRecording -> "Recording ${formatDuration(voiceMs)}" ; voiceBytes != null -> "Voice ready ${formatDuration(voiceDurationMs)}" ; else -> "Tap mic to record voice status" }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(text = if (voiceRecording) "Tap stop when done" else "Tap to record • Up to 30s", color = Color(0x99FFFFFF), fontSize = 10.sp)
-                    }
-                    if (voiceBytes != null) TextButton(onClick = { voiceBytes=null; voiceDurationMs=0L }){ Text("Clear", color = Color(0xFFFF6B6B), fontSize = 11.sp)}
-                }
-            }
-            if (layoutMode) {
-                Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x1AFFFFFF)).padding(NcSpace.sm), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Collections, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text(text = if (layoutUris.isEmpty()) "Layout — tap to pick up to 4 photos" else "Layout ${layoutUris.size}/4 photos", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
-                    TextButton(onClick = { layoutPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }){ Text("Pick", color = Color.White, fontSize = 11.sp)}
-                }
-            }
-            Text(
-                text = "Status privacy",
-                color = Color(0xCCFFFFFF),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = NcSpace.sm, bottom = NcSpace.xs)
-            )
-            TextButton(
-                onClick = { showAudiencePicker = true },
-                enabled = !busy,
+            // Privacy — clean, wide, breathing
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x1AFFFFFF))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0x14FFFFFF))
+                    .border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                Text(
-                    text = when (privacy) {
-                        "contacts_except" -> "My contacts except… · ${audienceIds.size} excluded"
-                        "only_share_with" -> "Only share with… · ${audienceIds.size} selected"
-                        else -> "All friends"
-                    },
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Status privacy",
+                        color = Color(0xCCFFFFFF),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "You can change per status",
+                        color = Color(0x66FFFFFF),
+                        fontSize = 10.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0x1EFFFFFF))
+                        .clickable(enabled = !busy) { showAudiencePicker = true }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when (privacy) {
+                                "contacts_except" -> "My contacts except… · ${audienceIds.size} excluded"
+                                "only_share_with" -> "Only share with… · ${audienceIds.size} selected"
+                                else -> "All friends"
+                            },
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
             if (showAudiencePicker) {
                 Dialog(
@@ -1532,26 +1530,22 @@ private fun StatusComposer(
                 }
                 }
             }
-            Text(
-                text = "You can change the audience for each status.",
-                color = Color(0x99FFFFFF),
-                fontSize = 10.sp,
-                modifier = Modifier.padding(bottom = NcSpace.sm)
-            )
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // ------------------------------------------------------------ preview
+            // Wide, centered preview — hero of the screen
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 240.dp, max = 420.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .heightIn(min = 300.dp, max = 520.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(
                         if (media == null) {
                             Brush.linearGradient(listOf(colorOf(background), colorOf(background)))
                         } else {
                             Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF0F172A)))
                         }
-                    ),
+                    )
+                    .border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(24.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 val picked = media
@@ -1762,49 +1756,64 @@ private fun StatusComposer(
                 )
             }
 
-            // ---------------------------------------------------------- controls
+            // Controls — spacious, pill-style, clearly grouped
             if (media == null) {
+                // Color palette — 6 large circles with clear selection
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = NcSpace.md),
-                    horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+                        .padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
                 ) {
                     TEXT_BACKGROUNDS.forEach { (hex, color) ->
+                        val selected = hex == background
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(if (selected) 40.dp else 36.dp)
                                 .clip(CircleShape)
                                 .background(color)
                                 .border(
-                                    width = if (hex == background) 3.dp else 1.dp,
-                                    color = if (hex == background) Color.White else Color(0x33FFFFFF),
+                                    width = if (selected) 3.dp else 1.5.dp,
+                                    color = if (selected) Color.White else Color(0x33FFFFFF),
                                     shape = CircleShape
                                 )
                                 .clickable { background = hex }
                         )
                     }
                 }
-                Row(
+                // Font selector — segmented pill control, centered
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = NcSpace.sm),
-                    horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+                        .padding(top = 14.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    TEXT_FONTS.forEach { (id, spec) ->
-                        val selected = id == font
-                        Text(
-                            text = spec.second,
-                            color = if (selected) Color.White else Color(0x99FFFFFF),
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            fontFamily = spec.first,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) Color(0x33FFFFFF) else Color(0x14FFFFFF))
-                                .clickable { font = id }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x1AFFFFFF))
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TEXT_FONTS.forEach { (id, spec) ->
+                            val selected = id == font
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) Color(0x33FFFFFF) else Color.Transparent)
+                                    .clickable { font = id }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = spec.second,
+                                    color = if (selected) Color.White else Color(0x99FFFFFF),
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontFamily = spec.first
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1812,8 +1821,8 @@ private fun StatusComposer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = NcSpace.sm, bottom = NcSpace.sm),
-                horizontalArrangement = Arrangement.spacedBy(NcSpace.sm),
+                    .padding(top = 16.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ComposerAction(
@@ -1845,8 +1854,13 @@ private fun StatusComposer(
                         }
                     )
                 }
-                Spacer(modifier = Modifier.weight(1f))
-                if (preparing) {
+            }
+            if (preparing) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
@@ -1855,8 +1869,9 @@ private fun StatusComposer(
                     Text(
                         text = "Preparing…",
                         color = Color(0xCCFFFFFF),
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(start = 6.dp)
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(start = 8.dp)
                     )
                 }
             }
@@ -1941,23 +1956,24 @@ private fun ComposerAction(
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0x1AFFFFFF))
+            .clip(RoundedCornerShape(24.dp))
+            .background(if (enabled) Color(0x22FFFFFF) else Color(0x12FFFFFF))
+            .border(1.dp, if (enabled) Color(0x30FFFFFF) else Color(0x18FFFFFF), RoundedCornerShape(24.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = NcSpace.md, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = if (enabled) Color.White else Color(0x66FFFFFF),
-            modifier = Modifier.size(16.dp)
+            modifier = Modifier.size(18.dp)
         )
         Text(
             text = label,
             color = if (enabled) Color.White else Color(0x66FFFFFF),
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold
         )
     }
@@ -1968,11 +1984,8 @@ private fun ComposerAction(
 /** Status media is capped: a long story, not a film. */
 private const val MAX_STATUS_BYTES = 48 * 1024 * 1024
 
-/** WhatsApp-like video status ceiling — enforced on pick. */
+/** Video status ceiling — 18s enforced on pick. */
 private const val MAX_VIDEO_STATUS_MS = 18_000L // 18 seconds
-
-/** Voice status ceiling — WhatsApp allows up to 30s per status. */
-private const val MAX_VOICE_STATUS_MS = 30_000L
 
 /** A status caption is short by design; this is WhatsApp's own ceiling. */
 private const val MAX_STATUS_TEXT = 700

@@ -20,13 +20,11 @@ class StatusDurationContractTest {
     fun clientEnforces18sVideoAnd30sVoiceAndLayout4() {
         val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
         assertTrue("missing MAX_VIDEO_STATUS_MS 18000", screen.contains("MAX_VIDEO_STATUS_MS = 18_000"))
-        assertTrue("missing MAX_VOICE_STATUS_MS 30000", screen.contains("MAX_VOICE_STATUS_MS = 30_000"))
         assertTrue("video toast missing 18s", screen.contains("18 seconds or less"))
-        assertTrue("layout picker must be PickMultipleVisualMedia(4)", screen.contains("PickMultipleVisualMedia(4)"))
-        assertTrue("layout caption must say /4", screen.contains("/4 photos"))
-        // voice auto-stop at 30s
-        assertTrue("voice LaunchedEffect must check MAX_VOICE_STATUS_MS", screen.contains("voiceMs >= MAX_VOICE_STATUS_MS"))
-        assertTrue("voice UI must say Up to 30s", screen.contains("Up to 30s"))
+        // Voice/Layout removed — gallery multi 7 is the only multi
+        assertFalse("MAX_VOICE_STATUS_MS must be gone", screen.contains("MAX_VOICE_STATUS_MS = 30_000"))
+        assertFalse("PickMultipleVisualMedia(4) collage must be gone", screen.contains("PickMultipleVisualMedia(4)"))
+        assertTrue("gallery multi 7 must exist", screen.contains("PickMultipleVisualMedia(maxItems = 7)"))
     }
 
     @Test
@@ -41,8 +39,8 @@ class StatusDurationContractTest {
     @Test
     fun noOld60sCopyRemains() {
         val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
-        // The old Up to 60s copy must be gone — only 30s remains for voice status
         assertFalse("old 60s copy still present", screen.contains("Up to 60s"))
+        assertFalse("Up to 30s must be gone with voice removal", screen.contains("Up to 30s"))
     }
 
     @Test

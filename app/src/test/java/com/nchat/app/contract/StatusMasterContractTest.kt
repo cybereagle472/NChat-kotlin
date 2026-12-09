@@ -50,11 +50,13 @@ class StatusMasterContractTest {
     }
 
     @Test fun layoutIsCollage4AndVoiceIsReal() {
+        // Voice/Layout removed by owner 2026-12-09 — verify they are gone and not duplicated
         val s = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
-        assertTrue("layout PickMultipleVisualMedia(4)", s.contains("PickMultipleVisualMedia(4)"))
-        assertTrue("layout builds collage bitmap", s.contains("createBitmap") && s.contains("collage"))
-        assertTrue("voice uses VoiceRecorder", s.contains("VoiceRecorder") && s.contains("voiceRecorder.start()"))
-        assertTrue("voice 30s guard", s.contains("Up to 30s"))
+        assertFalse("Layout collage must be removed", s.contains("PickMultipleVisualMedia(4)") && s.contains("collage"))
+        assertFalse("VoiceRecorder must be removed", s.contains("VoiceRecorder") && s.contains("voiceRecorder.start()"))
+        // Gallery multi (7) is the only multi-pick now
+        assertTrue("gallery multi 7 exists", s.contains("PickMultipleVisualMedia(maxItems = 7)"))
+        assertTrue("sheet has Camera/Text/Gallery", s.contains("onChoose(\"camera\")") && s.contains("onChoose(null)") && s.contains("onChoose(\"gallery\")"))
     }
 
     @Test fun editorHasCaptionPrivacyThumbnail() {
@@ -106,11 +108,11 @@ class StatusMasterContractTest {
 
     @Test fun storageAndVersionBumpRule() {
         val v = read("version.json")
-        assertTrue("version 1.0.102 raised on owner's word", v.contains("1.0.102") && v.contains("110"))
+        assertTrue("version 1.0.103 raised on owner's word", v.contains("1.0.103") && v.contains("111"))
         val gradle = read("app/build.gradle")
-        assertTrue("versionCode 110 in build.gradle", gradle.contains("versionCode 110"))
-        assertTrue("versionName 1.0.102 in build.gradle", gradle.contains("versionName \"1.0.102\""))
-        assertTrue("version.json and build.gradle agree", v.contains("110") && gradle.contains("110"))
+        assertTrue("versionCode 111 in build.gradle", gradle.contains("versionCode 111"))
+        assertTrue("versionName 1.0.103 in build.gradle", gradle.contains("versionName \"1.0.103\""))
+        assertTrue("version.json and build.gradle agree", v.contains("111") && gradle.contains("111"))
         val report = read("app/src/main/java/com/nchat/app/data/local/StorageReport.kt")
         assertTrue("storage scan lists files", report.contains("scan(") && report.contains("format("))
     }
