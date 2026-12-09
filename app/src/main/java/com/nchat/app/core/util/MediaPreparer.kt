@@ -27,16 +27,22 @@ import kotlin.math.max
  */
 object MediaPreparer {
 
-    /** Longest side of the uploaded image. */
+    /** Longest side of the uploaded image — adaptive profiles (Standard / Screenshots / High-Res). */
     private const val MAX_DIMENSION = 1600
     private const val MAX_DIMENSION_HD = 2800
-
-    /** Longest side of the preview stored in `thumbnail_url`. */
+    private const val MAX_DIMENSION_STANDARD = 1280
+    private const val MAX_DIMENSION_SCREENSHOT = 1600
+    private const val MAX_DIMENSION_HIGH_RES = 2800
+    private const val QUALITY_STANDARD = 80
+    private const val QUALITY_SCREENSHOT = 85
     private const val THUMB_DIMENSION = 320
-
     private const val QUALITY = 85
     private const val QUALITY_HD = 92
     private const val THUMB_QUALITY = 70
+    /** Smart decision: skip compression if already small — preserves original quality + saves CPU. */
+    const val SKIP_COMPRESSION_BYTES = 200 * 1024
+    /** Profiles for adaptive engine. */
+    enum class Profile { STANDARD, SCREENSHOT, HIGH_RES }
 
     data class Prepared(
         val bytes: ByteArray,
@@ -45,8 +51,28 @@ object MediaPreparer {
         val mimeType: String
     )
 
-    /** True when the pick is an image we can re-encode (everything else is sent untouched). */
-    fun canCompress(mimeType: String): Boolean = mimeType.startsWith("image/")
+    /** True when the pick is an image we can re-encode (everything else is sent untouched). Preserves HEIC/WebP/PNG via decode. */
+    fun canCompress(mimeType: String): Boolean = mimeType.startsWith("image/") || mimeType == "image/heic" || mimeType == "image/heif"
+
+    /** Smart decision: skip if <200KB or already under cap — never upscale. */
+    fun shouldCompress(mimeType: String, bytesSize: Long, alreadyUnderCap: Boolean = false): Boolean {
+        if (!canCompress(mimeType)) return false
+        if (bytesSize in 1..SKIP_COMPRESSION_BYTES) return false
+        if (alreadyUnderCap) return false
+        return true
+    }
+    /** Adaptive profile: screenshots (tall >2:1) vs standard vs high-res (user HD toggle). */
+    fun adaptiveProfile(width: Int, height: Int, hdRequested: Boolean): Profile = when {
+        hdRequested -> Profile.HIGH_RES
+        max(width, height) > 3000 -> Profile.HIGH_RES
+        (max(width, height).toFloat() / kotlin.math.min(width, height).coerceAtLeast(1) > 2.0f) -> Profile.SCREENSHOT
+        else -> Profile.STANDARD
+    }
+    fun profileDimensions(profile: Profile): Pair<Int, Int> = when (profile) {
+        Profile.STANDARD -> MAX_DIMENSION_STANDARD to QUALITY_STANDARD
+        Profile.SCREENSHOT -> MAX_DIMENSION_SCREENSHOT to QUALITY_SCREENSHOT
+        Profile.HIGH_RES -> MAX_DIMENSION_HIGH_RES to QUALITY_HD
+    }
 
     /**
      * The first frame of a picked video, as a small JPEG — the clip's poster.
