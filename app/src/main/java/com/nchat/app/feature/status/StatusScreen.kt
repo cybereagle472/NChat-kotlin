@@ -1107,10 +1107,11 @@ private fun StatusComposer(
                             }
                         } else {
                             val pre = MediaPreparer.prepare(context, uri, "status.jpg")
-                            bytes = pre?.bytes ?: try { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } } catch (_: Exception) { null }
-                            if (bytes == null || bytes.size > MAX_STATUS_BYTES) { failed++; skip = true } else {
+                            val curBytes = pre?.bytes ?: try { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } } catch (_: Exception) { null }
+                            bytes = curBytes
+                            if (curBytes == null || curBytes.size > MAX_STATUS_BYTES) { failed++; skip = true } else {
                                 thumbBytes = pre?.thumbnail
-                                previewBmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                previewBmp = android.graphics.BitmapFactory.decodeByteArray(curBytes, 0, curBytes.size)?.asImageBitmap()
                             }
                         }
                     }
