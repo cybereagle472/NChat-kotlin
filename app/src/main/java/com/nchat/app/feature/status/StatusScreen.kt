@@ -1009,9 +1009,105 @@ private fun StatusComposer(
         }
     }
 
+    // Gallery: single + multiple (up to 7) ordered, native picker, lazy thumbnails, validation 48MiB/18s
+    var galleryPicks by remember { mutableStateOf<List<PickedStatusMedia>>(emptyList()) }
+    var galleryIndex by remember { mutableStateOf(0) }
+    var galleryPicking by remember { mutableStateOf(false) }
+    val galleryScope = rememberCoroutineScope()
+    var hasGalleryPermission by remember {
+        mutableStateOf(
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_IMAGES) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_VIDEO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            } else {
+                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+        )
+    }
+    val galleryPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val granted = res.values.any { it }
+        hasGalleryPermission = granted
+        if (!granted) NcToaster.show("Gallery permission needed to pick photos/videos")
+    }
+    fun ensureGalleryPermission(onGranted: () -> Unit) {
+        if (hasGalleryPermission) { onGranted(); return }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            galleryPermission.launch(arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO))
+        } else {
+            galleryPermission.launch(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE))
+        }
+    }
     val galleryPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) prepare(uri) }
+    // Native ordered multi-pick up to 7 (5 photos + 2 videos spec)
+    val galleryMultiPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = 7)
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        galleryPicking = true
+        galleryScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var failed = 0
+            val prepared = mutableListOf<PickedStatusMedia>()
+            for (uri in uris) {
+                var skip = false
+                try {
+                    val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                    val isVideo = mime.startsWith("video/")
+                    val durationMs = if (isVideo) runCatching { videoDurationMs(context, uri) }.getOrDefault(0L) else 0L
+                    if (isVideo && durationMs > MAX_VIDEO_STATUS_MS) { failed++; skip = true }
+                    var bytes: ByteArray? = null
+                    var thumbBytes: ByteArray? = null
+                    var previewBmp: androidx.compose.ui.graphics.ImageBitmap? = null
+                    if (!skip) {
+                        if (isVideo) {
+                            val raw = try { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } } catch (_: Exception) { null }
+                            if (raw == null || raw.size > MAX_STATUS_BYTES) { failed++; skip = true } else {
+                                bytes = raw
+                                thumbBytes = runCatching { MediaPreparer.videoPoster(context, uri) }.getOrNull()
+                                previewBmp = runCatching { videoFrame(context, uri) }.getOrNull()
+                            }
+                        } else {
+                            val pre = MediaPreparer.prepare(context, uri, "status.jpg")
+                            bytes = pre?.bytes ?: try { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } } catch (_: Exception) { null }
+                            if (bytes == null || bytes.size > MAX_STATUS_BYTES) { failed++; skip = true } else {
+                                thumbBytes = pre?.thumbnail
+                                previewBmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                            }
+                        }
+                    }
+                    if (skip) continue
+                    val finalBytes = bytes ?: continue
+                    prepared.add(PickedStatusMedia(bytes = finalBytes, mimeType = mime, fileName = if (isVideo) "status.mp4" else "status.jpg", isVideo = isVideo, durationMs = durationMs, preview = previewBmp, thumbnailBytes = thumbBytes))
+                } catch (_: Exception) { failed++ }
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                galleryPicking = false
+                if (prepared.isNotEmpty()) {
+                    galleryPicks = prepared
+                    galleryIndex = 0
+                    // Show first in mandatory preview gate
+                    val first = prepared.first()
+                    StatusDraft.media = first; media = first; mediaSourceUri = uris.firstOrNull()
+                    if (failed > 0) NcToaster.show("${prepared.size} picked, $failed skipped (size/duration)")
+                } else {
+                    NcToaster.show(if (failed > 0) "All $failed skipped — check size (48MiB) / duration (18s)" else "Couldn't pick selected media")
+                }
+            }
+        }
+    }
+    fun launchGalleryMulti() {
+        ensureGalleryPermission {
+            runCatching { galleryMultiPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+                .onFailure { NcToaster.show("Gallery not available") }
+        }
+    }
+    fun launchGallerySingle() {
+        ensureGalleryPermission {
+            runCatching { galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+                .onFailure { NcToaster.show("Gallery not available") }
+        }
+    }
 
     LaunchedEffect(initialMediaKind) {
         when {
@@ -1180,6 +1276,13 @@ private fun StatusComposer(
                             val picked = media
                             if (mode == StatusComposerMode.TEXT) {
                                 onPostText(text.trim(), background, font, privacy, audienceIds.toList())
+                            } else if (galleryPicks.size > 1) {
+                                // Ordered separate records — preserve order, enqueue all before close
+                                val batch = galleryPicks.toList()
+                                batch.forEach { item ->
+                                    onPostMedia(item.bytes, item.mimeType, if (item.isVideo) "video" else "image", caption.trim(), item.fileName, item.durationMs, privacy, audienceIds.toList(), item.thumbnailBytes)
+                                }
+                                NcToaster.show("${batch.size} status updates posting in order")
                             } else if (picked != null) {
                                 onPostMedia(
                                     picked.bytes,
@@ -1214,7 +1317,14 @@ private fun StatusComposer(
                     val sel = m == mode
                     Box(modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
                         .background(if (sel) Brush.linearGradient(NcTheme.extra.brandGradient) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
-                        .clickable { mode = m; if (m == StatusComposerMode.CAMERA) takePhoto() else if (m == StatusComposerMode.GALLERY) galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+                        .clickable {
+                            mode = m
+                            when (m) {
+                                StatusComposerMode.CAMERA -> if (hasCameraPermission) takePhoto() else cameraPermission.launch(android.Manifest.permission.CAMERA)
+                                StatusComposerMode.GALLERY -> launchGalleryMulti()
+                                else -> {}
+                            }
+                        }
                         .padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                         Text(label, color = if (sel) Color.White else Color(0x99FFFFFF), fontSize = 13.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium)
                     }
@@ -1542,6 +1652,50 @@ private fun StatusComposer(
                 }
             }
 
+            // Gallery multiple strip — ordered lazy thumbnails, tap to preview (mandatory gate)
+            if (galleryPicks.size > 1) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(72.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(galleryPicks.size) { idx ->
+                        val item = galleryPicks[idx]
+                        val selected = idx == galleryIndex
+                        Box(
+                            modifier = Modifier.size(68.dp).clip(RoundedCornerShape(12.dp))
+                                .border(if (selected) 2.dp else 1.dp, if (selected) Color(0xFF7C3AED) else Color(0x22FFFFFF), RoundedCornerShape(12.dp))
+                                .clickable {
+                                    galleryIndex = idx
+                                    val picked = galleryPicks[idx]
+                                    media = picked; StatusDraft.media = picked
+                                }
+                        ) {
+                            if (item.preview != null) {
+                                Image(bitmap = item.preview, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            } else {
+                                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1E293B)), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Image, contentDescription = null, tint = Color(0x66FFFFFF), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            if (item.isVideo) {
+                                Box(modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xCC000000)).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                                    Text(formatDuration(item.durationMs), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            Text("${idx+1}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopStart).padding(4.dp).clip(CircleShape).background(if (selected) Color(0xFF7C3AED) else Color(0x66000000)).padding(horizontal = 5.dp, vertical = 2.dp))
+                        }
+                    }
+                }
+                Text("${galleryPicks.size} selected · tap to preview · ordered", color = Color(0x66FFFFFF), fontSize = 10.sp, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center)
+            }
+            // Gallery picking progress
+            if (galleryPicking) {
+                Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                    Text("Preparing ${if (galleryPicks.isEmpty()) "selected" else "${galleryPicks.size}"}…", color = Color(0xCCFFFFFF), fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
+                }
+            }
+
             // Caption only for Camera/Gallery — isolated from text mode draft
             if (mode != StatusComposerMode.TEXT && media != null) {
                 BasicTextField(
@@ -1707,8 +1861,13 @@ private fun StatusComposer(
                         }
                     }
                     StatusComposerMode.GALLERY -> {
-                        ComposerAction(icon = Icons.Rounded.Collections, label = if (media == null) "Pick" else "Change", enabled = !busy, onClick = { galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) })
-                        if (media != null) ComposerAction(icon = Icons.Rounded.DeleteOutline, label = "Remove", enabled = !busy, onClick = { media = null; StatusDraft.media = null })
+                        if (!hasGalleryPermission) {
+                            ComposerAction(icon = Icons.Rounded.Collections, label = "Allow gallery", enabled = !busy, onClick = { ensureGalleryPermission { launchGalleryMulti() } })
+                        } else {
+                            ComposerAction(icon = Icons.Rounded.Collections, label = if (media == null) "Pick up to 7" else "Change", enabled = !busy && !galleryPicking, onClick = { launchGalleryMulti() })
+                            ComposerAction(icon = Icons.Rounded.Image, label = "Single", enabled = !busy && !galleryPicking, onClick = { launchGallerySingle() })
+                            if (media != null) ComposerAction(icon = Icons.Rounded.DeleteOutline, label = "Remove all", enabled = !busy, onClick = { media = null; StatusDraft.media = null; galleryPicks = emptyList(); galleryIndex = 0 })
+                        }
                     }
                 }
             }
