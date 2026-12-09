@@ -224,7 +224,19 @@ fun StatusScreen(
                     )
                 }
 
-                // Removed duplicated Add status bar — My status is the single entry point (owner screenshot 1 green ✓ / red circle).
+                // Reference nchat-friends: 3 quick create buttons below My Status (Text/Photo/Video)
+                item(key = "create-actions") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = NcSpace.xs),
+                        horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+                    ) {
+                        StatusQuickAction(icon = Icons.Rounded.Edit, label = "Text", onClick = { openComposer(StatusComposerMode.TEXT) }, modifier = Modifier.weight(1f))
+                        StatusQuickAction(icon = Icons.Rounded.Image, label = "Photo", onClick = { openComposer(StatusComposerMode.GALLERY) }, modifier = Modifier.weight(1f))
+                        StatusQuickAction(icon = Icons.Rounded.Videocam, label = "Video", onClick = { openComposer(StatusComposerMode.GALLERY) }, modifier = Modifier.weight(1f))
+                    }
+                }
 
                 item(key = "recent-header") {
                     Text(
@@ -507,6 +519,15 @@ private data class StatusRecentMedia(val uri: String, val isVideo: Boolean, val 
 private fun loadRecentMedia(context: android.content.Context): List<StatusRecentMedia> = emptyList()
 @Composable private fun StatusTopAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, color: Color, onClick: () -> Unit) {}
 
+/** Reference nchat-friends quick action: Text/Photo/Video - violet-100 style */
+@Composable
+private fun StatusQuickAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier = modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+        Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+        Text(text = label, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 @Composable
 private fun CreateChoice(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -781,13 +802,21 @@ private val TEXT_BACKGROUNDS = listOf(
     "#10B981" to Color(0xFF10B981),
     "#F59E0B" to Color(0xFFF59E0B),
     "#EF4444" to Color(0xFFEF4444),
-    "#111827" to Color(0xFF111827)
+    "#111827" to Color(0xFF111827),
+    "#667EEA" to Color(0xFF667EEA),
+    "#F093FB" to Color(0xFFF093FB),
+    "#A8EDEA" to Color(0xFFA8EDEA),
+    "#FF9A9E" to Color(0xFFFF9A9E),
+    "#FFECD2" to Color(0xFFFFECD2),
+    "#20BF6B" to Color(0xFF20BF6B)
 )
 
 private val TEXT_FONTS = listOf(
     "sans" to (FontFamily.SansSerif to "Sans"),
     "serif" to (FontFamily.Serif to "Serif"),
-    "mono" to (FontFamily.Monospace to "Mono")
+    "mono" to (FontFamily.Monospace to "Mono"),
+    "handwriting" to (FontFamily.Cursive to "Hand"),
+    "bold" to (FontFamily.SansSerif to "Bold")
 )
 
 private fun colorOf(hex: String?): Color =
