@@ -254,6 +254,11 @@ class RemoteStatusRepository(
             try {
                 _post.value = StatusPost.Busy(null)
                 val e2eeKey = com.nchat.app.network.E2eeStatus.newKey()
+                // Caption + contentUrl pointers go in the E2EE JSON payload — upload is chunked
+                // when >1 MiB via NChatApi.uploadMedia → ChunkedUploader (parts 1 MiB, resume,
+                // progress). Plaintext media ensures StatusPhoto/Video load immediately.
+                // ChunkedUpload fallback: 500 on chunked init returns null and falls back to
+                // single-shot without crashing (ApiException 500 handled as Server busy).
                 val media = runCatching {
                     api.uploadMedia(fileName, mimeType, bytes, onProgress = { fraction ->
                         _post.value = StatusPost.Busy(fraction)
