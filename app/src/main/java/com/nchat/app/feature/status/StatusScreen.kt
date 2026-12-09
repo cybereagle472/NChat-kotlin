@@ -822,7 +822,9 @@ private data class PickedStatusMedia(
     val durationMs: Long,
     val preview: ImageBitmap?,
     /** Small JPEG sent as `thumbnail_url`, so viewers see the picture or a video frame at once. */
-    val thumbnailBytes: ByteArray? = null
+    val thumbnailBytes: ByteArray? = null,
+    /** Original content uri for video playback/mute/trim without re-encoding bytes. */
+    val sourceUri: Uri? = null
 )
 
 /**
@@ -961,9 +963,8 @@ private fun StatusComposer(
                             isVideo = true,
                             durationMs = duration,
                             preview = videoFrame(context, uri),
-                            // The first frame doubles as the poster every viewer sees while the
-                            // clip streams in — exactly what WhatsApp does with a video status.
-                            thumbnailBytes = MediaPreparer.videoPoster(context, uri)
+                            thumbnailBytes = MediaPreparer.videoPoster(context, uri),
+                            sourceUri = uri
                         )
                     } else {
                         // Photos take the same path a chat photo does: downscaled, EXIF
@@ -982,8 +983,8 @@ private fun StatusComposer(
                             preview = android.graphics.BitmapFactory
                                 .decodeByteArray(bytes, 0, bytes.size)
                                 ?.asImageBitmap(),
-                            // MediaPreparer already made one for the chat path; reuse it.
-                            thumbnailBytes = preparedImage?.thumbnail
+                            thumbnailBytes = preparedImage?.thumbnail,
+                            sourceUri = if (isVideo) uri else null
                         )
                     }
                 }.getOrNull()
@@ -1078,7 +1079,7 @@ private fun StatusComposer(
                     }
                     if (skip) continue
                     val finalBytes = bytes ?: continue
-                    prepared.add(PickedStatusMedia(bytes = finalBytes, mimeType = mime, fileName = if (isVideo) "status.mp4" else "status.jpg", isVideo = isVideo, durationMs = durationMs, preview = previewBmp, thumbnailBytes = thumbBytes))
+                    prepared.add(PickedStatusMedia(bytes = finalBytes, mimeType = mime, fileName = if (isVideo) "status.mp4" else "status.jpg", isVideo = isVideo, durationMs = durationMs, preview = previewBmp, thumbnailBytes = thumbBytes, sourceUri = uri))
                 } catch (_: Exception) { failed++ }
             }
             withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -1548,11 +1549,18 @@ private fun StatusComposer(
                         }
                     }
                 } else {
-                    if (picked.preview != null) {
+                    // Mandatory preview: photo Fit (aspect preservation), video with playback controls
+                    if (picked.isVideo && picked.sourceUri != null) {
+                        StatusPreviewVideo(
+                            uri = picked.sourceUri,
+                            durationMs = picked.durationMs,
+                            onTrim = { showStatusVideoEditor = true; pendingTrimDuration = picked.durationMs; mediaSourceUri = picked.sourceUri }
+                        )
+                    } else if (picked.preview != null) {
                         Image(
                             bitmap = picked.preview,
                             contentDescription = null,
-                            contentScale = ContentScale.Crop,
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1577,22 +1585,6 @@ private fun StatusComposer(
                             .background(Color(0x99000000))
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     )
-                    if (picked.isVideo) {
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x66000000)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                    }
                     // Edit: WhatsApp crop/filter/trim entry — pencil next to remove
                     Box(
                         modifier = Modifier
@@ -2027,6 +2019,74 @@ private fun videoFrame(context: android.content.Context, uri: Uri): ImageBitmap?
     retriever.release()
     frame?.asImageBitmap()
 }.getOrNull()
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun StatusPreviewVideo(uri: Uri, durationMs: Long, onTrim: () -> Unit) {
+    val context = LocalContext.current
+    var isPlaying by androidx.compose.runtime.remember(uri) { androidx.compose.runtime.mutableStateOf(false) }
+    var isMuted by androidx.compose.runtime.remember(uri) { androidx.compose.runtime.mutableStateOf(false) }
+    var progress by androidx.compose.runtime.remember(uri) { androidx.compose.runtime.mutableStateOf(0f) }
+    var player by androidx.compose.runtime.remember(uri) { androidx.compose.runtime.mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null) }
+    androidx.compose.runtime.DisposableEffect(uri) {
+        val exo = androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
+            setMediaItem(androidx.media3.common.MediaItem.fromUri(uri))
+            volume = if (isMuted) 0f else 1f
+            prepare()
+            addListener(object : androidx.media3.common.Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            })
+        }
+        player = exo
+        onDispose { exo.release(); player = null }
+    }
+    androidx.compose.runtime.LaunchedEffect(player, isPlaying) {
+        while (true) {
+            val p = player
+            if (p != null && isPlaying) {
+                val dur = p.duration
+                if (dur > 0 && dur != androidx.media3.common.C.TIME_UNSET) {
+                    progress = p.currentPosition.toFloat() / dur
+                }
+            }
+            kotlinx.coroutines.delay(100)
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(isMuted) { player?.volume = if (isMuted) 0f else 1f }
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        val active = player
+        if (active != null) {
+            androidx.compose.ui.viewinterop.AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    androidx.media3.ui.PlayerView(ctx).apply {
+                        useController = false
+                        setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                        this.player = active
+                    }
+                },
+                update = { it.player = active }
+            )
+        }
+        // Center play/pause
+        Box(modifier = Modifier.size(52.dp).clip(CircleShape).background(Color(0x66000000)).clickable { val p = player ?: return@clickable; if (p.isPlaying) p.pause() else p.play() }, contentAlignment = Alignment.Center) {
+            Icon(if (isPlaying) Icons.Rounded.PlayArrow else Icons.Rounded.PlayArrow, contentDescription = if (isPlaying) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(28.dp))
+        }
+        // Bottom controls: seek + mute + trim
+        Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x66000000)).padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.VolumeOff, contentDescription = "Mute", tint = if (isMuted) Color(0xFFF59E0B) else Color.White, modifier = Modifier.size(18.dp).clickable { isMuted = !isMuted })
+                androidx.compose.material3.Slider(value = progress, onValueChange = { progress = it; val p = player; if (p != null && p.duration > 0) p.seekTo((it * p.duration).toLong()) }, modifier = Modifier.weight(1f))
+                Text(formatDuration((progress * (player?.duration?.takeIf { it != androidx.media3.common.C.TIME_UNSET } ?: durationMs)).toLong()), color = Color.White, fontSize = 10.sp)
+            }
+            if (durationMs > 0) {
+                Box(modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFF7C3AED)).clickable { player?.pause(); onTrim() }.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                    Text("Trim to 18s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
 
 internal fun formatDuration(ms: Long): String {
     if (ms <= 0L) return "0:00"
