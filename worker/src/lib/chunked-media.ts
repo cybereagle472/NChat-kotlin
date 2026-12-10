@@ -11,8 +11,7 @@ import type { Env } from '../types';
  * what was declared, the parts themselves live in R2 under
  * `uploads/<session id>/<part number>`, and completion assembles them in order
  * into the final object — which then goes through exactly the same
- * `media_attachments` insert as a single-shot upload (plain, `status_pending`
- * or sealed), so nothing downstream can tell the two paths apart.
+ * `media_attachments` insert as a single-shot upload (plain or sealed), so nothing downstream can tell the two paths apart.
  *
  * Abandoned sessions (phone lost, upload cancelled mid-flight) are swept after
  * STALE_UPLOAD_MS by the 5-minute cron; the daily media cleanup is the backstop

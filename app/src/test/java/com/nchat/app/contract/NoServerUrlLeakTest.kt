@@ -50,10 +50,7 @@ class NoServerUrlLeakTest {
 
     @Test
     fun leakingSitesAreFixed() {
-        // These specific files must use UserMessages, not raw message
-        assertFalse("StatusRepository must not contain raw Unable to resolve host", read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt").contains("Unable to resolve host"))
-        assertTrue("StatusRepository must use UserMessages", read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt").contains("UserMessages"))
-
+        // Status removed — verify remaining sites still use UserMessages
         assertFalse("RemoteFriendRepository must not leak network: + message", read("app/src/main/java/com/nchat/app/data/repository/RemoteFriendRepository.kt").contains("\"network:"))
         assertTrue("RemoteFriendRepository must use UserMessages", read("app/src/main/java/com/nchat/app/data/repository/RemoteFriendRepository.kt").contains("UserMessages"))
 

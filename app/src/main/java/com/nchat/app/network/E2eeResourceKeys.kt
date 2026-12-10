@@ -16,9 +16,8 @@ import java.io.File
  */
 object E2eeResourceKeys {
 
-    // Cache of decrypted symmetric keys (statusId -> 32B, pollId -> 32B, etc.)
+    // Cache of decrypted symmetric keys (pollId -> 32B, etc.)
     // Also persisted encrypted with localSeal to survive restarts.
-    private val statusCache = mutableMapOf<String, ByteArray>()
     private val pollCache = mutableMapOf<String, ByteArray>()
     private val profileCache = mutableMapOf<String, ByteArray>()
     private val sframeCache = mutableMapOf<String, ByteArray>() // callId -> key
@@ -54,15 +53,6 @@ object E2eeResourceKeys {
         } catch (_: Exception) { return null }
     }
 
-    fun putStatus(statusId: String, key: ByteArray) {
-        statusCache[statusId] = key
-        persist("status_$statusId", key)
-    }
-    fun getStatus(statusId: String): ByteArray? {
-        statusCache[statusId]?.let { return it }
-        load("status_$statusId")?.let { statusCache[statusId] = it; return it }
-        return null
-    }
     fun putPoll(pollId: String, key: ByteArray) {
         pollCache[pollId] = key
         persist("poll_$pollId", key)
@@ -130,7 +120,7 @@ object E2eeResourceKeys {
             // But our seal used recipient-specific clientId, so reveal must try both
             // variants: first try the exact clientId, then fallback to resourceId alone.
             val myId = ServiceLocator.tokens.userId ?: return@withContext null
-            val prefixes = listOf("status", "poll", "profile", "sframe")
+            val prefixes = listOf("poll", "profile", "sframe")
             for (prefix in prefixes) {
                 val clientId = "$prefix:$resourceId:$myId"
                 val payload = messaging.reveal(ownerId, resourceId, clientId, false, envelope)
@@ -148,38 +138,6 @@ object E2eeResourceKeys {
     }
 
     // ── Public API ───────────────────────────────────────────────────
-
-    suspend fun distributeStatusKey(statusId: String, key: ByteArray, recipientIds: List<String>) {
-        if (recipientIds.isEmpty()) return
-        val envelopes = sealForRecipients(recipientIds, E2eePayload.STATUS_KEY, key, "status", statusId)
-        if (envelopes.isNotEmpty()) {
-            try { ServiceLocator.api.distributeStatusKeys(statusId, envelopes) } catch (_: Exception) {}
-        }
-        putStatus(statusId, key)
-    }
-
-    suspend fun fetchStatusKey(statusId: String, ownerId: String): ByteArray? {
-        getStatus(statusId)?.let { return it }
-        val dto = try { ServiceLocator.api.fetchStatusKey(statusId) } catch (_: Exception) { null } ?: return null
-        val key = revealEnvelope(ownerId, statusId, dto.envelope) ?: return null
-        putStatus(statusId, key)
-        return key
-    }
-
-    suspend fun fetchStatusKeysBatch(statusIds: List<String>): Map<String, ByteArray> {
-        if (statusIds.isEmpty()) return emptyMap()
-        val missing = statusIds.filter { getStatus(it) == null }
-        if (missing.isNotEmpty()) {
-            val envelopeMap = try { ServiceLocator.api.fetchStatusKeys(missing) } catch (_: Exception) { null }
-            val keys = envelopeMap?.keys ?: emptyList()
-            for (k in keys) {
-                // Need ownerId to reveal — but batch doesn't return owner. We need to fetch per-status owner from status feed.
-                // For now, try reveal with empty owner and rely on later per-item fetch that has owner.
-                // This batch is best-effort; individual fetch will fill gaps.
-            }
-        }
-        return statusIds.mapNotNull { id -> getStatus(id)?.let { id to it } }.toMap()
-    }
 
     suspend fun distributePollKey(pollId: String, key: ByteArray, recipientIds: List<String>) {
         if (recipientIds.isEmpty()) return

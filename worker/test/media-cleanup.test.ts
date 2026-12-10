@@ -1,7 +1,7 @@
 import { applyD1Migrations, env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import app from '../src/index';
-import { runExpiredStatusCleanup, runMediaCleanup } from '../src/lib/media-cleanup';
+import { runMediaCleanup } from '../src/lib/media-cleanup';
 import type { Env } from '../src/types';
 
 const BASE_URL = 'https://example.test';
@@ -62,8 +62,6 @@ async function clearMediaBucket() {
 
 async function resetDbTables() {
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM status_views'),
-    env.DB.prepare('DELETE FROM statuses'),
     env.DB.prepare('DELETE FROM messages'),
     env.DB.prepare('DELETE FROM group_messages'),
     env.DB.prepare('DELETE FROM group_members'),
@@ -81,34 +79,6 @@ beforeEach(async () => {
 });
 
 describe('daily R2 media and expired status cleanup', () => {
-  it('physically removes expired status media in the frequent expiry sweep, preserving other live references', async () => {
-    const owner = 'status-expiry-owner';
-    const now = Date.now();
-    await seedUser(owner);
-    const expiredKey = `${owner}/expired-now.jpg`;
-    const stillSharedKey = `${owner}/shared.jpg`;
-    const consumedViewOnceKey = `${owner}/consumed-view-once.jpg`;
-    await seedAttachment({ key: expiredKey, uploaderId: owner, createdAtMs: now - 60_000 });
-    await seedAttachment({ key: stillSharedKey, uploaderId: owner, createdAtMs: now - 60_000 });
-    await seedAttachment({ key: consumedViewOnceKey, uploaderId: owner, mediaType: 'view_once_consumed', createdAtMs: now - 60_000 });
-    await env.DB.prepare(
-      `INSERT INTO statuses (id, user_id, content_type, content_url, expires_at) VALUES (?, ?, 'image', ?, ?), (?, ?, 'image', ?, ?)`
-    ).bind(
-      'status-expired-now', owner, `${BASE_URL}/media/file/${expiredKey}`, isoAt(now - 1000),
-      'status-live-shared', owner, `${BASE_URL}/media/file/${stillSharedKey}`, isoAt(now + DAY_MS)
-    ).run();
-    await env.DB.prepare('INSERT INTO messages (id, sender_id, receiver_id, media_url) VALUES (?, ?, ?, ?)')
-      .bind('status-media-live-message', owner, owner, `${BASE_URL}/media/file/${stillSharedKey}`).run();
-
-    expect(await runExpiredStatusCleanup(env, new Date(now))).toBe(1);
-    expect(await env.MEDIA.head(expiredKey)).toBeNull();
-    expect(await env.DB.prepare('SELECT 1 FROM media_attachments WHERE file_path = ?').bind(expiredKey).first()).toBeNull();
-    expect(await env.MEDIA.head(consumedViewOnceKey)).toBeNull();
-    expect(await env.DB.prepare('SELECT 1 FROM media_attachments WHERE file_path = ?').bind(consumedViewOnceKey).first()).toBeNull();
-    expect(await env.MEDIA.head(stillSharedKey)).not.toBeNull();
-    expect(await env.DB.prepare('SELECT 1 FROM statuses WHERE id = ?').bind('status-live-shared').first()).not.toBeNull();
-  });
-
   it('deletes expired statuses, replaced avatars, deleted-message media, abandoned uploads (>24h), and sealed E2EE blobs (>30d) while preserving every live file', async () => {
     const nowMs = Date.UTC(2026, 10, 29, 3, 17, 0);
     const old2d = nowMs - 2 * DAY_MS;
@@ -129,8 +99,7 @@ describe('daily R2 media and expired status cleanup', () => {
     const forwardedKey = `${alice}/forwarded-shared.jpg`;
     const liveGroupKey = `${alice}/gmsg-live.jpg`;
     const deletedGroupKey = `${alice}/gmsg-deleted.jpg`;
-    const liveStatusKey = `${alice}/status-live.jpg`;
-    const expiredStatusKey = `${alice}/status-expired.jpg`;
+    // status removed — no status keys
     const abandonedOldKey = `${alice}/abandoned-old.jpg`;
     const inFlightFreshKey = `${alice}/in-flight-fresh.jpg`;
     const sealedKeepKey = `${alice}/sealed-29d`;
@@ -157,8 +126,6 @@ describe('daily R2 media and expired status cleanup', () => {
       [forwardedKey, old2d],
       [liveGroupKey, old45d],
       [deletedGroupKey, old2d],
-      [liveStatusKey, old2d],
-      [expiredStatusKey, old2d],
       [abandonedOldKey, old2d],
       [inFlightFreshKey, fresh2h],
     ] as const) {
@@ -199,32 +166,12 @@ describe('daily R2 media and expired status cleanup', () => {
       )
       .run();
 
-    // Live & expired statuses + view on expired status.
-    await env.DB.prepare(
-      `INSERT INTO statuses (id, user_id, content_type, content_url, created_at, expires_at) VALUES
-       ('s-live', ?, 'image', ?, ?, ?),
-       ('s-exp', ?, 'image', ?, ?, ?)`
-    )
-      .bind(
-        alice, `${BASE_URL}/media/file/${liveStatusKey}`, isoAt(fresh2h), isoAt(nowMs + 12 * 3_600_000),
-        alice, `${BASE_URL}/media/file/${expiredStatusKey}`, isoAt(old2d), isoAt(nowMs - 3_600_000),
-      )
-      .run();
-    await env.DB.prepare('INSERT INTO status_views (id, status_id, viewer_id) VALUES (?, ?, ?)')
-      .bind('sv-1', 's-exp', bob)
-      .run();
 
     const result = await runMediaCleanup(env, new Date(nowMs));
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.error);
-    expect(result.expiredStatusesDeleted).toBe(1);
-    expect(result.unreferencedDeleted).toBe(7); // replacedAvatar, oldGroupAvatar, deletedDm, deletedGroup, expiredStatus, abandonedOld, sealedDeletedGroup
+    expect(result.unreferencedDeleted).toBe(6); // replacedAvatar, oldGroupAvatar, deletedDm, deletedGroup, abandonedOld, sealedDeletedGroup
     expect(result.expiredSealedDeleted).toBe(1); // sealedExpireKey
-
-    // Expired status + cascaded view removed; live status kept.
-    expect(await env.DB.prepare("SELECT id FROM statuses WHERE id = 's-exp'").first()).toBeNull();
-    expect(await env.DB.prepare("SELECT id FROM status_views WHERE id = 'sv-1'").first()).toBeNull();
-    expect(await env.DB.prepare("SELECT id FROM statuses WHERE id = 's-live'").first()).not.toBeNull();
 
     // Every dead file is gone from BOTH R2 and media_attachments.
     for (const dead of [
@@ -232,7 +179,6 @@ describe('daily R2 media and expired status cleanup', () => {
       oldGroupAvatarKey,
       deletedDmKey,
       deletedGroupKey,
-      expiredStatusKey,
       abandonedOldKey,
       sealedDeletedGroupKey,
       sealedExpireKey,
@@ -252,7 +198,6 @@ describe('daily R2 media and expired status cleanup', () => {
       encodedDmKey,
       forwardedKey,
       liveGroupKey,
-      liveStatusKey,
       inFlightFreshKey,
       sealedKeepKey,
       sealedLiveGroupKey,

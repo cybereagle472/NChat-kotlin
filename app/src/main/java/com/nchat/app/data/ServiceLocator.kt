@@ -52,10 +52,8 @@ import com.nchat.app.data.repository.RemoteChatRepository
 import com.nchat.app.data.repository.RemoteFriendRepository
 import com.nchat.app.data.repository.RemotePreferencesRepository
 import com.nchat.app.data.repository.RemoteProfileRepository
-import com.nchat.app.data.repository.RemoteStatusRepository
 import com.nchat.app.data.repository.AccountOnPhone
 import com.nchat.app.data.repository.RestoreOffer
-import com.nchat.app.data.repository.StatusRepository
 import com.nchat.app.network.ApiClient
 import com.nchat.app.network.ApiException
 import com.nchat.app.network.ApiKeyDirectory
@@ -858,9 +856,6 @@ object ServiceLocator {
             cache = friendCache,
             onUnblocked = { chatRepository.refresh() },
         )
-    }
-    val statusRepository: StatusRepository by lazy {
-        RemoteStatusRepository(api, tokens, socket, appScope, requireContext())
     }
     val callRepository: CallRepository by lazy {
         // The context is only for the media engine (audio routing, camera enumeration) — the

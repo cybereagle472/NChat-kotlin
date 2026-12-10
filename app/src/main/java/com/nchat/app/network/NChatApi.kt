@@ -602,64 +602,6 @@ class NChatApi(private val client: ApiClient) {
         client.post("/groups/$groupId/read")
     }
 
-    // -------------------------------------------------------------- statuses
-
-    suspend fun myStatuses(): StatusesEnvelope = decode(client.get("/status/mine"))
-
-    suspend fun statusFeed(): StatusesEnvelope = decode(client.get("/status/feed"))
-
-    suspend fun createStatus(
-        textContent: String,
-        contentType: String = "text",
-        backgroundColor: String? = null,
-        caption: String? = null,
-        privacy: String = "contacts",
-        contentUrl: String? = null,
-        thumbnailUrl: String? = null,
-        fontStyle: String? = null,
-        durationMs: Long = 0L,
-        audienceIds: List<String> = emptyList(),
-    ): StatusEnvelope = decode(
-        client.post(
-            "/status",
-            body {
-                keepsNoFileKey(textContent, contentUrl, caption)
-                put("content_type", contentType)
-                put("text_content", textContent)
-                put("privacy", privacy)
-                if (audienceIds.isNotEmpty()) putJsonArray("audience_ids") { audienceIds.forEach { add(it) } }
-                if (backgroundColor != null) put("background_color", backgroundColor)
-                if (caption != null) put("caption", caption)
-                if (contentUrl != null) put("content_url", contentUrl)
-                if (thumbnailUrl != null) put("thumbnail_url", thumbnailUrl)
-                // Both columns exist on the row; sending them is what makes a text status keep
-                // its colour and font for everybody who opens it, not just its author.
-                if (fontStyle != null) put("font_style", fontStyle)
-                if (durationMs > 0) put("duration", durationMs)
-            }
-        )
-    )
-
-    suspend fun viewStatus(id: String) {
-        client.post("/status/$id/view")
-    }
-
-    suspend fun statusViews(id: String): ViewsEnvelope = decode(client.get("/status/$id/views"))
-
-    suspend fun deleteStatus(id: String) {
-        client.delete("/status/$id")
-    }
-
-    suspend fun muteStatus(mutedUserId: String) {
-        client.post("/status/mute", body { put("muted_user_id", mutedUserId) })
-    }
-
-    suspend fun unmuteStatus(mutedUserId: String) {
-        client.delete("/status/mute/$mutedUserId")
-    }
-
-    suspend fun mutedStatuses(): MutedEnvelope = decode(client.get("/status/muted"))
-
     // ----------------------------------------------------------------- calls
 
     suspend fun turnCredentials(): IceServersEnvelope = decode(client.get("/calls/turn-credentials"))
@@ -944,18 +886,12 @@ class NChatApi(private val client: ApiClient) {
     }
 
     /** JSON → DTO, with a parse failure written to internal [ApiLog] (not user-visible). */
-    // ── Remaining E2EE surfaces (profile, status, poll, calls SFrame) ──────────
+    // ── Remaining E2EE surfaces (profile, poll, calls SFrame) ──────────
 
     suspend fun distributeProfileKeys(keys: List<GroupKey>) {
         client.post("/e2ee/profile-keys", body { putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
     }
     suspend fun fetchProfileKey(ownerId: String): EnvelopeDto? = try { decode(client.get("/e2ee/profile-keys/$ownerId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
-
-    suspend fun distributeStatusKeys(statusId: String, keys: List<GroupKey>) {
-        client.post("/e2ee/status-keys", body { put("status_id", statusId); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
-    }
-    suspend fun fetchStatusKey(statusId: String): EnvelopeDto? = try { decode(client.get("/e2ee/status-keys/$statusId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
-    suspend fun fetchStatusKeys(statusIds: List<String>): StatusKeysEnvelope = decode(client.post("/e2ee/status-keys/fetch", body { putJsonArray("status_ids") { statusIds.forEach { add(it) } } }))
 
     suspend fun distributePollKeys(pollId: String, keys: List<GroupKey>) {
         client.post("/e2ee/poll-keys", body { put("poll_id", pollId); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
@@ -970,29 +906,6 @@ class NChatApi(private val client: ApiClient) {
         client.post("/e2ee/group-call-keys", body { put("group_call_id", groupCallId); put("kind", kind); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
     }
     suspend fun fetchGroupCallKeys(groupCallId: String, kind: String): CallKeysEnvelope = decode(client.get("/e2ee/group-call-keys/$groupCallId/$kind"))
-
-    suspend fun createE2eeStatus(
-        textContent: String,
-        contentType: String,
-        e2eePayload: String,
-        e2eeKeyId: String,
-        contentUrl: String? = null,
-        thumbnailUrl: String? = null,
-        privacy: String = "contacts",
-        audienceIds: List<String> = emptyList(),
-        durationMs: Long = 0L,
-        backgroundColor: String? = null,
-        fontStyle: String? = null,
-        caption: String? = null,
-    ): StatusEnvelope = decode(client.post("/status", body {
-        put("content_type", contentType); put("text_content", textContent); put("privacy", privacy); put("e2ee_payload", e2eePayload); put("e2ee_key_id", e2eeKeyId)
-        if (contentUrl != null) put("content_url", contentUrl); if (thumbnailUrl != null) put("thumbnail_url", thumbnailUrl)
-        if (durationMs > 0) put("duration", durationMs)
-        if (backgroundColor != null) put("background_color", backgroundColor)
-        if (fontStyle != null) put("font_style", fontStyle)
-        if (caption != null) put("caption", caption)
-        if (audienceIds.isNotEmpty()) putJsonArray("audience_ids") { audienceIds.forEach { add(it) } }
-    }))
 
     suspend fun createE2eePoll(chatType: String, chatId: String, question: String, options: List<String>, allowMultiple: Boolean, e2eeKeyId: String): PollEnvelope = decode(client.post("/polls", body {
         put("chat_type", chatType); put("chat_id", chatId); put("question", question); put("options", kotlinx.serialization.json.JsonArray(options.map { kotlinx.serialization.json.JsonPrimitive(it) })); put("allow_multiple", allowMultiple); put("e2ee_enabled", true); put("e2ee_key_id", e2eeKeyId)

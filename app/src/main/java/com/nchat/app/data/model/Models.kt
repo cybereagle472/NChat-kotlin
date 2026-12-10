@@ -373,56 +373,6 @@ data class Chat(
     val muted: Boolean = false
 )
 
-/** Status (24h story) entry — cached for offline. */
-@Serializable
-@Immutable
-data class StatusUpdate(
-    val id: String,
-    val authorName: String,
-    val avatarEmoji: String? = null,
-    /** Server-hosted profile photo of the author, when they have one. */
-    val avatarUrl: String? = null,
-    /** Author's user id — needed to mute them (`POST /status/mute`). */
-    val authorId: String = "",
-    val caption: String,
-    val timestamp: Long,
-    val viewed: Boolean,
-    val isMine: Boolean = false,
-    /** `text`, `image` or `video`, straight from the server row. */
-    val contentType: String = "text",
-    /** The picture itself, when this is a photo status (`content_url`). */
-    val contentUrl: String? = null,
-    /**
-     * Small preview of a photo/video status (`thumbnail_url`), shown while the full media
-     * arrives. Null for older posts made before thumbnails were sent.
-     */
-    val thumbnailUrl: String? = null,
-    /** How many other people have seen it — only ever non-zero for my own. */
-    val viewCount: Int = 0,
-    /**
-     * When this update stops being visible (`expires_at` on the server row).
-     *
-     * The field has always come down with every status and was thrown away, which is why even
-     * your own status could not say "6 hours left" — the one piece of information a status author
-     * actually wants.
-     */
-    val expiresAt: Long = 0L,
-    /** Text status background, as the hex string the composer chose (`background_color`). */
-    val backgroundColor: String? = null,
-    /** Text status font: `sans`, `serif` or `mono` (`font_style`). */
-    val fontStyle: String? = null,
-    /** Length of a video status in milliseconds, when the author's device sent one. */
-    val durationMs: Long = 0L
-)
-
-/** One person who watched a status (`GET /status/:id/views`). */
-data class StatusViewer(
-    val id: String,
-    val name: String,
-    val avatarUrl: String? = null,
-    val viewedAt: Long = 0L
-)
-
 /**
  * Somebody this account has blocked.
  *

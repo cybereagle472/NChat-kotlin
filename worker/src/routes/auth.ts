@@ -461,8 +461,6 @@ auth.post('/delete-account', requireAuth, async (c) => {
     c.env.DB.prepare('DELETE FROM user_crypto_keys WHERE user_id = ?1').bind(userId),
     c.env.DB.prepare('DELETE FROM one_time_prekeys WHERE user_id = ?1').bind(userId),
     c.env.DB.prepare('DELETE FROM group_sender_keys WHERE sender_id = ?1 OR recipient_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM statuses WHERE user_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM status_views WHERE viewer_id = ?1').bind(userId),
     c.env.DB.prepare('DELETE FROM group_members WHERE user_id = ?1').bind(userId),
     c.env.DB.prepare('DELETE FROM group_call_participants WHERE user_id = ?1').bind(userId),
     c.env.DB.prepare('DELETE FROM presence WHERE user_id = ?1').bind(userId),

@@ -3,17 +3,15 @@ import { localMediaKey } from './media-access';
 import { APP_RELEASE_PREFIX } from '../routes/updates';
 
 /**
- * Daily R2 media & expired-status cleanup — protects Cloudflare's 10 GB R2
+ * Daily R2 media cleanup — protects Cloudflare's 10 GB R2
  * free tier and keeps D1 (and daily backups) lean at $0 cost.
  *
  * Deletion rules (owner-approved 2026-11-29):
- *  1. Expired `statuses` rows (`expires_at <= now`) are removed from D1
- *     (cascades `status_views` and triggers `cleanup_status_media_refs`).
- *  2. Unreferenced non-sealed `media_attachments` (expired status media,
- *     replaced user/group avatars, media from deleted messages/groups, and
+ *  1. Unreferenced non-sealed `media_attachments`
+ *     (replaced user/group avatars, media from deleted messages/groups, and
  *     abandoned uploads) are deleted from R2 + D1 once at least 24 hours old.
- *     Live references are decoded with `localMediaKey()` across all 5 live
- *     tables (`messages`, `group_messages`, `statuses`, `users`, `groups`) so
+ *     Live references are decoded with `localMediaKey()` across live
+ *     tables (`messages`, `group_messages`, `users`, `groups`) so
  *     percent-encoded URLs and forwarded copies are never deleted prematurely.
  *  3. Encrypted E2EE attachments (`media_type = 'sealed'` or `sealed_for_*`)
  *     are deleted from R2 + D1 once older than 30 days (Signal/WhatsApp
@@ -45,7 +43,6 @@ export interface MediaCleanupOptions {
 export type MediaCleanupResult =
   | {
       ok: true;
-      expiredStatusesDeleted: number;
       expiredMessagesDeleted: number;
       unreferencedDeleted: number;
       expiredSealedDeleted: number;
@@ -73,7 +70,7 @@ async function collectLiveReferences(
 ): Promise<{ liveKeys: Set<string>; liveGroupIds: Set<string> }> {
   const liveKeys = new Set<string>();
   const liveGroupIds = new Set<string>();
-  const [dmRows, groupRows, statusRows, userRows, groupTableRows] = await Promise.all([
+  const [dmRows, groupRows, userRows, groupTableRows] = await Promise.all([
     env.DB.prepare(
       `SELECT media_url, thumbnail_url FROM messages
        WHERE is_deleted = 0 AND (media_url IS NOT NULL OR thumbnail_url IS NOT NULL)`
@@ -82,11 +79,6 @@ async function collectLiveReferences(
       `SELECT media_url, thumbnail_url FROM group_messages
        WHERE is_deleted = 0 AND (media_url IS NOT NULL OR thumbnail_url IS NOT NULL)`
     ).all<{ media_url: string | null; thumbnail_url: string | null }>(),
-    env.DB.prepare(
-      `SELECT content_url, thumbnail_url FROM statuses
-       WHERE datetime(expires_at) > datetime(?1)
-         AND (content_url IS NOT NULL OR thumbnail_url IS NOT NULL)`
-    ).bind(nowIso).all<{ content_url: string | null; thumbnail_url: string | null }>(),
     env.DB.prepare(
       `SELECT avatar_url FROM users WHERE avatar_url IS NOT NULL`
     ).all<{ avatar_url: string | null }>(),
@@ -101,10 +93,6 @@ async function collectLiveReferences(
   }
   for (const row of groupRows.results ?? []) {
     addLiveAddress(env, liveKeys, row.media_url);
-    addLiveAddress(env, liveKeys, row.thumbnail_url);
-  }
-  for (const row of statusRows.results ?? []) {
-    addLiveAddress(env, liveKeys, row.content_url);
     addLiveAddress(env, liveKeys, row.thumbnail_url);
   }
   for (const row of userRows.results ?? []) {
@@ -134,7 +122,7 @@ async function deleteAttachmentRows(db: D1Database, filePaths: string[]): Promis
   }
 }
 
-/** Immediately purge media that lost its status reference, while preserving a file still used elsewhere. */
+/** Purge media that lost its reference, while preserving a file still used elsewhere. */
 export async function deleteUnreferencedMediaKeys(env: Env, candidates: Iterable<string>, now: Date = new Date()): Promise<number> {
   const keys = [...new Set(candidates)].filter(Boolean);
   if (!keys.length) return 0;
@@ -144,49 +132,6 @@ export async function deleteUnreferencedMediaKeys(env: Env, candidates: Iterable
   await deleteR2Keys(env.MEDIA, dead);
   await deleteAttachmentRows(env.DB, dead);
   return dead.length;
-}
-
-/** Frequent small sweep: enforce status media's hard 24-hour lifetime without running the full daily R2 orphan scan. */
-export async function runExpiredStatusCleanup(env: Env, now: Date = new Date(), maxDeletes = 500): Promise<number> {
-  const nowIso = now.toISOString();
-  const rows = await env.DB.prepare(
-    `SELECT content_url, thumbnail_url FROM statuses WHERE datetime(expires_at) <= datetime(?1)`
-  ).bind(nowIso).all<{ content_url: string | null; thumbnail_url: string | null }>();
-  const candidates = new Set<string>();
-  for (const row of rows.results ?? []) {
-    for (const address of [row.content_url, row.thumbnail_url]) {
-      const parsed = localMediaKey(env, address);
-      if (parsed.local && parsed.key) candidates.add(parsed.key);
-    }
-  }
-
-  // Mark old untagged status uploads before dropping their status rows. If R2 is
-  // temporarily unavailable, the marker makes the next short sweep retry them.
-  const keys = [...candidates];
-  for (let i = 0; i < keys.length; i += D1_PARAM_CHUNK) {
-    const chunk = keys.slice(i, i + D1_PARAM_CHUNK);
-    const placeholders = chunk.map(() => '?').join(',');
-    await env.DB.prepare(`UPDATE media_attachments SET media_type = 'status' WHERE file_path IN (${placeholders})`)
-      .bind(...chunk).run();
-  }
-  const deletedRows = await env.DB.prepare(
-    `DELETE FROM statuses WHERE datetime(expires_at) <= datetime(?1) RETURNING id`
-  ).bind(nowIso).all<{ id: string }>();
-
-  const { liveKeys } = await collectLiveReferences(env, nowIso);
-  // Consumed view-once assets are tagged and timestamped before any R2 delete.
-  // Include them in this frequent retry sweep so an R2 outage cannot leave an
-  // opened file waiting for the broader daily cleanup pass.
-  const tracked = await env.DB.prepare(
-    "SELECT file_path FROM media_attachments WHERE media_type IN ('status', 'view_once_consumed')"
-  ).all<{ file_path: string }>();
-  for (const row of tracked.results ?? []) candidates.add(row.file_path);
-  const dead = [...candidates].filter((key) => !liveKeys.has(key)).slice(0, Math.max(0, maxDeletes));
-  if (dead.length) {
-    await deleteR2Keys(env.MEDIA, dead);
-    await deleteAttachmentRows(env.DB, dead);
-  }
-  return (deletedRows.results ?? []).length;
 }
 
 export async function runMediaCleanup(
@@ -201,27 +146,7 @@ export async function runMediaCleanup(
     const sealedCutoff = sqliteUtc(nowMs - SEALED_RETENTION_MS);
     let remaining = Math.max(0, options.maxDeletes ?? DEFAULT_MAX_DELETES);
 
-    // Capture media keys before deleting expired status rows so those private R2
-    // objects can be purged immediately rather than waiting for the generic grace window.
-    const expiredStatusRows = await env.DB.prepare(
-      `SELECT content_url, thumbnail_url FROM statuses WHERE datetime(expires_at) <= datetime(?1)`
-    ).bind(nowIso).all<{ content_url: string | null; thumbnail_url: string | null }>();
-    const expiredStatusKeys = new Set<string>();
-    for (const row of expiredStatusRows.results ?? []) {
-      for (const address of [row.content_url, row.thumbnail_url]) {
-        const parsed = localMediaKey(env, address);
-        if (parsed.local && parsed.key) expiredStatusKeys.add(parsed.key);
-      }
-    }
-
-    // 1. Remove expired statuses from D1 (cascades status_views + trusted_media_references).
-    // RETURNING id counts deleted statuses accurately instead of including cascaded child rows.
-    const statusResult = await env.DB.prepare(
-      `DELETE FROM statuses WHERE datetime(expires_at) <= datetime(?1) RETURNING id`
-    ).bind(nowIso).all<{ id: string }>();
-    const expiredStatusesDeleted = (statusResult.results ?? []).length;
-
-    // 1b. Remove expired disappearing messages from D1 so their unreferenced R2 media
+    // 1. Remove expired disappearing messages from D1 so their unreferenced R2 media
     // blobs are reclaimed on the same pass (gracefully skipped pre-migration 0011).
     let expiredMessagesDeleted = 0;
     try {
@@ -235,16 +160,7 @@ export async function runMediaCleanup(
 
     // 2. Gather live references across all active tables before deciding any R2 deletion.
     const { liveKeys, liveGroupIds } = await collectLiveReferences(env, nowIso);
-    const expiredStatusMedia = [...expiredStatusKeys].filter((key) => !liveKeys.has(key)).slice(0, remaining);
-    const expiredStatusMediaDeleted = expiredStatusMedia.length;
-    if (expiredStatusMedia.length) {
-      await deleteR2Keys(env.MEDIA, expiredStatusMedia);
-      await deleteAttachmentRows(env.DB, expiredStatusMedia);
-      for (const key of expiredStatusMedia) liveKeys.delete(key);
-      remaining -= expiredStatusMedia.length;
-    }
-
-    // 3. Inspect tracked media_attachments rows (SELECT * remains compatible pre- and post-migration 0009).
+    // 2. Inspect tracked media_attachments rows (SELECT * remains compatible pre- and post-migration 0009).
     const { results: attachments } = await env.DB.prepare(
       `SELECT *, datetime(created_at) AS created_utc FROM media_attachments`
     ).all<{
@@ -282,22 +198,20 @@ export async function runMediaCleanup(
           unreferencedPaths.push(row.file_path);
           remaining--;
         }
-      } else if (!liveKeys.has(row.file_path) && (row.media_type === 'status' || created <= graceCutoff)) {
-        // Status assets have a hard 24-hour lifetime; once unreferenced they do
-        // not inherit the generic abandoned-upload grace period.
+      } else if (!liveKeys.has(row.file_path) && created <= graceCutoff) {
         unreferencedPaths.push(row.file_path);
         remaining--;
       }
     }
 
-    // 4. Delete dead tracked files: R2 first (idempotent), then D1 rows.
+    // 3. Delete dead tracked files: R2 first (idempotent), then D1 rows.
     const trackedToDelete = [...expiredSealedPaths, ...unreferencedPaths];
     if (trackedToDelete.length > 0) {
       await deleteR2Keys(env.MEDIA, trackedToDelete);
       await deleteAttachmentRows(env.DB, trackedToDelete);
     }
 
-    // 5. Sweep untracked R2 ghosts older than 24h (e.g. crashed uploads before D1 insert).
+    // 4. Sweep untracked R2 ghosts older than 24h (e.g. crashed uploads before D1 insert).
     const ghostKeys: string[] = [];
     if (remaining > 0) {
       let cursor: string | undefined;
@@ -324,9 +238,8 @@ export async function runMediaCleanup(
 
     return {
       ok: true,
-      expiredStatusesDeleted,
       expiredMessagesDeleted,
-      unreferencedDeleted: unreferencedPaths.length + expiredStatusMediaDeleted,
+      unreferencedDeleted: unreferencedPaths.length,
       expiredSealedDeleted: expiredSealedPaths.length,
       r2GhostsDeleted: ghostKeys.length,
     };
