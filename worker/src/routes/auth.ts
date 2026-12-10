@@ -9,6 +9,7 @@ import { clientAddressBucket, consumeLimit } from '../lib/rate-limit';
 import { decodeExact, SPKI_BYTES } from '../lib/input';
 import { withdrawIdentityKey } from '../lib/keys';
 import { localMediaKey } from '../lib/media-access';
+import { deleteUnreferencedMediaKeys } from '../lib/media-cleanup';
 
 const auth = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -416,17 +417,33 @@ auth.post('/delete-account', requireAuth, async (c) => {
     }
   }
 
-  // Collect R2 keys owned by this user before removing media_attachments rows.
-  const { results: uploads } = await c.env.DB.prepare('SELECT file_path FROM media_attachments WHERE uploader_id = ?')
-    .bind(userId)
-    .all<{ file_path: string }>();
-  const r2KeysToDelete = Array.from(
-    new Set(
-      (uploads ?? [])
-        .map((r) => r.file_path)
-        .filter((k) => k && !preservedMediaKeys.has(k))
-    )
-  );
+  // Collect candidate R2 keys before the tombstone batch; liveness is decided
+  // AFTER own statuses, avatar and solo groups are gone, and media_attachments
+  // provenance is kept for anything a surviving chat, group or friend still reads.
+  const candidateKeys = new Set<string>();
+  const addCandidate = (address: unknown) => {
+    const key = localMediaKey(c.env, address).key;
+    if (key) candidateKeys.add(key);
+  };
+  addCandidate(user.avatar_url);
+  const [{ results: uploads }, { results: ownStatuses }, sealedToUser] = await Promise.all([
+    c.env.DB.prepare('SELECT file_path FROM media_attachments WHERE uploader_id = ?')
+      .bind(userId)
+      .all<{ file_path: string }>(),
+    c.env.DB.prepare('SELECT content_url, thumbnail_url FROM statuses WHERE user_id = ?')
+      .bind(userId)
+      .all<{ content_url: string | null; thumbnail_url: string | null }>(),
+    c.env.DB.prepare('SELECT file_path FROM media_attachments WHERE sealed_for_user = ?')
+      .bind(userId)
+      .all<{ file_path: string }>()
+      .catch(() => ({ results: [] as Array<{ file_path: string }> })),
+  ]);
+  for (const r of uploads ?? []) if (r.file_path && !preservedMediaKeys.has(r.file_path)) candidateKeys.add(r.file_path);
+  for (const r of sealedToUser.results ?? []) if (r.file_path) candidateKeys.add(r.file_path);
+  for (const r of ownStatuses ?? []) {
+    addCandidate(r.content_url);
+    addCandidate(r.thumbnail_url);
+  }
 
   /*
    * Deletion is a tombstone, not an erasure of other people's history (owner, 2026-12-03).
@@ -467,7 +484,6 @@ auth.post('/delete-account', requireAuth, async (c) => {
     c.env.DB.prepare('DELETE FROM group_call_participants WHERE user_id = ?1').bind(userId),
     c.env.DB.prepare('DELETE FROM presence WHERE user_id = ?1').bind(userId),
     c.env.DB.prepare('UPDATE notifications SET actor_id = NULL WHERE actor_id = ?1').bind(userId),
-    c.env.DB.prepare('DELETE FROM media_attachments WHERE uploader_id = ?1').bind(userId),
 
     // The row itself: a tombstone with nothing personal left in it. `email` is unique and not
     // null, so it gets a value nobody can sign in with; the password hash is replaced by one
@@ -481,11 +497,14 @@ auth.post('/delete-account', requireAuth, async (c) => {
 
   await c.env.DB.batch(statements);
 
-  // Best-effort cleanup of R2 blobs now that DB ownership is gone.
-  for (let i = 0; i < r2KeysToDelete.length; i += 100) {
-    const chunk = r2KeysToDelete.slice(i, i + 100);
-    await Promise.allSettled([c.env.MEDIA.delete(chunk)]);
-  }
+  // Best-effort exact cleanup now that own statuses/avatar/solo groups are gone:
+  // deletes unattached uploads, status-only media and dead-audience sealed blobs;
+  // keeps chat-attached media and blobs sealed for surviving friends/groups.
+  // Anything left behind on an R2/liveness error is retried by scheduled cleanup.
+  await deleteUnreferencedMediaKeys(c.env, candidateKeys).catch((err) => {
+    console.error('[auth] post-tombstone media cleanup deferred:', String(err).slice(0, 200));
+    return 0;
+  });
 
   return c.json({ success: true });
 });

@@ -1,7 +1,7 @@
-import { applyD1Migrations, env } from 'cloudflare:test';
+import { applyD1Migrations, env, SELF } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import app from '../src/index';
-import { runExpiredStatusCleanup, runMediaCleanup } from '../src/lib/media-cleanup';
+import { deleteUnreferencedMediaKeys, runExpiredStatusCleanup, runMediaCleanup } from '../src/lib/media-cleanup';
 import type { Env } from '../src/types';
 
 const BASE_URL = 'https://example.test';
@@ -324,5 +324,219 @@ describe('daily R2 media and expired status cleanup', () => {
     } as unknown as Env;
     await scheduled({ cron: '17 3 * * *' } as ScheduledController, brokenMediaEnv);
     expect(await env.BACKUPS.get('latest.sql.gz.enc')).not.toBeNull();
+  });
+});
+
+describe('WP-02 upload rollback, uploader delete guard and candidate-scoped liveness', () => {
+  const ip = () => `2001:db8:${crypto.randomUUID().slice(0, 4)}::1`;
+
+  async function apiSignup(label: string) {
+    const res = await SELF.fetch('https://example.test/auth/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({ email: `${label}-${crypto.randomUUID()}@example.test`, password: 'password123', full_name: label }),
+    });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as { user: { id: string }; access_token: string };
+    return { id: body.user.id, token: body.access_token };
+  }
+
+  function instrumentedEnv(opts: {
+    recorded?: string[];
+    failRun?: RegExp;
+    failRunMessage?: string;
+    failSelect?: RegExp;
+  }): Env {
+    const real = new WeakMap<object, D1PreparedStatement>();
+    const wrap = (stmt: D1PreparedStatement, sql: string): D1PreparedStatement => {
+      const w: Partial<D1PreparedStatement> = {
+        bind: (...args: unknown[]) => {
+          const bound = stmt.bind(...args);
+          const next = wrap(bound, sql);
+          real.set(next, bound);
+          return next;
+        },
+        run: async () => {
+          opts.recorded?.push(sql);
+          if (opts.failRun?.test(sql)) throw new Error(opts.failRunMessage ?? 'injected D1 write failure');
+          return (real.get(w as object) ?? stmt).run();
+        },
+        all: async <T = unknown>() => {
+          opts.recorded?.push(sql);
+          if (opts.failSelect?.test(sql)) throw new Error('injected liveness read failure');
+          return (real.get(w as object) ?? stmt).all<T>();
+        },
+        first: async <T = unknown>(col?: string) => {
+          opts.recorded?.push(sql);
+          if (opts.failSelect?.test(sql)) throw new Error('injected liveness read failure');
+          const s = real.get(w as object) ?? stmt;
+          return (col === undefined ? s.first<T>() : s.first<T>(col)) as Promise<T>;
+        },
+        raw: <T = unknown>() => (real.get(w as object) ?? stmt).raw<T>(),
+      };
+      real.set(w as object, stmt);
+      return w as D1PreparedStatement;
+    };
+    return {
+      ...env,
+      DB: {
+        prepare: (sql: string) => wrap(env.DB.prepare(sql), sql),
+        batch: (stmts: D1PreparedStatement[]) => env.DB.batch(stmts.map((s) => real.get(s) ?? s)),
+        exec: (sql: string) => env.DB.exec(sql),
+        dump: () => env.DB.dump(),
+      },
+    } as unknown as Env;
+  }
+
+  const UNFILTERED_DM_SCAN = /SELECT media_url, thumbnail_url FROM messages\s+WHERE is_deleted = 0 AND \(media_url IS NOT NULL OR thumbnail_url IS NOT NULL\)/;
+
+  it('deletes the R2 object when the D1 attachment insert fails (plain and sealed)', async () => {
+    const [alice, bob] = await Promise.all([apiSignup('rollback-a'), apiSignup('rollback-b')]);
+    await env.DB.prepare('INSERT INTO friendships (id, user1_id, user2_id) VALUES (?, ?, ?)')
+      .bind(crypto.randomUUID(), alice.id, bob.id).run();
+
+    const plain = new FormData();
+    plain.set('file', new File(['plain-bytes'], 'plain.txt', { type: 'text/plain' }));
+    const plainRes = await app.request('https://example.test/media/upload', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${alice.token}`, 'CF-Connecting-IP': ip() },
+      body: plain,
+    }, instrumentedEnv({ failRun: /INSERT INTO media_attachments/i }));
+    expect(plainRes.status).toBeGreaterThanOrEqual(500);
+    expect((await env.MEDIA.list()).objects).toEqual([]);
+
+    const sealed = new FormData();
+    sealed.set('file', new File(['cipher-bytes'], 'secret.bin', { type: 'application/octet-stream' }));
+    sealed.set('sealed_for_user', bob.id);
+    const sealedRes = await app.request('https://example.test/media/upload', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${alice.token}`, 'CF-Connecting-IP': ip() },
+      body: sealed,
+    }, instrumentedEnv({ failRun: /INSERT INTO media_attachments/i }));
+    expect(sealedRes.status).toBeGreaterThanOrEqual(500);
+    expect((await env.MEDIA.list()).objects).toEqual([]);
+
+    const unmigrated = new FormData();
+    unmigrated.set('file', new File(['cipher-bytes'], 'secret.bin', { type: 'application/octet-stream' }));
+    unmigrated.set('sealed_for_user', bob.id);
+    const unmigratedRes = await app.request('https://example.test/media/upload', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${alice.token}`, 'CF-Connecting-IP': ip() },
+      body: unmigrated,
+    }, instrumentedEnv({ failRun: /sealed_for_user/, failRunMessage: 'D1_ERROR: no such column: sealed_for_user' }));
+    expect(unmigratedRes.status).toBe(501);
+    expect((await env.MEDIA.list()).objects).toEqual([]);
+  });
+
+  it('refuses uploader file delete while a live message uses it (409), deletes unused uploads, and fails closed on liveness errors', async () => {
+    const [alice, bob] = await Promise.all([apiSignup('del-a'), apiSignup('del-b')]);
+    await env.DB.prepare('INSERT INTO friendships (id, user1_id, user2_id) VALUES (?, ?, ?)')
+      .bind(crypto.randomUUID(), alice.id, bob.id).run();
+    const upload = async (bytes: string) => {
+      const form = new FormData();
+      form.set('file', new File([bytes], 'pic.jpg', { type: 'image/jpeg' }));
+      const res = await SELF.fetch('https://example.test/media/upload', {
+        method: 'POST', headers: { Authorization: `Bearer ${alice.token}`, 'CF-Connecting-IP': ip() }, body: form,
+      });
+      expect(res.status).toBe(201);
+      return (await res.json()) as { key: string; url: string };
+    };
+
+    const shared = await upload('shared-photo');
+    const sent = await SELF.fetch('https://example.test/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${alice.token}`, 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({ receiver_id: bob.id, type: 'image', content: '', media_url: shared.url }),
+    });
+    expect(sent.status).toBe(201);
+
+    const refused = await SELF.fetch(`https://example.test/media/file/${shared.key}`, {
+      method: 'DELETE', headers: { Authorization: `Bearer ${alice.token}`, 'CF-Connecting-IP': ip() },
+    });
+    expect(refused.status).toBe(409);
+    expect(await env.MEDIA.head(shared.key)).not.toBeNull();
+    const bobRead = await SELF.fetch(`https://example.test/media/file/${shared.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(bobRead.status).toBe(200);
+    await bobRead.arrayBuffer();
+
+    const spare = await upload('unused-upload');
+    const brokenDelete = await app.request(`https://example.test/media/file/${spare.key}`, {
+      method: 'DELETE', headers: { Authorization: `Bearer ${alice.token}`, 'CF-Connecting-IP': ip() },
+    }, instrumentedEnv({ failSelect: /FROM messages[\s\S]*instr/i }));
+    expect(brokenDelete.status).toBe(503);
+    expect(await env.MEDIA.head(spare.key)).not.toBeNull();
+
+    const okDelete = await SELF.fetch(`https://example.test/media/file/${spare.key}`, {
+      method: 'DELETE', headers: { Authorization: `Bearer ${alice.token}`, 'CF-Connecting-IP': ip() },
+    });
+    expect(okDelete.status).toBe(200);
+    expect(await env.MEDIA.head(spare.key)).toBeNull();
+  });
+
+  it('checks only candidate keys (no full-table scans), decodes percent-encoded URLs, keeps sealed blobs, and fails closed', async () => {
+    const now = Date.now();
+    const owner = 'cand-owner';
+    const friend = 'cand-friend';
+    await seedUser(owner);
+    await seedUser(friend);
+    const deadKey = `${owner}/dead.jpg`;
+    const liveKey = `${owner}/live.jpg`;
+    const encodedKey = `${owner}/has space.jpg`;
+    const sealedKey = `${owner}/sealed`;
+    const failClosedKey = `${owner}/fail-closed.jpg`;
+    for (const [key, mediaType, sealedForUser] of [
+      [deadKey, 'image', null],
+      [liveKey, 'image', null],
+      [encodedKey, 'image', null],
+      [sealedKey, 'sealed', friend],
+      [failClosedKey, 'image', null],
+    ] as const) {
+      await seedAttachment({ key, uploaderId: owner, mediaType, sealedForUser, createdAtMs: now - 60_000 });
+    }
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO messages (id, sender_id, receiver_id, media_url) VALUES (?, ?, ?, ?)')
+        .bind('m-live', owner, friend, `${BASE_URL}/media/file/${liveKey}`),
+      env.DB.prepare('INSERT INTO messages (id, sender_id, receiver_id, media_url) VALUES (?, ?, ?, ?)')
+        .bind('m-enc', owner, friend, `${BASE_URL}/media/file/${owner}/has%20space.jpg`),
+    ]);
+
+    const recorded: string[] = [];
+    const removed = await deleteUnreferencedMediaKeys(
+      instrumentedEnv({ recorded }),
+      [deadKey, liveKey, encodedKey, sealedKey],
+      new Date(now)
+    );
+    expect(removed).toBe(1);
+    expect(await env.MEDIA.head(deadKey)).toBeNull();
+    expect(await env.MEDIA.head(liveKey)).not.toBeNull();
+    expect(await env.MEDIA.head(encodedKey)).not.toBeNull();
+    expect(await env.MEDIA.head(sealedKey)).not.toBeNull();
+    expect(recorded.filter((sql) => UNFILTERED_DM_SCAN.test(sql))).toEqual([]);
+
+    const broken = instrumentedEnv({ failSelect: /FROM messages[\s\S]*instr/i });
+    const failedResult = await deleteUnreferencedMediaKeys(broken, [failClosedKey], new Date(now)).catch(() => -1);
+    expect(failedResult === 0 || failedResult === -1).toBe(true);
+    expect(await env.MEDIA.head(failClosedKey)).not.toBeNull();
+    expect(await env.DB.prepare('SELECT 1 FROM media_attachments WHERE file_path = ?').bind(failClosedKey).first()).not.toBeNull();
+
+    const expShared = `${owner}/exp-shared.jpg`;
+    const expOnly = `${owner}/exp-only.jpg`;
+    await seedAttachment({ key: expShared, uploaderId: owner, createdAtMs: now - 60_000 });
+    await seedAttachment({ key: expOnly, uploaderId: owner, createdAtMs: now - 60_000 });
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO statuses (id, user_id, content_type, content_url, expires_at)
+        VALUES ('sx-1', ?, 'image', ?, ?), ('sx-2', ?, 'image', ?, ?)`)
+        .bind(owner, `${BASE_URL}/media/file/${expShared}`, isoAt(now - 1000), owner, `${BASE_URL}/media/file/${expOnly}`, isoAt(now - 1000)),
+      env.DB.prepare('INSERT INTO messages (id, sender_id, receiver_id, media_url) VALUES (?, ?, ?, ?)')
+        .bind('m-exp-shared', owner, friend, `${BASE_URL}/media/file/${expShared}`),
+    ]);
+    const sweepSql: string[] = [];
+    expect(await runExpiredStatusCleanup(instrumentedEnv({ recorded: sweepSql }), new Date(now))).toBe(2);
+    expect(await env.MEDIA.head(expOnly)).toBeNull();
+    expect(await env.MEDIA.head(failClosedKey)).not.toBeNull();
+    expect(await env.MEDIA.head(expShared)).not.toBeNull();
+    expect(sweepSql.filter((sql) => UNFILTERED_DM_SCAN.test(sql))).toEqual([]);
   });
 });

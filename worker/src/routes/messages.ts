@@ -2,7 +2,8 @@ import { Hono } from 'hono';
 import type { Env, Variables } from '../types';
 import { requireAuth } from '../middleware/auth';
 import { limitSend } from '../middleware/rate-limit';
-import { attachmentProofs, attachmentProofGuard, localMediaKey, writeWithMediaReferences } from '../lib/media-access';
+import { attachmentProofs, attachmentProofGuard, consumeViewOnceStatements, localMediaKey, writeWithMediaReferences } from '../lib/media-access';
+import { deleteUnreferencedMediaKeys } from '../lib/media-cleanup';
 import { decodeExact, exceedsTextLimits, DIRECT_MESSAGE_TYPES, SEALED_CONTENT_BYTES, SPKI_BYTES, TEXT_CONTENT_BYTES } from '../lib/input';
 import { mayMessage } from '../lib/contacts';
 import { registeredIdentityKey } from '../lib/keys';
@@ -475,12 +476,11 @@ messages.post('/:id/view-once', async (c) => {
        SET viewed_at = ?1, media_url = NULL, thumbnail_url = NULL, content = ''
        WHERE id = ?2 AND receiver_id = ?3 AND view_once = 1 AND viewed_at IS NULL`
     ).bind(viewedAt, id, userId);
-    const revoke = [...candidateKeys].map((key) => c.env.DB.prepare(
-      `UPDATE media_attachments SET media_type = 'view_once_consumed', sealed_for_user = NULL,
-         sealed_for_group = NULL, created_at = '2000-01-01 00:00:00'
-       WHERE file_path = ?1 AND EXISTS (SELECT 1 FROM messages WHERE id = ?2 AND viewed_at = ?3)`
-    ).bind(key, id, viewedAt));
-    const results = await c.env.DB.batch([claim, ...revoke]);
+    const dropTrust = c.env.DB.prepare(
+      "DELETE FROM trusted_media_references WHERE kind = 'message' AND reference_id = ?1"
+    ).bind(id);
+    const revoke = consumeViewOnceStatements(c.env, candidateKeys, id, viewedAt);
+    const results = await c.env.DB.batch([claim, dropTrust, ...revoke]);
     if (!results[0].meta.changes) {
       return c.json({ error: 'This view-once media has already been opened' }, 410);
     }
@@ -491,18 +491,12 @@ messages.post('/:id/view-once', async (c) => {
     throw err;
   }
 
-  // Clean up R2 blobs if no other live row references them.
-  for (const key of candidateKeys) {
-    await c.env.DB.prepare('DELETE FROM media_references WHERE owner_type = ? AND owner_id = ? AND file_path = ?')
-      .bind('message', id, key).run().catch(() => undefined);
-    const stillUsed = await c.env.DB.prepare(
-      'SELECT 1 FROM media_references WHERE file_path = ? LIMIT 1'
-    ).bind(key).first().catch(() => null);
-    if (!stillUsed) {
-      await c.env.MEDIA.delete(key).catch(() => undefined);
-      await c.env.DB.prepare('DELETE FROM media_attachments WHERE file_path = ?').bind(key).run().catch(() => undefined);
-    }
-  }
+  // Exact candidate-scoped R2 cleanup. If liveness cannot be read right now,
+  // fail closed: keep the bytes and let the frequent/daily sweep retry.
+  await deleteUnreferencedMediaKeys(c.env, candidateKeys).catch((err) => {
+    console.error('[messages] view-once liveness check failed; keeping R2 bytes:', String(err).slice(0, 200));
+    return 0;
+  });
 
   await broadcastToParticipants(c.env, row.sender_id, row.receiver_id, {
     type: 'message:view-once-opened',
