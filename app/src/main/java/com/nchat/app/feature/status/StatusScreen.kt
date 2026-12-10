@@ -75,6 +75,9 @@ import com.nchat.app.data.model.StatusViewer
 import com.nchat.app.data.repository.StatusPost
 import com.nchat.app.ui.components.NcHeaderAction
 import com.nchat.app.ui.components.NcTabHeader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private sealed class StatusFlow {
     data object None : StatusFlow()
@@ -84,9 +87,6 @@ private sealed class StatusFlow {
     data class PhotoPreview(val url: String) : StatusFlow()
     data class VideoPreview(val url: String) : StatusFlow()
 }
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * The Status tab.
@@ -183,29 +183,68 @@ fun StatusScreen(
                 return@Box
             }
             is StatusFlow.Gallery -> {
-                // Demo items from recent statuses + placeholders
-                val demo = remember(statuses) {
-                    statuses.filter { !it.contentUrl.isNullOrBlank() }.take(12).map {
+                // Real data only — no demo picsum. If user has no media statuses yet, show empty; user picks via system picker from bottom sheet instead.
+                val realItems = remember(statuses) {
+                    statuses.filter { !it.contentUrl.isNullOrBlank() }.take(24).map {
                         GalleryItem(it.contentUrl!!, it.contentType == "video", it.durationMs.let { d -> if (d>0) "%d:%02d".format(d/60000, (d/1000)%60) else null })
-                    }.ifEmpty { List(12) { GalleryItem("https://picsum.photos/200/200?${it}") } }
+                    }
                 }
-                GalleryPickerScreen(items = demo, onClose = { flow = StatusFlow.None }, onConfirm = { picks ->
-                    // Open preview of first pick
+                GalleryPickerScreen(items = realItems, onClose = { flow = StatusFlow.None }, onConfirm = { picks ->
                     val first = picks.firstOrNull() ?: return@GalleryPickerScreen
                     flow = if (first.isVideo) StatusFlow.VideoPreview(first.uri) else StatusFlow.PhotoPreview(first.uri)
                 })
                 return@Box
             }
             is StatusFlow.PhotoPreview -> {
+                val context = LocalContext.current
+                val scope = rememberCoroutineScope()
                 PhotoPreviewScreen(photoUrl = f.url, onClose = { flow = StatusFlow.None }, onSend = { caption ->
-                    // For demo, create media from url bytes would be real; keep stub
-                    flow = StatusFlow.None
-                    NcToaster.show("Photo status queued")
+                    // Fully wired like WhatsApp: read Uri bytes → uploadMedia → createStatus with content_url
+                    val uri = runCatching { android.net.Uri.parse(f.url) }.getOrNull()
+                    if (uri == null || f.url.startsWith("http")) {
+                        // Remote URL demo fallback — cannot upload, just inform
+                        flow = StatusFlow.None
+                        NcToaster.show("Pick a fresh photo from Gallery to post")
+                        return@PhotoPreviewScreen
+                    }
+                    scope.launch {
+                        val bytes = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                                val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
+                                // Use MediaPreparer for compression like chat photos
+                                val prepared = MediaPreparer.prepare(context, uri, "status.jpg")
+                                Triple(prepared?.bytes ?: raw, prepared?.mimeType ?: mime, prepared?.fileName ?: "status.jpg")
+                            }.getOrNull()
+                        }
+                        if (bytes == null) { NcToaster.show("Couldn't read this photo"); return@launch }
+                        onCreateMedia(bytes.first, bytes.second, "image", caption, bytes.third, 0L, "contacts", emptyList())
+                        flow = StatusFlow.None
+                    }
                 })
                 return@Box
             }
             is StatusFlow.VideoPreview -> {
-                VideoPreviewScreen(videoUrl = f.url, onClose = { flow = StatusFlow.None }, onSend = { flow = StatusFlow.None })
+                val context = LocalContext.current
+                val scope = rememberCoroutineScope()
+                VideoPreviewScreen(videoUrl = f.url, onClose = { flow = StatusFlow.None }, onSend = { caption ->
+                    val uri = runCatching { android.net.Uri.parse(f.url) }.getOrNull()
+                    if (uri == null || f.url.startsWith("http")) { flow = StatusFlow.None; NcToaster.show("Pick a fresh video from Gallery"); return@VideoPreviewScreen }
+                    scope.launch {
+                        val data = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val mime = context.contentResolver.getType(uri) ?: "video/mp4"
+                                val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
+                                if (raw.size > 48 * 1024 * 1024) return@withContext null
+                                Triple(raw, mime, "status.mp4")
+                            }.getOrNull()
+                        }
+                        if (data == null) { NcToaster.show("Video too large (max 48 MB)"); return@launch }
+                        val duration = withContext(Dispatchers.IO) { runCatching { val r = android.media.MediaMetadataRetriever(); r.setDataSource(context, uri); val d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L; r.release(); d }.getOrDefault(0L) }
+                        onCreateMedia(data.first, data.second, "video", caption, data.third, duration, "contacts", emptyList())
+                        flow = StatusFlow.None
+                    }
+                })
                 return@Box
             }
             StatusFlow.None -> Unit
@@ -239,12 +278,30 @@ fun StatusScreen(
                 contentPadding = PaddingValues(NcSpace.md),
                 verticalArrangement = Arrangement.spacedBy(NcSpace.sm)
             ) {
+                var showMyDeleteConfirm by remember { mutableStateOf(false) }
+                if (showMyDeleteConfirm && mine.isNotEmpty()) {
+                    AlertDialog(
+                        onDismissRequest = { showMyDeleteConfirm = false },
+                        title = { Text("Delete status?") },
+                        text = { Text("Delete your status update? This will delete it for everyone and cannot be undone. (${mine.size} ${if (mine.size==1) "update" else "updates"})") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                // Delete like WhatsApp: delete each mine status one by one (usually latest)
+                                mine.forEach { onDeleteStatus(it.id) }
+                                showMyDeleteConfirm = false
+                                NcToaster.show("Status deleted")
+                            }) { Text("Delete", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold) }
+                        },
+                        dismissButton = { TextButton(onClick = { showMyDeleteConfirm = false }) { Text("Cancel") } }
+                    )
+                }
                 item(key = "my-status") {
                     MyStatusRow(
                         items = mine,
                         avatarUrl = mine.lastOrNull()?.avatarUrl ?: myAvatarUrl,
                         onOpen = { if (mine.isEmpty()) openTextEditor() else openRun(mine) },
-                        onAdd = { openTextEditor() }
+                        onAdd = { openTextEditor() },
+                        onDelete = if (mine.isNotEmpty()) { { showMyDeleteConfirm = true } } else null
                     )
                 }
 
@@ -417,6 +474,7 @@ private fun MyStatusRow(
     avatarUrl: String?,
     onOpen: () -> Unit,
     onAdd: () -> Unit,
+    onDelete: (() -> Unit)? = null,
 ) {
     val extra = NcTheme.extra
     val newest = items.lastOrNull()
@@ -475,7 +533,13 @@ private fun MyStatusRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        // Eye icon removed per spec — view count now inside viewer only (WhatsApp-style)
+        // Eye icon removed — view count only inside viewer like WhatsApp. Delete icon added for any-time delete.
+        if (onDelete != null && items.isNotEmpty()) {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(Color(0x1AFF0000)).clickable { onDelete() },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Rounded.Close, "Delete status", tint = Color(0xFFDC2626), modifier = Modifier.size(16.dp)) }
+        }
     }
 }
 

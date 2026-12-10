@@ -380,16 +380,29 @@ fun StatusViewer(
                 }
             }
 
+            var showDeleteConfirm by remember(current.id) { mutableStateOf(false) }
+            if (showDeleteConfirm) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showDeleteConfirm = false },
+                    title = { Text("Delete status?") },
+                    text = { Text("This will permanently delete this status update for everyone. This cannot be undone.", color = Color(0xFF64748B)) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showDeleteConfirm = false
+                            onDelete(current)
+                            onClose()
+                        }) { Text("Delete", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold) }
+                    },
+                    dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } }
+                )
+            }
             if (current.isMine) {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.25f))
-                        .clickable {
-                            onDelete(current)
-                            onClose()
-                        },
+                        .clickable { showDeleteConfirm = true },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
