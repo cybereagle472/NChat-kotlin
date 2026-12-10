@@ -1,21 +1,21 @@
-run 48504168824, attempt 1, Android API 34 — the step with the emulator: skipped
+run 48504629728, attempt 1, Android API 34 — the step with the emulator: skipped
 0 tests, 0 failed, 0 skipped on Android API 34
 
 --- device-build.log
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:281:44 @Composable invocations can only happen from the context of a @Composable function
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:283:21 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:276:44 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:278:21 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:390:25 Unresolved reference: TextButton
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:394:30 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:396:39 Unresolved reference: TextButton
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:396:93 @Composable invocations can only happen from the context of a @Composable function
+> Task :app:compileDebugKotlin FAILED
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:276:44 @Composable invocations can only happen from the context of a @Composable function
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:278:21 @Composable invocations can only happen from the context of a @Composable function
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:390:25 Unresolved reference: TextButton
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:394:30 @Composable invocations can only happen from the context of a @Composable function
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:396:39 Unresolved reference: TextButton
 e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:396:93 @Composable invocations can only happen from the context of a @Composable function
 > Task :app:compileSmokeKotlin FAILED
-> Task :app:compileDebugKotlin FAILED
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:281:44 @Composable invocations can only happen from the context of a @Composable function
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:283:21 @Composable invocations can only happen from the context of a @Composable function
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:390:25 Unresolved reference: TextButton
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:394:30 @Composable invocations can only happen from the context of a @Composable function
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:396:39 Unresolved reference: TextButton
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:396:93 @Composable invocations can only happen from the context of a @Composable function
 FAILURE: Build completed with 2 failures.
 * What went wrong:
 * What went wrong:
@@ -140,7 +140,7 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 ==============================================================================
 
 BUILD FAILED in 1m 7s
-79 actionable tasks: 37 executed, 42 from cache
+79 actionable tasks: 32 executed, 47 from cache
 
 --- still running on the build machine when this was written
-   2850      55 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
+   2677      56 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
