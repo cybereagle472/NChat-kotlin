@@ -1,4 +1,4 @@
-run: 48595969195
+run: 48600425861
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -9,7 +9,7 @@ Warning: SDK processing. This version only understands SDK XML versions up to 3 
 > Task :app:checkKotlinGradlePluginConfigurationErrors
 > Task :app:preBuild UP-TO-DATE
 > Task :app:preDebugBuild UP-TO-DATE
-> Task :app:generateDebugBuildConfig FROM-CACHE
+> Task :app:generateDebugBuildConfig
 > Task :app:generateDebugResValues FROM-CACHE
 > Task :app:checkDebugAarMetadata
 > Task :app:mapDebugSourceSetPaths
@@ -19,82 +19,44 @@ Warning: SDK processing. This version only understands SDK XML versions up to 3 
 > Task :app:parseDebugLocalResources FROM-CACHE
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug FROM-CACHE
-> Task :app:processDebugMainManifest FROM-CACHE
-> Task :app:processDebugManifest FROM-CACHE
-> Task :app:processDebugManifestForPackage FROM-CACHE
-> Task :app:processDebugResources FROM-CACHE
-> Task :app:compileDebugKotlin FROM-CACHE
+> Task :app:processDebugMainManifest
+> Task :app:processDebugManifest
 > Task :app:javaPreCompileDebug FROM-CACHE
-> Task :app:compileDebugJavaWithJavac FROM-CACHE
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:javaPreCompileDebugUnitTest FROM-CACHE
-> Task :app:processDebugJavaRes
-> Task :app:bundleDebugClassesToCompileJar
-> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:processDebugManifestForPackage
+> Task :app:processDebugResources
+> Task :app:compileDebugKotlin
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/CameraCaptureScreen.kt:106:13 Type mismatch: inferred type is Bitmap? but Boolean was expected
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/CameraCaptureScreen.kt:274:26 This foundation API is experimental and is likely to change or be removed in the future.
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:147:22 Unresolved reference: LocalContext
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:298:94 Unresolved reference: it
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:324:103 Unresolved reference: it
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:326:43 Overload resolution ambiguity: 
+public inline fun <T> Array<out TypeVariable(T)>.isEmpty(): Boolean defined in kotlin.collections
+public inline fun BooleanArray.isEmpty(): Boolean defined in kotlin.collections
+public inline fun ByteArray.isEmpty(): Boolean defined in kotlin.collections
+public inline fun CharArray.isEmpty(): Boolean defined in kotlin.collections
+public inline fun CharSequence.isEmpty(): Boolean defined in kotlin.text
+public inline fun DoubleArray.isEmpty(): Boolean defined in kotlin.collections
+public inline fun FloatArray.isEmpty(): Boolean defined in kotlin.collections
+public inline fun IntArray.isEmpty(): Boolean defined in kotlin.collections
+public inline fun LongArray.isEmpty(): Boolean defined in kotlin.collections
+public inline fun ShortArray.isEmpty(): Boolean defined in kotlin.collections
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:326:62 Function invocation 'size(...)' expected
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:326:62 None of the following functions can be called with the arguments supplied: 
+public fun Modifier.size(size: Dp): Modifier defined in androidx.compose.foundation.layout
+public fun Modifier.size(width: Dp, height: Dp): Modifier defined in androidx.compose.foundation.layout
+public fun Modifier.size(size: DpSize): Modifier defined in androidx.compose.foundation.layout
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:331:101 Unresolved reference: it
 
-> Task :app:compileDebugUnitTestKotlin FAILED
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:27:21 Unresolved reference: sanitizeStatusPicks
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:33:33 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:38:21 Unresolved reference: StatusTrim
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:44:20 Unresolved reference: StatusTrim
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:45:22 Unresolved reference: STATUS_VIDEO_MAX_MS
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:59:47 Unresolved reference: STATUS_VIDEO_MAX_MS
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:62:21 Unresolved reference: StatusTrim
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:63:21 Unresolved reference: StatusTrim
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:64:21 Unresolved reference: StatusTrim
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:71:19 Unresolved reference: StatusAudience
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:71:34 Unresolved reference: StatusAudienceKind
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:76:27 Unresolved reference: StatusAudience
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:76:42 Unresolved reference: StatusAudienceKind
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:79:22 Unresolved reference: StatusAudience
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:79:37 Unresolved reference: StatusAudienceKind
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:86:20 Unresolved reference: StatusAudience
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:86:35 Unresolved reference: StatusAudienceKind
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:88:28 Unresolved reference: StatusAudience
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:96:26 Unresolved reference: reconcileStatusSlices
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:100:24 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:102:67 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:104:26 Unresolved reference: reconcileStatusSlices
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:108:24 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:110:67 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:113:29 Unresolved reference: reconcileStatusSlices
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:113:90 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:114:60 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:116:40 Unresolved reference: removeStatusById
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:116:78 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:116:92 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:117:31 Unresolved reference: removeStatusById
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:117:70 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:130:48 Unresolved reference: filterStatusRuns
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:130:71 Unresolved reference: StatusFilter
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:130:98 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:130:115 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:130:133 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:130:154 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:131:40 Unresolved reference: filterStatusRuns
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:131:63 Unresolved reference: StatusFilter
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:131:93 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:131:110 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:131:128 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:131:149 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:132:38 Unresolved reference: filterStatusRuns
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:132:61 Unresolved reference: StatusFilter
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:132:91 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:132:108 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:132:126 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:132:147 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:133:46 Unresolved reference: filterStatusRuns
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:133:69 Unresolved reference: StatusFilter
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:133:98 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:133:115 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:133:133 Unresolved reference: it
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/feature/status/StatusDraftRulesTest.kt:133:154 Unresolved reference: it
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796921017757.json
+> Task :app:compileDebugKotlin FAILED
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796922302067.json
 
 FAILURE: Build failed with an exception.
 
 * What went wrong:
-Execution failed for task ':app:compileDebugUnitTestKotlin'.
+Execution failed for task ':app:compileDebugKotlin'.
 > A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
    > Compilation error. See log for more details
 
@@ -104,7 +66,7 @@ Execution failed for task ':app:compileDebugUnitTestKotlin'.
 > Get more help at https://help.gradle.org.
 
 * Exception is:
-org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:compileDebugUnitTestKotlin'.
+org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:compileDebugKotlin'.
 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.lambda$executeIfValid$1(ExecuteActionsTaskExecuter.java:149)
 	at org.gradle.internal.Try$Failure.ifSuccessfulOrElse(Try.java:282)
 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:147)
@@ -295,5 +257,5 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 38s
-22 actionable tasks: 8 executed, 14 from cache
+BUILD FAILED in 1m 12s
+17 actionable tasks: 10 executed, 7 from cache
