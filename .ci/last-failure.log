@@ -1,4 +1,4 @@
-run: 48621548939
+run: 48622421974
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -176,12 +176,12 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/ncha
 > Task :app:testDebugUnitTest
 
 com.nchat.app.contract.StatusMasterContractTest > storageAndVersionBumpRule FAILED
-    java.lang.AssertionError at StatusMasterContractTest.kt:115
+    java.lang.AssertionError at StatusMasterContractTest.kt:114
 
 766 tests completed, 1 failed
 
 > Task :app:testDebugUnitTest FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796928889802.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796929170767.json
 
 FAILURE: Build failed with an exception.
 
@@ -354,5 +354,5 @@ Caused by: org.gradle.api.internal.exceptions.MarkedVerificationException: There
 	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:47)
 
 
-BUILD FAILED in 1m 49s
+BUILD FAILED in 2m 50s
 24 actionable tasks: 17 executed, 7 from cache
