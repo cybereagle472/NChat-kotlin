@@ -799,7 +799,7 @@ object ServiceLocator {
         )
     }
     val statusRepository: StatusRepository by lazy {
-        RemoteStatusRepository(api, tokens, socket, appScope)
+        RemoteStatusRepository(api, tokens, socket, appScope, requireContext())
     }
     val callRepository: CallRepository by lazy {
         // The context is only for the media engine (audio routing, camera enumeration) — the

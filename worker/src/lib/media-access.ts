@@ -1,5 +1,101 @@
 import type { Env } from '../types';
+import { isDeletedAccount } from './deleted';
 import { areFriends, getPrivacySettings, statusVisibleTo } from './privacy';
+
+const LIVENESS_KEY_CHUNK = 15;
+const SIMPLE_KEY = /^[A-Za-z0-9/_.-]+$/;
+
+function addIfExactMatch(env: Env, live: Set<string>, addresses: unknown[], candidates: Set<string>): void {
+  for (const address of addresses) {
+    const key = localMediaKey(env, address).key;
+    if (key && candidates.has(key)) live.add(key);
+  }
+}
+
+/**
+ * Candidate-scoped exact liveness check for request-time and frequent cleanup.
+ *
+ * Unlike the daily full-table sweep, this only queries rows whose URL coarsely
+ * contains one of the candidate keys (raw or URI-encoded), then decodes every
+ * candidate URL with localMediaKey(). Any D1 failure propagates so callers fail
+ * closed and keep the R2 bytes.
+ */
+export async function filterLiveMediaKeys(env: Env, candidateKeys: Iterable<string>, now: Date = new Date()): Promise<Set<string>> {
+  const keys = [...new Set(candidateKeys)].filter(Boolean);
+  const live = new Set<string>();
+  if (!keys.length) return live;
+  const nowIso = now.toISOString();
+
+  for (let i = 0; i < keys.length; i += LIVENESS_KEY_CHUNK) {
+    const chunk = keys.slice(i, i + LIVENESS_KEY_CHUNK);
+    const candidateSet = new Set(chunk);
+    const needles: string[] = [];
+    let needsPercentScan = false;
+    for (const key of chunk) {
+      const variants = [...new Set([key, encodeURI(key), key.split('/').map(encodeURIComponent).join('/')])];
+      needles.push(...variants);
+      if (!SIMPLE_KEY.test(key)) needsPercentScan = true;
+    }
+    const clause = (col: string) => {
+      const parts = needles.map(() => `instr(coalesce(${col}, ''), ?) > 0`);
+      if (needsPercentScan) parts.push(`instr(coalesce(${col}, ''), '%') > 0`);
+      return `(${parts.join(' OR ')})`;
+    };
+    const dmClause = `(${clause('media_url')} OR ${clause('thumbnail_url')})`;
+    const statusClause = `(${clause('content_url')} OR ${clause('thumbnail_url')})`;
+    const avatarClause = clause('avatar_url');
+    const [dm, group, statuses, users, groups] = await Promise.all([
+      env.DB.prepare(`SELECT media_url, thumbnail_url FROM messages WHERE is_deleted = 0 AND ${dmClause}`)
+        .bind(...needles, ...needles).all<{ media_url: string | null; thumbnail_url: string | null }>(),
+      env.DB.prepare(`SELECT media_url, thumbnail_url FROM group_messages WHERE is_deleted = 0 AND ${dmClause}`)
+        .bind(...needles, ...needles).all<{ media_url: string | null; thumbnail_url: string | null }>(),
+      env.DB.prepare(`SELECT content_url, thumbnail_url FROM statuses WHERE datetime(expires_at) > datetime(?1) AND ${statusClause}`)
+        .bind(nowIso, ...needles, ...needles).all<{ content_url: string | null; thumbnail_url: string | null }>(),
+      env.DB.prepare(`SELECT avatar_url FROM users WHERE ${avatarClause}`)
+        .bind(...needles).all<{ avatar_url: string | null }>(),
+      env.DB.prepare(`SELECT avatar_url FROM groups WHERE ${avatarClause}`)
+        .bind(...needles).all<{ avatar_url: string | null }>(),
+    ]);
+    for (const row of dm.results ?? []) addIfExactMatch(env, live, [row.media_url, row.thumbnail_url], candidateSet);
+    for (const row of group.results ?? []) addIfExactMatch(env, live, [row.media_url, row.thumbnail_url], candidateSet);
+    for (const row of statuses.results ?? []) addIfExactMatch(env, live, [row.content_url, row.thumbnail_url], candidateSet);
+    for (const row of users.results ?? []) addIfExactMatch(env, live, [row.avatar_url], candidateSet);
+    for (const row of groups.results ?? []) addIfExactMatch(env, live, [row.avatar_url], candidateSet);
+  }
+  return live;
+}
+
+/** Coarse SQL over-approximation of "another live row may still name ?1".
+ * False positives only defer revocation to exact cleanup; false negatives are
+ * impossible because raw/encoded spellings and '%' URLs are included. */
+function coarseOtherReferenceSql(excludeMessageIdParam?: string): string {
+  const match = (col: string) => `(instr(coalesce(${col}, ''), ?1) > 0 OR instr(coalesce(${col}, ''), '%') > 0)`;
+  return `(
+    EXISTS (SELECT 1 FROM messages m WHERE m.is_deleted = 0
+      ${excludeMessageIdParam ? `AND m.id != ${excludeMessageIdParam}` : ''}
+      AND (${match('m.media_url')} OR ${match('m.thumbnail_url')}))
+    OR EXISTS (SELECT 1 FROM group_messages gm WHERE gm.is_deleted = 0
+      AND (${match('gm.media_url')} OR ${match('gm.thumbnail_url')}))
+    OR EXISTS (SELECT 1 FROM statuses st WHERE datetime(st.expires_at) > datetime('now')
+      AND (${match('st.content_url')} OR ${match('st.thumbnail_url')}))
+    OR EXISTS (SELECT 1 FROM users u WHERE ${match('u.avatar_url')})
+    OR EXISTS (SELECT 1 FROM groups g WHERE ${match('g.avatar_url')})
+  )`;
+}
+
+/**
+ * Revoke a consumed view-once attachment in the same D1 batch as the claim,
+ * but only when no other live record still references that key. Exact deletion
+ * afterwards is handled by deleteUnreferencedMediaKeys().
+ */
+export function consumeViewOnceStatements(env: Env, keys: Iterable<string>, messageId: string, viewedAt: string): D1PreparedStatement[] {
+  return [...new Set(keys)].filter(Boolean).map((key) => env.DB.prepare(
+    `UPDATE media_attachments SET media_type = 'view_once_consumed', sealed_for_user = NULL,
+       sealed_for_group = NULL, created_at = '2000-01-01 00:00:00'
+     WHERE file_path = ?1 AND EXISTS (SELECT 1 FROM messages WHERE id = ?2 AND viewed_at = ?3)
+       AND NOT ${coarseOtherReferenceSql('?2')}`
+  ).bind(key, messageId, viewedAt));
+}
 
 // Only the configured origin and an exact file path name a local file. Decode
 // once (including encoded slashes) to avoid alternate spellings bypassing
@@ -92,6 +188,7 @@ async function readableMediaProof(env: Env, userId: string, key: string, purpose
       WHERE instr(coalesce(groups.avatar_url, ''), ?1) > 0 OR instr(coalesce(groups.avatar_url, ''), '%') > 0`)
       .bind(key, userId).all<{ avatar_url: string; trusted: number }>(),
     env.DB.prepare(`SELECT id, user_id, privacy, content_url, thumbnail_url, EXISTS(SELECT 1 FROM trusted_media_references r WHERE r.file_path = ?1 AND r.kind = 'status' AND r.reference_id = statuses.id) AS trusted FROM statuses WHERE datetime(expires_at) > datetime('now')
+      AND NOT EXISTS (SELECT 1 FROM deleted_accounts da WHERE da.user_id = statuses.user_id)
       AND (instr(coalesce(content_url, ''), ?1) > 0 OR instr(coalesce(thumbnail_url, ''), ?1) > 0
         OR instr(coalesce(content_url, ''), '%') > 0 OR instr(coalesce(thumbnail_url, ''), '%') > 0)`)
       .bind(key).all<{ id: string; user_id: string; privacy: string; content_url: string | null; thumbnail_url: string | null; trusted: number }>(),
@@ -112,10 +209,14 @@ async function readableMediaProof(env: Env, userId: string, key: string, purpose
     if (avatar.id === userId || settings.profile_photo_visibility === 'everyone' ||
         (settings.profile_photo_visibility === 'contacts' && await areFriends(env, avatar.id, userId))) return { key, source };
   }
+  const ownerGone = new Map<string, boolean>();
   for (const status of statuses.results) {
     const source = matchingAddress(env, key, status.content_url, status.thumbnail_url);
-    if ((status.user_id === attachment.uploader_id || status.trusted) && source &&
-        await statusVisibleTo(env, status.user_id, userId, status.privacy, status.id)) return { key, source };
+    if (!(status.user_id === attachment.uploader_id || status.trusted) || !source) continue;
+    if (!ownerGone.has(status.user_id)) ownerGone.set(status.user_id, await isDeletedAccount(env, status.user_id));
+    if (!ownerGone.get(status.user_id) && await statusVisibleTo(env, status.user_id, userId, status.privacy, status.id)) {
+      return { key, source };
+    }
   }
   return null;
 }
@@ -161,6 +262,10 @@ export function attachmentProofGuard(actor: string, proofs: string, allowPending
       (b.user_id = ${owner} AND b.blocked_user_id = ${actor}) OR (b.user_id = ${actor} AND b.blocked_user_id = ${owner})))`;
   const trusted = (kind: string, id: string) => `EXISTS (SELECT 1 FROM trusted_media_references r
     WHERE r.file_path = ${key} AND r.kind = '${kind}' AND r.reference_id = ${id})`;
+  // Evaluate each friendship subexpression once: repeating it per audience
+  // branch pushes SQLite past its 100-node expression depth limit.
+  const userFriend = friend('u.id');
+  const statusFriend = friend('s.user_id');
   const lifecycleGuard = allowPendingStatus
     ? `(a.media_type NOT IN ('status', 'status_pending', 'view_once_pending', 'view_once_consumed') OR
        (a.media_type = 'status_pending' AND a.uploader_id = ${actor}))`
@@ -179,16 +284,22 @@ export function attachmentProofGuard(actor: string, proofs: string, allowPending
       OR EXISTS (SELECT 1 FROM users u LEFT JOIN privacy_settings ps ON ps.user_id = u.id
         WHERE u.avatar_url = ${source} AND (u.id = a.uploader_id OR ${trusted('user_avatar', 'u.id')})
         AND (u.id = ${actor} OR coalesce(ps.profile_photo_visibility, 'everyone') = 'everyone' OR
-          (coalesce(ps.profile_photo_visibility, 'everyone') = 'contacts' AND ${friend('u.id')})))
+          (coalesce(ps.profile_photo_visibility, 'everyone') = 'contacts' AND ${userFriend})))
       OR EXISTS (SELECT 1 FROM statuses s LEFT JOIN privacy_settings ps ON ps.user_id = s.user_id
         WHERE datetime(s.expires_at) > datetime('now') AND (s.content_url = ${source} OR s.thumbnail_url = ${source})
         AND (s.user_id = a.uploader_id OR ${trusted('status', 's.id')})
+        AND NOT EXISTS (SELECT 1 FROM deleted_accounts da WHERE da.user_id = s.user_id)
         AND (s.user_id = ${actor} OR (
           NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.user_id = s.user_id AND b.blocked_user_id = ${actor})
             OR (b.user_id = ${actor} AND b.blocked_user_id = s.user_id))
-          AND (s.privacy = 'everyone' OR (s.privacy = 'contacts' AND ${friend('s.user_id')}))
-          AND (coalesce(ps.status_visibility, 'contacts') = 'everyone' OR
-            (coalesce(ps.status_visibility, 'contacts') = 'contacts' AND ${friend('s.user_id')})))))
+          AND ${statusFriend}
+          AND ((s.privacy = 'everyone' AND coalesce(ps.status_visibility, 'contacts') = 'everyone') OR
+            (s.privacy = 'contacts' AND coalesce(ps.status_visibility, 'contacts') IN ('everyone', 'contacts')) OR
+            (s.privacy = 'contacts_except' AND coalesce(ps.status_visibility, 'contacts') IN ('everyone', 'contacts')
+              AND EXISTS (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id)
+              AND NOT EXISTS (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id AND sa.user_id = ${actor})) OR
+            (s.privacy = 'only_share_with' AND coalesce(ps.status_visibility, 'contacts') IN ('everyone', 'contacts')
+              AND EXISTS (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id AND sa.user_id = ${actor}))))))
     )))`;
 }
 
@@ -211,7 +322,8 @@ export function mediaReferenceStatements(env: Env, kind: MediaReferenceKind, ref
     }
     if (kind === 'message' && viewOnce) {
       const markLifecycle = env.DB.prepare(`UPDATE media_attachments SET media_type = 'view_once_pending'
-        WHERE file_path = ?1 AND EXISTS (SELECT 1 FROM messages WHERE id = ?2 AND sender_id = ?3 AND view_once = 1)`)
+        WHERE file_path = ?1 AND EXISTS (SELECT 1 FROM messages WHERE id = ?2 AND sender_id = ?3 AND view_once = 1)
+          AND NOT ${coarseOtherReferenceSql('?2')}`)
         .bind(key, referenceId, actorId);
       return [insert, markLifecycle];
     }
@@ -249,8 +361,17 @@ export function guardedGroupAvatarReferences(env: Env, groupId: string, actorId:
   return statements;
 }
 
-export async function writeWithMediaReferences(env: Env, write: D1PreparedStatement, kind: MediaReferenceKind, referenceId: string, actorId: string, addresses: unknown[], viewOnce = false): Promise<D1Result> {
+export async function writeWithMediaReferences(
+  env: Env,
+  write: D1PreparedStatement,
+  kind: MediaReferenceKind,
+  referenceId: string,
+  actorId: string,
+  addresses: unknown[],
+  viewOnce = false,
+  extraStatements: D1PreparedStatement[] = []
+): Promise<D1Result> {
   const references = mediaReferenceStatements(env, kind, referenceId, actorId, addresses, viewOnce);
-  if (references.length) return (await env.DB.batch([write, ...references]))[0];
+  if (references.length || extraStatements.length) return (await env.DB.batch([write, ...references, ...extraStatements]))[0];
   return write.run();
 }

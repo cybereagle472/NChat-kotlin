@@ -1,5 +1,6 @@
 import type { Env } from '../types';
-import { localMediaKey } from './media-access';
+import { deletedAmong } from './deleted';
+import { filterLiveMediaKeys, localMediaKey } from './media-access';
 import { APP_RELEASE_PREFIX } from '../routes/updates';
 
 /**
@@ -134,12 +135,85 @@ async function deleteAttachmentRows(db: D1Database, filePaths: string[]): Promis
   }
 }
 
-/** Immediately purge media that lost its status reference, while preserving a file still used elsewhere. */
-export async function deleteUnreferencedMediaKeys(env: Env, candidates: Iterable<string>, now: Date = new Date()): Promise<number> {
+type CandidateAttachment = {
+  file_path: string;
+  media_type?: string | null;
+  sealed_for_user?: string | null;
+  sealed_for_group?: string | null;
+};
+
+/** Sealed E2EE keys are named only inside ciphertext, so plaintext URL scans
+ * cannot see their shares. Keep them unless already consumed by view-once or
+ * their named audience no longer exists (deleted recipient or gone group). */
+async function liveSealedAudienceKeys(env: Env, rows: CandidateAttachment[]): Promise<Set<string>> {
+  const keep = new Set<string>();
+  const userTargets = new Set<string>();
+  const groupTargets = new Set<string>();
+  for (const row of rows) {
+    const sealed = row.media_type === 'sealed' || Boolean(row.sealed_for_user) || Boolean(row.sealed_for_group);
+    if (!sealed || row.media_type === 'view_once_consumed') continue;
+    if (row.sealed_for_group) groupTargets.add(row.sealed_for_group);
+    else if (row.sealed_for_user) userTargets.add(row.sealed_for_user);
+    else keep.add(row.file_path);
+  }
+  const liveUsers = new Set<string>();
+  const userIds = [...userTargets];
+  if (userIds.length) {
+    const gone = await deletedAmong(env, userIds);
+    for (let i = 0; i < userIds.length; i += D1_PARAM_CHUNK) {
+      const chunk = userIds.slice(i, i + D1_PARAM_CHUNK);
+      const placeholders = chunk.map(() => '?').join(',');
+      const found = await env.DB.prepare(`SELECT id FROM users WHERE id IN (${placeholders})`)
+        .bind(...chunk).all<{ id: string }>();
+      for (const row of found.results ?? []) if (!gone.has(row.id)) liveUsers.add(row.id);
+    }
+  }
+  const liveGroups = new Set<string>();
+  const groupIds = [...groupTargets];
+  for (let i = 0; i < groupIds.length; i += D1_PARAM_CHUNK) {
+    const chunk = groupIds.slice(i, i + D1_PARAM_CHUNK);
+    const placeholders = chunk.map(() => '?').join(',');
+    const found = await env.DB.prepare(`SELECT id FROM groups WHERE id IN (${placeholders})`)
+      .bind(...chunk).all<{ id: string }>();
+    for (const row of found.results ?? []) liveGroups.add(row.id);
+  }
+  for (const row of rows) {
+    if (row.media_type === 'view_once_consumed') continue;
+    if (row.sealed_for_group ? liveGroups.has(row.sealed_for_group) : row.sealed_for_user ? liveUsers.has(row.sealed_for_user) : false) {
+      keep.add(row.file_path);
+    }
+  }
+  return keep;
+}
+
+/**
+ * Immediately purge candidate media that lost its last live reference (after a
+ * view-once claim, status delete/expiry, or account tombstone), while preserving
+ * files still used elsewhere and sealed blobs with a live E2EE audience.
+ * Uses candidate-scoped queries, never a full-table scan; any D1 read error
+ * throws before R2 is touched so callers fail closed and keep the bytes.
+ */
+export async function deleteUnreferencedMediaKeys(
+  env: Env,
+  candidates: Iterable<string>,
+  now: Date = new Date(),
+  maxDeletes = DEFAULT_MAX_DELETES
+): Promise<number> {
   const keys = [...new Set(candidates)].filter(Boolean);
-  if (!keys.length) return 0;
-  const { liveKeys } = await collectLiveReferences(env, now.toISOString());
-  const dead = keys.filter((key) => !liveKeys.has(key));
+  if (!keys.length || maxDeletes <= 0) return 0;
+  const attachments = new Map<string, CandidateAttachment>();
+  for (let i = 0; i < keys.length; i += D1_PARAM_CHUNK) {
+    const chunk = keys.slice(i, i + D1_PARAM_CHUNK);
+    const placeholders = chunk.map(() => '?').join(',');
+    const found = await env.DB.prepare(`SELECT * FROM media_attachments WHERE file_path IN (${placeholders})`)
+      .bind(...chunk).all<CandidateAttachment>();
+    for (const row of found.results ?? []) attachments.set(row.file_path, row);
+  }
+  const [liveKeys, sealedKeep] = await Promise.all([
+    filterLiveMediaKeys(env, keys, now),
+    liveSealedAudienceKeys(env, [...attachments.values()]),
+  ]);
+  const dead = keys.filter((key) => !liveKeys.has(key) && !sealedKeep.has(key)).slice(0, Math.max(0, maxDeletes));
   if (!dead.length) return 0;
   await deleteR2Keys(env.MEDIA, dead);
   await deleteAttachmentRows(env.DB, dead);
@@ -159,33 +233,18 @@ export async function runExpiredStatusCleanup(env: Env, now: Date = new Date(), 
       if (parsed.local && parsed.key) candidates.add(parsed.key);
     }
   }
-
-  // Mark old untagged status uploads before dropping their status rows. If R2 is
-  // temporarily unavailable, the marker makes the next short sweep retry them.
-  const keys = [...candidates];
-  for (let i = 0; i < keys.length; i += D1_PARAM_CHUNK) {
-    const chunk = keys.slice(i, i + D1_PARAM_CHUNK);
-    const placeholders = chunk.map(() => '?').join(',');
-    await env.DB.prepare(`UPDATE media_attachments SET media_type = 'status' WHERE file_path IN (${placeholders})`)
-      .bind(...chunk).run();
-  }
   const deletedRows = await env.DB.prepare(
     `DELETE FROM statuses WHERE datetime(expires_at) <= datetime(?1) RETURNING id`
   ).bind(nowIso).all<{ id: string }>();
 
-  const { liveKeys } = await collectLiveReferences(env, nowIso);
-  // Consumed view-once assets are tagged and timestamped before any R2 delete.
-  // Include them in this frequent retry sweep so an R2 outage cannot leave an
-  // opened file waiting for the broader daily cleanup pass.
+  // Consumed view-once and promoted status assets are already lifecycle-tagged
+  // at write/consume time; include them so an R2 outage retries here. When
+  // nothing awaits deletion, skip liveness queries entirely ($0 idle sweeps).
   const tracked = await env.DB.prepare(
     "SELECT file_path FROM media_attachments WHERE media_type IN ('status', 'view_once_consumed')"
   ).all<{ file_path: string }>();
   for (const row of tracked.results ?? []) candidates.add(row.file_path);
-  const dead = [...candidates].filter((key) => !liveKeys.has(key)).slice(0, Math.max(0, maxDeletes));
-  if (dead.length) {
-    await deleteR2Keys(env.MEDIA, dead);
-    await deleteAttachmentRows(env.DB, dead);
-  }
+  if (candidates.size) await deleteUnreferencedMediaKeys(env, candidates, now, maxDeletes);
   return (deletedRows.results ?? []).length;
 }
 
@@ -235,16 +294,9 @@ export async function runMediaCleanup(
 
     // 2. Gather live references across all active tables before deciding any R2 deletion.
     const { liveKeys, liveGroupIds } = await collectLiveReferences(env, nowIso);
-    const expiredStatusMedia = [...expiredStatusKeys].filter((key) => !liveKeys.has(key)).slice(0, remaining);
-    const expiredStatusMediaDeleted = expiredStatusMedia.length;
-    if (expiredStatusMedia.length) {
-      await deleteR2Keys(env.MEDIA, expiredStatusMedia);
-      await deleteAttachmentRows(env.DB, expiredStatusMedia);
-      for (const key of expiredStatusMedia) liveKeys.delete(key);
-      remaining -= expiredStatusMedia.length;
-    }
 
-    // 3. Inspect tracked media_attachments rows (SELECT * remains compatible pre- and post-migration 0009).
+    // Inspect tracked media_attachments rows first (SELECT * remains compatible pre-
+    // and post-migration 0009) so an expired status never purges a live sealed blob.
     const { results: attachments } = await env.DB.prepare(
       `SELECT *, datetime(created_at) AS created_utc FROM media_attachments`
     ).all<{
@@ -254,6 +306,21 @@ export async function runMediaCleanup(
       sealed_for_group?: string | null;
       created_utc: string | null;
     }>();
+    const sealedKeep = await liveSealedAudienceKeys(env, attachments ?? []);
+
+    const expiredStatusMedia = [...expiredStatusKeys]
+      .filter((key) => !liveKeys.has(key) && !sealedKeep.has(key))
+      .slice(0, remaining);
+    const alreadyDeleted = new Set(expiredStatusMedia);
+    const expiredStatusMediaDeleted = expiredStatusMedia.length;
+    if (expiredStatusMedia.length) {
+      await deleteR2Keys(env.MEDIA, expiredStatusMedia);
+      await deleteAttachmentRows(env.DB, expiredStatusMedia);
+      for (const key of expiredStatusMedia) liveKeys.delete(key);
+      remaining -= expiredStatusMedia.length;
+    }
+
+    // 3. Classify the remaining tracked rows against live references and retention.
 
     const trackedKeys = new Set<string>();
     const expiredSealedPaths: string[] = [];
@@ -261,6 +328,7 @@ export async function runMediaCleanup(
 
     for (const row of attachments ?? []) {
       trackedKeys.add(row.file_path);
+      if (alreadyDeleted.has(row.file_path)) continue;
       if (remaining <= 0) continue;
       const created = row.created_utc;
       if (!created) continue;

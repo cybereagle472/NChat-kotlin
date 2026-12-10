@@ -1,6 +1,8 @@
 import { applyD1Migrations, env, SELF } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
+import app from '../src/index';
 import { runMediaCleanup } from '../src/lib/media-cleanup';
+import type { Env } from '../src/types';
 
 const ip = () => `2001:db8:${crypto.randomUUID().slice(0, 4)}::1`;
 
@@ -530,5 +532,116 @@ describe('Step 5: Polls (DMs and Groups)', () => {
       headers: { Authorization: `Bearer ${admin.token}` },
     });
     expect(closeRes.status).toBe(200);
+  });
+});
+
+describe('WP-02 view-once live-reference safety', () => {
+  async function sendImage(sender: { id: string; token: string }, receiverId: string, url: string, viewOnce: boolean) {
+    const res = await SELF.fetch('https://example.test/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sender.token}`, 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({ receiver_id: receiverId, content: '', type: 'image', media_url: url, view_once: viewOnce }),
+    });
+    expect(res.status).toBe(201);
+    return ((await res.json()) as { message: { id: string } }).message.id;
+  }
+
+  it('keeps an upload readable when an earlier normal message still references it (GET consume and ack consume)', async () => {
+    const [alice, bob] = await Promise.all([signup('vo-share-a'), signup('vo-share-b')]);
+    await befriend(alice.id, bob.id);
+
+    // Pair 1: consumed by first GET of the media URL.
+    const pic = await uploadImage(alice.token);
+    await sendImage(alice, bob.id, pic.url, false);
+    const voGetId = await sendImage(alice, bob.id, pic.url, true);
+    const first = await SELF.fetch(`https://example.test/media/file/${pic.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(first.status).toBe(200);
+    await first.arrayBuffer();
+    const replayAck = await SELF.fetch(`https://example.test/messages/${voGetId}/view-once`, {
+      method: 'POST', headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(replayAck.status).toBe(410);
+    const normalRead = await SELF.fetch(`https://example.test/media/file/${pic.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(normalRead.status).toBe(200);
+    expect(new Uint8Array(await normalRead.arrayBuffer())).toEqual(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+    expect(await env.MEDIA.head(pic.key)).not.toBeNull();
+
+    // Pair 2: consumed through the explicit ack endpoint first.
+    const pic2 = await uploadImage(alice.token);
+    await sendImage(alice, bob.id, pic2.url, false);
+    const voAckId = await sendImage(alice, bob.id, pic2.url, true);
+    const ack = await SELF.fetch(`https://example.test/messages/${voAckId}/view-once`, {
+      method: 'POST', headers: { Authorization: `Bearer ${bob.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ downloaded: true }),
+    });
+    expect(ack.status).toBe(200);
+    expect(await env.MEDIA.head(pic2.key)).not.toBeNull();
+    const normalRead2 = await SELF.fetch(`https://example.test/media/file/${pic2.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}` },
+    });
+    expect(normalRead2.status).toBe(200);
+    await normalRead2.arrayBuffer();
+  });
+
+  it('fails closed on R2 deletion when the post-claim liveness check errors', async () => {
+    const [alice, bob] = await Promise.all([signup('vo-err-a'), signup('vo-err-b')]);
+    await befriend(alice.id, bob.id);
+    const pic = await uploadImage(alice.token);
+    const voId = await sendImage(alice, bob.id, pic.url, true);
+
+    let claimCommitted = false;
+    const real = new WeakMap<object, D1PreparedStatement>();
+    const wrap = (stmt: D1PreparedStatement, sql: string): D1PreparedStatement => {
+      const w: Partial<D1PreparedStatement> = {
+        bind: (...args: unknown[]) => {
+          const bound = stmt.bind(...args);
+          const next = wrap(bound, sql);
+          real.set(next, bound);
+          return next;
+        },
+        run: () => (real.get(w as object) ?? stmt).run(),
+        first: <T = unknown>(col?: string) => {
+          const s = real.get(w as object) ?? stmt;
+          return (col === undefined ? s.first<T>() : s.first<T>(col)) as Promise<T>;
+        },
+        all: async <T = unknown>() => {
+          if (claimCommitted && /FROM messages[\s\S]*instr/i.test(sql)) throw new Error('injected liveness outage');
+          return (real.get(w as object) ?? stmt).all<T>();
+        },
+        raw: <T = unknown>() => (real.get(w as object) ?? stmt).raw<T>(),
+      };
+      real.set(w as object, stmt);
+      return w as D1PreparedStatement;
+    };
+    const flakyEnv = {
+      ...env,
+      DB: {
+        prepare: (sql: string) => wrap(env.DB.prepare(sql), sql),
+        batch: async (stmts: D1PreparedStatement[]) => {
+          const out = await env.DB.batch(stmts.map((s) => real.get(s) ?? s));
+          claimCommitted = true;
+          return out;
+        },
+        exec: (sql: string) => env.DB.exec(sql),
+        dump: () => env.DB.dump(),
+      },
+    } as unknown as Env;
+
+    const ack = await app.request(`https://example.test/messages/${voId}/view-once`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bob.token}`, 'Content-Type': 'application/json', 'CF-Connecting-IP': ip() },
+      body: JSON.stringify({ downloaded: true }),
+    }, flakyEnv);
+    expect(ack.status).toBe(200);
+    const claimed = await env.DB.prepare('SELECT viewed_at, media_url FROM messages WHERE id = ?')
+      .bind(voId).first<{ viewed_at: string | null; media_url: string | null }>();
+    expect(claimed?.viewed_at).toBeTruthy();
+    expect(claimed?.media_url).toBeNull();
+    // Claim succeeded, but an unreadable liveness check must never be read as "no references".
+    expect(await env.MEDIA.head(pic.key)).not.toBeNull();
   });
 });

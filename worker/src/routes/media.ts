@@ -3,7 +3,7 @@ import type { Env, Variables } from '../types';
 import { requireAuth } from '../middleware/auth';
 import { limitSend } from '../middleware/rate-limit';
 import { newId } from '../lib/id';
-import { canReadMedia, localMediaKey } from '../lib/media-access';
+import { canReadMedia, consumeViewOnceStatements, filterLiveMediaKeys, localMediaKey } from '../lib/media-access';
 import { mayMessage } from '../lib/contacts';
 import { nowIso } from '../lib/id';
 import { broadcastToUser } from '../lib/realtime';
@@ -92,12 +92,18 @@ media.post('/upload', requireAuth, limitSend, async (c) => {
   // status-write reference batch promotes it to 'status'. Once promoted it can
   // never fall back to ordinary uploader-owned media after deletion/expiry.
   const media_type = purpose === 'status' ? 'status_pending' : mediaTypeFromMime(file.type || '');
-  await c.env.DB.prepare(
-    `INSERT INTO media_attachments (id, uploader_id, file_path, file_name, file_size, mime_type, media_type)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(id, userId, key, file.name, file.size, file.type, media_type)
-    .run();
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO media_attachments (id, uploader_id, file_path, file_name, file_size, mime_type, media_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(id, userId, key, file.name, file.size, file.type, media_type)
+      .run();
+  } catch (err) {
+    // Never leave an untracked R2 object behind when its provenance write fails.
+    await c.env.MEDIA.delete(key).catch(() => undefined);
+    throw err;
+  }
 
   const url = `${c.env.PUBLIC_API_URL}/media/file/${key}`;
   return c.json({ id, url, key, media_type, file_name: file.name, file_size: file.size }, 201);
@@ -146,20 +152,26 @@ media.get('/file/*', requireAuth, async (c) => {
       .map((address) => localMediaKey(c.env, address))
       .filter((parsed) => parsed.local && parsed.key)
       .map((parsed) => parsed.key!))];
-    const statements = [c.env.DB.prepare(
-      `UPDATE messages SET viewed_at = ?1, media_url = NULL, thumbnail_url = NULL, content = ''
-       WHERE id = ?2 AND receiver_id = ?3 AND view_once = 1 AND viewed_at IS NULL`
-    ).bind(viewedAt, oneTime.id, userId), ...candidateKeys.map((candidateKey) => c.env.DB.prepare(
-      `UPDATE media_attachments SET media_type = 'view_once_consumed', sealed_for_user = NULL,
-         sealed_for_group = NULL, created_at = '2000-01-01 00:00:00'
-       WHERE file_path = ?1`
-    ).bind(candidateKey))];
+    // Revoke each attachment only if no other live row still references it;
+    // exact candidate cleanup below deletes only truly unreferenced objects.
+    const purgeUnreferenced = () => deleteUnreferencedMediaKeys(c.env, candidateKeys).catch((err) => {
+      console.error('[media] view-once liveness check failed; keeping R2 bytes:', String(err).slice(0, 200));
+      return 0;
+    });
+    const statements = [
+      c.env.DB.prepare(
+        `UPDATE messages SET viewed_at = ?1, media_url = NULL, thumbnail_url = NULL, content = ''
+         WHERE id = ?2 AND receiver_id = ?3 AND view_once = 1 AND viewed_at IS NULL`
+      ).bind(viewedAt, oneTime.id, userId),
+      c.env.DB.prepare("DELETE FROM trusted_media_references WHERE kind = 'message' AND reference_id = ?1").bind(oneTime.id),
+      ...consumeViewOnceStatements(c.env, candidateKeys, oneTime.id, viewedAt),
+    ];
     const claimed = await c.env.DB.batch(statements);
     if (!claimed[0].meta.changes) return c.json({ error: 'This view-once media has already been opened' }, 410);
 
     const object = await c.env.MEDIA.get(key);
     if (!object) {
-      await deleteUnreferencedMediaKeys(c.env, candidateKeys);
+      await purgeUnreferenced();
       return c.json({ error: 'This view-once media is no longer available' }, 410);
     }
     const headers = new Headers();
@@ -171,7 +183,7 @@ media.get('/file/*', requireAuth, async (c) => {
     headers.set('cache-control', 'private, no-store');
     headers.set('accept-ranges', 'none');
     const bytes = await object.arrayBuffer();
-    await deleteUnreferencedMediaKeys(c.env, candidateKeys);
+    await purgeUnreferenced();
     const opened = { type: 'message:view-once-opened', id: oneTime.id, sender_id: oneTime.sender_id, receiver_id: oneTime.receiver_id, viewed_at: viewedAt };
     await Promise.all([
       broadcastToUser(c.env, oneTime.sender_id, opened),
@@ -215,6 +227,16 @@ media.delete('/file/*', requireAuth, async (c) => {
     .bind(key, userId)
     .first();
   if (!owned) return c.json({ error: 'Not found' }, 404);
+  // An uploader may revoke an unused upload, but never yank bytes out from
+  // under a live chat message, unexpired status, or avatar that names it.
+  let live: Set<string>;
+  try {
+    live = await filterLiveMediaKeys(c.env, [key]);
+  } catch (err) {
+    console.error('[media] delete liveness check failed:', String(err).slice(0, 200));
+    return c.json({ error: 'Could not verify media references — try again shortly' }, 503);
+  }
+  if (live.has(key)) return c.json({ error: 'File is still used by an active chat, status, or avatar' }, 409);
   await c.env.MEDIA.delete(key);
   await c.env.DB.prepare('DELETE FROM media_attachments WHERE file_path = ?').bind(key).run();
   return c.json({ success: true });

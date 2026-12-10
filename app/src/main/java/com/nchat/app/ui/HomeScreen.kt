@@ -92,6 +92,7 @@ fun HomeScreen(
     val groupEncryptedSince by ServiceLocator.chatRepository.groupEncryptedSince.collectAsStateWithLifecycle()
     val statuses by ServiceLocator.statusRepository.statuses.collectAsStateWithLifecycle()
     val postState by ServiceLocator.statusRepository.post.collectAsStateWithLifecycle()
+    val statusAudience by ServiceLocator.statusRepository.audience.collectAsStateWithLifecycle()
     val calls by ServiceLocator.callRepository.history.collectAsStateWithLifecycle()
     val friendGraph by ServiceLocator.friendRepository.friends.collectAsStateWithLifecycle()
     val blockedIds by ServiceLocator.friendRepository.blockedIds.collectAsStateWithLifecycle()
@@ -170,8 +171,16 @@ fun HomeScreen(
          */
         if (chats.isEmpty()) ServiceLocator.chatRepository.refresh()
         ServiceLocator.friendRepository.refresh()
-        if (statuses.isEmpty()) ServiceLocator.statusRepository.refresh()
+        // Slice-safe refresh keeps last-good rows on failure, so reconnect always reconciles.
+        ServiceLocator.statusRepository.refresh()
         if (calls.isEmpty()) ServiceLocator.callRepository.refresh()
+    }
+    // Entering Updates always reconciles with the server and refreshes the audience friend list.
+    LaunchedEffect(navigator.tab) {
+        if (navigator.tab == HomeTab.Status) {
+            ServiceLocator.friendRepository.refresh()
+            ServiceLocator.statusRepository.refresh()
+        }
     }
     LaunchedEffect(chats.size, friendGraph.size, retryTick) {
         if (chats.isNotEmpty() || friendGraph.isNotEmpty()) {
@@ -230,6 +239,8 @@ fun HomeScreen(
                         friends = friends,
                         myAvatarUrl = me.avatarUrl,
                         postState = postState,
+                        initialAudience = statusAudience,
+                        onAudienceChange = { ServiceLocator.statusRepository.rememberAudience(it) },
                         onCreateText = { text, background, font, privacy, audienceIds ->
                             ServiceLocator.statusRepository.createText(text, background, font, privacy, audienceIds)
                         },
@@ -245,6 +256,8 @@ fun HomeScreen(
                                 audienceIds = audienceIds
                             )
                         },
+                        onCreateMediaBatch = { ServiceLocator.statusRepository.enqueueMedia(it) },
+                        onRetryPost = { ServiceLocator.statusRepository.retryPost() },
                         onClearPostError = { ServiceLocator.statusRepository.clearPostError() },
                         onDeleteStatus = { id -> ServiceLocator.statusRepository.delete(id) },
                         mutedAuthorIds = mutedAuthors,
