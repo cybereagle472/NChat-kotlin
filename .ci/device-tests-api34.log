@@ -1,4 +1,4 @@
-run 48466465074, attempt 1, Android API 34 — the step with the emulator: skipped
+run 48466455408, attempt 1, Android API 34 — the step with the emulator: skipped
 0 tests, 0 failed, 0 skipped on Android API 34
 
 --- device-build.log
@@ -22,7 +22,7 @@ e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/ncha
 > Task :app:compileDebugAndroidTestKotlin FAILED
 FAILURE: Build failed with an exception.
 * What went wrong:
-BUILD FAILED in 5m 17s
+BUILD FAILED in 3m 24s
 …
 	at org.gradle.internal.execution.steps.ResolveChangesStep.execute(ResolveChangesStep.java:36)
 	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsFinishedStep.execute(MarkSnapshottingInputsFinishedStep.java:37)
@@ -142,8 +142,8 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 5m 17s
+BUILD FAILED in 3m 24s
 97 actionable tasks: 60 executed, 37 from cache
 
 --- still running on the build machine when this was written
-   2900     301 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
+   2668     195 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
