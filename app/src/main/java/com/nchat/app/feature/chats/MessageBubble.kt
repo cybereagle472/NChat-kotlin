@@ -171,7 +171,8 @@ fun MessageBubble(
     myUserId: String? = null,
     onLoadPoll: (String) -> Unit = {},
     onVotePoll: (pollId: String, optionIndices: List<Int>) -> Unit = { _, _ -> },
-    onClosePoll: (pollId: String) -> Unit = {}
+    onClosePoll: (pollId: String) -> Unit = {},
+    isOffline: Boolean = false
 ) {
     if (message.systemEvent) {
         DateSeparatorPill(label = message.text, modifier = modifier)
@@ -199,12 +200,14 @@ fun MessageBubble(
      * `Orientation.Horizontal`), so the conversation still scrolls normally when the finger moves
      * up or down — the same split WhatsApp makes.
      */
-    val swipe = remember(message.id) { Animatable(0f) }
+    // Swipe-to-reply with direction discrimination: vertical scroll owns the gesture until
+    // deliberate horizontal intent is clear (ratio + touchSlop). Fixes accidental replies on fast flicks.
+    val swipeOffset = remember(message.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val swipeScope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val swipeTrigger = with(density) { 56.dp.toPx() }
-    val swipeCeiling = with(density) { 88.dp.toPx() }
-    val reveal = (swipe.value / swipeCeiling).coerceIn(0f, 1f)
+    val swipeTrigger = with(density) { 72.dp.toPx() }
+    val swipeCeiling = with(density) { 96.dp.toPx() }
+    val reveal = (swipeOffset.floatValue / swipeCeiling).coerceIn(0f, 1f)
 
     Row(
         modifier = modifier
@@ -213,13 +216,9 @@ fun MessageBubble(
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
     ) {
-        // Selection mode: a tick column on the inner edge of the row, before the bubble, so the
-        // check always sits next to the message it belongs to.
         if (selectionMode) {
             SelectionCheck(selected = selected)
         }
-        // Group chats prefix an incoming run with the sender's 30dp avatar; later bubbles
-        // in the same run keep a spacer so they stay aligned underneath it.
         if (!mine && showAuthor) {
             if (showAvatar) {
                 GroupSenderAvatar(message.authorName)
@@ -227,28 +226,54 @@ fun MessageBubble(
                 Spacer(modifier = Modifier.size(38.dp))
             }
         }
-    /*
-     * The bubble itself is the swipe surface, in a Box of its own so the reply arrow can sit
-     * immediately at its leading edge — the arrow is a sibling of the bubble, not something
-     * measured against the row, which is why it lines up for a right-aligned bubble and a
-     * left-aligned one alike.
-     */
     Box(
         modifier = Modifier
-            .offset { IntOffset(swipe.value.roundToInt(), 0) }
-            .draggable(
-                orientation = Orientation.Horizontal,
-                state = rememberDraggableState { delta ->
-                    swipeScope.launch {
-                        swipe.snapTo((swipe.value + delta).coerceIn(0f, swipeCeiling))
+            .offset { IntOffset(swipeOffset.floatValue.roundToInt(), 0) }
+            .pointerInput(message.id) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var pastSlop = false
+                    var horizontalClaimed = false
+                    var dragH = 0f
+                    var dragV = 0f
+                    val slop = viewConfiguration.touchSlop
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ch.pressed) break
+                        val dx = ch.position.x - down.position.x
+                        val dy = ch.position.y - down.position.y
+                        dragH = dx
+                        dragV = dy
+                        val adx = kotlin.math.abs(dx)
+                        val ady = kotlin.math.abs(dy)
+                        if (!pastSlop) {
+                            if (adx < slop && ady < slop) continue
+                            pastSlop = true
+                            if (ady > adx * 1.4f || ady > slop && adx < slop * 1.2f) break
+                            if (adx < with(density) { 12.dp.toPx() } || adx < ady * 1.5f) break
+                            if (dx < 0) break
+                            horizontalClaimed = true
+                            ch.consume()
+                        } else if (horizontalClaimed) {
+                            swipeOffset.floatValue = dx.coerceIn(0f, swipeCeiling)
+                            ch.consume()
+                        }
                     }
-                },
-                onDragStopped = {
-                    val quoted = swipe.value >= swipeTrigger
+                    val quoted = horizontalClaimed && dragH >= swipeTrigger && kotlin.math.abs(dragV) < dragH * 0.7f
                     if (quoted) onSwipeReply()
-                    swipeScope.launch { swipe.animateTo(0f, tween(160)) }
+                    val shouldAnimate = horizontalClaimed || swipeOffset.floatValue > 0f
+                    if (shouldAnimate) {
+                        val start = swipeOffset.floatValue
+                        swipeScope.launch {
+                            val anim = Animatable(start)
+                            anim.animateTo(0f, tween(220)) {
+                                swipeOffset.floatValue = value
+                            }
+                        }
+                    }
                 }
-            )
+            }
     ) {
         if (reveal > 0.01f) {
             Box(
@@ -340,14 +365,20 @@ fun MessageBubble(
                 MessageKind.Photo -> if (message.viewOnce) {
                     ViewOnceBubbleContent(message = message, mine = mine, onOpen = onOpenViewOnce)
                 } else {
-                    PhotoContent(
+                    DownloadablePhotoContent(
+                        messageId = message.id,
+                        chatId = message.chatId,
                         mediaUrl = message.mediaUrl,
+                        thumbnailUrl = message.thumbnailUrl,
+                        fileName = message.fileName,
+                        fileSize = null,
+                        uploadProgress = message.uploadProgress,
                         onClick = {
                             if (MissingMedia.isGone(message.mediaUrl)) NcToaster.show(MissingMedia.GONE_TOAST)
                             else onMediaClick()
                         },
                         onLongPress = onLongPress,
-                        uploadProgress = message.uploadProgress
+                        isOffline = isOffline
                     )
                 }
                 MessageKind.Voice -> VoiceContent(
@@ -359,9 +390,22 @@ fun MessageBubble(
                     uploadProgress = message.uploadProgress,
                     onLongPress = onLongPress
                 )
-                MessageKind.Document -> DocumentContent(
-                    name = message.fileName ?: "document.pdf",
-                    mine = mine
+                MessageKind.Document -> DownloadableDocumentContent(
+                    messageId = message.id,
+                    chatId = message.chatId,
+                    mediaUrl = message.mediaUrl,
+                    fileName = message.fileName ?: "document.pdf",
+                    fileSize = null,
+                    onOpen = { file ->
+                        val ctx = com.nchat.app.data.ServiceLocator.appContextForMedia()
+                        if (ctx != null) runCatching {
+                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                setDataAndType(androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file), file.mimeTypeFromExtension())
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            ctx.startActivity(intent)
+                        }
+                    }
                 )
                 MessageKind.Location -> LocationContent(mine = mine, raw = message.text)
                 MessageKind.Video -> if (message.viewOnce) {
@@ -376,7 +420,8 @@ fun MessageBubble(
                             else onMediaClick()
                         },
                         onLongPress = onLongPress,
-                        uploadProgress = message.uploadProgress
+                        uploadProgress = message.uploadProgress,
+                        isOffline = isOffline
                     )
                 }
                 MessageKind.Poll -> PollBubbleContent(
@@ -741,7 +786,8 @@ private fun PhotoContent(
     mediaUrl: String?,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
-    uploadProgress: Float? = null
+    uploadProgress: Float? = null,
+    isOffline: Boolean = false
 ) {
     val frame = Modifier
         .width(210.dp)
@@ -750,8 +796,6 @@ private fun PhotoContent(
         .combinedClickable(onClick = onClick, onLongClick = onLongPress)
 
     if (uploadProgress != null) {
-        // Still uploading: the local preview is not on the server yet, so there is nothing to
-        // draw but the frame and its ring — exactly what the sender expects to see.
         Box(modifier = frame.background(Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFFD946EF))))) {
             UploadRing(progress = uploadProgress, modifier = Modifier.fillMaxSize())
         }
@@ -759,14 +803,18 @@ private fun PhotoContent(
     }
 
     if (mediaUrl != null) {
-        /*
-         * The uploaded file itself; the gradient is the loading state, never a half-painted
-         * picture. A photo on a private endpoint arrives over the authenticated image loader, so
-         * on a slow link there is a real wait — it shows a spinner inside the frame (WhatsApp
-         * does the same) instead of an empty gradient that looks like a broken image.
-         */
+        val ctx = LocalContext.current
+        val stable = remember(mediaUrl) { com.nchat.app.network.MediaCacheKeys.stableKey(mediaUrl) }
+        val request = remember(mediaUrl, stable) {
+            coil.request.ImageRequest.Builder(ctx)
+                .data(mediaUrl)
+                .memoryCacheKey(stable)
+                .diskCacheKey(stable)
+                .crossfade(false)
+                .build()
+        }
         SubcomposeAsyncImage(
-            model = mediaUrl,
+            model = request,
             contentDescription = "Photo",
             contentScale = ContentScale.Crop,
             modifier = frame.background(Brush.linearGradient(listOf(Color(0xFF8B5CF6), Color(0xFFD946EF)))),
@@ -780,14 +828,24 @@ private fun PhotoContent(
                 }
             },
             error = {
-                // Nothing is written on the picture: a tap says the sentence (see MissingMedia).
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Image,
-                        contentDescription = "Photo could not be loaded",
-                        tint = Color(0xCCFFFFFF),
-                        modifier = Modifier.size(28.dp)
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = null,
+                            tint = Color(0xCCFFFFFF),
+                            modifier = Modifier.size(28.dp)
+                        )
+                        if (isOffline) {
+                            Text(
+                                text = "Offline — tap to retry",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xCCFFFFFF),
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
         )
@@ -814,7 +872,8 @@ private fun VideoContent(
     thumbnailUrl: String?,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
-    uploadProgress: Float? = null
+    uploadProgress: Float? = null,
+    isOffline: Boolean = false
 ) {
     /*
      * The poster frame, when the sender produced one. It is deliberately *not* `?: mediaUrl`:
@@ -823,6 +882,13 @@ private fun VideoContent(
      * means the dark tile below, which is the honest state.
      */
     val poster = thumbnailUrl?.takeIf { it.isNotBlank() }
+    val ctx = LocalContext.current
+    val posterRequest = remember(poster) {
+        poster?.let {
+            val stable = com.nchat.app.network.MediaCacheKeys.stableKey(it)
+            coil.request.ImageRequest.Builder(ctx).data(it).memoryCacheKey(stable).diskCacheKey(stable).crossfade(false).build()
+        }
+    }
     Box(
         modifier = Modifier
             .width(210.dp)
@@ -832,9 +898,9 @@ private fun VideoContent(
             .combinedClickable(onClick = onClick, onLongClick = onLongPress),
         contentAlignment = Alignment.Center
     ) {
-        if (poster != null) {
+        if (posterRequest != null) {
             AsyncImage(
-                model = poster,
+                model = posterRequest,
                 contentDescription = "Video",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -987,6 +1053,7 @@ private fun VoiceContent(
      * `Dispatchers.IO` inside [MediaFiles] (never on the frame), the result is cached, and a clip
      * that has been played once plays again offline.
      */
+    val downloadCtx = LocalContext.current
     LaunchedEffect(mediaUrl, retryKey) {
         val url = mediaUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (audioFile != null) return@LaunchedEffect
@@ -995,7 +1062,10 @@ private fun VoiceContent(
         val result = MediaFiles.local(url)
         loading = false
         result.fold(
-            onSuccess = { file -> audioFile = file },
+            onSuccess = { file ->
+                audioFile = file
+                runCatching { com.nchat.app.data.media.MediaLifecycle.persistDownloadedFile(downloadCtx, url, file) }
+            },
             onFailure = { error ->
                 if (MediaFiles.isGone(error)) {
                     // The server no longer has it. Remembered, so the next tap answers at once
@@ -1003,7 +1073,7 @@ private fun VoiceContent(
                     // itself keeps its normal look (owner, 2026-11-30).
                     MissingMedia.mark(mediaUrl)
                 } else {
-                    loadError = error.message?.takeIf { it.isNotBlank() } ?: "the download failed"
+                    loadError = com.nchat.app.core.util.UserMessages.forMedia(error)
                 }
                 playWhenReady = false
                 playing = false
@@ -1542,6 +1612,11 @@ private fun LocationContent(mine: Boolean, raw: String) {
             }
         }
     }
+}
+
+private fun java.io.File.mimeTypeFromExtension(): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
 }
 
 /** `lat,lng` out of a location message, or null when the content is not a position. */

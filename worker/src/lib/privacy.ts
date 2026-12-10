@@ -1,5 +1,4 @@
 import type { Env } from '../types';
-import { isDeletedAccount } from './deleted';
 
 export type PrivacyOption = 'everyone' | 'contacts' | 'nobody';
 
@@ -153,6 +152,35 @@ export function applyPrivacy<
   return result;
 }
 
+/**
+ * The caller profile an incoming-call screen may show for `callerId`, as seen by
+ * `receiverId` — the caller's own privacy settings decide (the same
+ * "contacts"/"nobody" rules as everywhere else), not just a bare caller_id.
+ * Shared by `POST /calls` (immediate ring) and waiting-call delivery
+ * (`lib/call-delivery`) so the two paths can never disagree about what the
+ * callee is allowed to see.
+ */
+export async function callerProfileFor(
+  env: Env,
+  callerId: string,
+  receiverId: string,
+): Promise<{ id: string; full_name: unknown; avatar_url?: unknown } | undefined> {
+  const [caller, settings, isFriend] = await Promise.all([
+    env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(callerId).first(),
+    getPrivacySettings(env, callerId),
+    areFriends(env, callerId, receiverId),
+  ]);
+  if (!caller) return undefined;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const row = caller as any;
+  return applyPrivacy(
+    { id: callerId, full_name: row.full_name, avatar_url: row.avatar_url ?? undefined },
+    receiverId,
+    settings,
+    isFriend,
+  );
+}
+
 /** Batch-apply applyPrivacy() to a list of other users' profiles for one viewer. */
 export async function applyPrivacyToList<
   T extends { id: string; avatar_url?: unknown; bio?: unknown; is_online?: unknown; last_seen?: unknown }
@@ -170,44 +198,26 @@ export async function applyPrivacyToList<
   });
 }
 
-/** Pure per-update + account-level Status audience rule shared by statusVisibleTo
- * and bounded fan-out. Both audience settings must independently permit the
- * viewer, and custom audiences fail closed when their audience list is empty. */
-export function statusAudienceAllows(
-  privacy: string,
-  statusVisibility: PrivacyOption,
-  isFriend: boolean,
-  audienceTotal = 0,
-  viewerSelected = false
-): boolean {
-  const settingAllows = statusVisibility === 'everyone' || (statusVisibility === 'contacts' && isFriend);
-  if (!settingAllows) return false;
-  if (privacy === 'everyone') return statusVisibility === 'everyone';
-  if (privacy === 'contacts') return isFriend;
-  if (!isFriend || (privacy !== 'contacts_except' && privacy !== 'only_share_with') || audienceTotal === 0) return false;
-  return privacy === 'contacts_except' ? !viewerSelected : viewerSelected;
-}
-
-/** Status audiences fail closed for unknown options, tombstoned owners and blocks in both directions. */
+/** Status audiences fail closed for unknown options and respect blocks in both directions. */
 export async function statusVisibleTo(
   env: Env, ownerId: string, viewerId: string, privacy: string, statusId?: string
 ): Promise<boolean> {
   if (ownerId === viewerId) return true;
-  const [blocked, friends, settings, gone] = await Promise.all([
+  const [blocked, friends, settings] = await Promise.all([
     env.DB.prepare('SELECT 1 FROM blocked_users WHERE (user_id = ? AND blocked_user_id = ?) OR (user_id = ? AND blocked_user_id = ?) LIMIT 1')
       .bind(ownerId, viewerId, viewerId, ownerId).first(),
     areFriends(env, ownerId, viewerId),
     getPrivacySettings(env, ownerId),
-    isDeletedAccount(env, ownerId),
   ]);
-  if (blocked || gone) return false;
-  if (privacy === 'everyone' || privacy === 'contacts') {
-    return statusAudienceAllows(privacy, settings.status_visibility, friends);
-  }
+  const settingAllows = settings.status_visibility === 'everyone' ||
+    (settings.status_visibility === 'contacts' && friends);
+  if (blocked || !settingAllows) return false;
+  if (privacy === 'everyone') return settings.status_visibility === 'everyone';
+  if (privacy === 'contacts') return friends;
   if (!friends || (privacy !== 'contacts_except' && privacy !== 'only_share_with') || !statusId) return false;
   const audience = await env.DB.prepare(
     'SELECT COUNT(*) AS total, MAX(CASE WHEN user_id = ? THEN 1 ELSE 0 END) AS selected FROM status_audience WHERE status_id = ?'
   ).bind(viewerId, statusId).first<{ total: number; selected: number | null }>();
-  if (!audience) return false;
-  return statusAudienceAllows(privacy, settings.status_visibility, friends, audience.total, !!audience.selected);
+  if (!audience || audience.total === 0) return false;
+  return privacy === 'contacts_except' ? !audience.selected : !!audience.selected;
 }

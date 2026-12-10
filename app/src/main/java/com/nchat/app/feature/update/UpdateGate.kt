@@ -55,6 +55,7 @@ import com.nchat.app.core.update.UpdateForeground
 import com.nchat.app.core.update.UpdateInfo
 import com.nchat.app.core.update.updateCheckDue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,6 +100,8 @@ fun StartupUpdateGate(modifier: Modifier = Modifier) {
     var installing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<Float?>(null) }
     var notice by remember { mutableStateOf<GateNotice?>(null) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var showCancelConfirm by remember { mutableStateOf(false) }
     // Android's "Install unknown apps" screen was opened for this update.
     var awaitingPermission by remember { mutableStateOf(false) }
 
@@ -144,7 +147,7 @@ fun StartupUpdateGate(modifier: Modifier = Modifier) {
         progress = 0f
         notice = null
         awaitingPermission = false
-        scope.launch {
+        downloadJob = scope.launch {
             try {
                 // A file that was already downloaded and checked is reused, not fetched again.
                 val apk = AutoUpdater.downloadUpdate(context, update) { fraction ->
@@ -159,13 +162,24 @@ fun StartupUpdateGate(modifier: Modifier = Modifier) {
                     is InstallResult.Failed -> notice = GateNotice(result.message, isError = true)
                 }
             } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                notice = GateNotice(error.message ?: "Could not download the update.", isError = true)
+                if (error is CancellationException) {
+                    notice = GateNotice("Update cancelled. You can try again later.", isError = true)
+                    throw error
+                }
+                notice = GateNotice(com.nchat.app.core.util.UserMessages.cause(error), isError = true)
             } finally {
                 installing = false
                 progress = null
+                downloadJob = null
             }
         }
+    }
+    fun cancelDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        installing = false
+        progress = null
+        notice = GateNotice("Update cancelled — progress was discarded.", isError = true)
     }
 
     // Back from "Install unknown apps" with the switch on: carry on without another tap.
@@ -177,7 +191,18 @@ fun StartupUpdateGate(modifier: Modifier = Modifier) {
         }
     }
 
-    BackHandler(enabled = !installing) { dismiss() }
+    BackHandler(enabled = true) {
+        if (installing) showCancelConfirm = true else dismiss()
+    }
+    if (showCancelConfirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showCancelConfirm = false },
+            title = { Text("Cancel update?") },
+            text = { Text("The download is in progress. If you cancel now, the progress will be lost.") },
+            confirmButton = { TextButton(onClick = { showCancelConfirm = false; cancelDownload() }) { Text("Cancel update", color = Color(0xFFDC2626)) } },
+            dismissButton = { TextButton(onClick = { showCancelConfirm = false }) { Text("Keep downloading") } }
+        )
+    }
 
     Box(
         modifier = modifier
@@ -322,14 +347,18 @@ fun StartupUpdateGate(modifier: Modifier = Modifier) {
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                // The browser route is for a failure; a step to take does not need a way round it.
                 if (current.isError) {
-                    TextButton(enabled = !installing, onClick = {
-                        if (!AutoUpdater.openReleasePage(context)) {
-                            notice = GateNotice("Could not open a browser on this device.", isError = true)
-                        }
-                    }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                        Text("Open release page in browser")
+                    var showContact by remember { mutableStateOf(false) }
+                    TextButton(enabled = !installing, onClick = { showContact = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                        Text("Contact owner")
+                    }
+                    if (showContact) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showContact = false },
+                            title = { Text("Contact the owner") },
+                            text = { Text("Please contact the owner of this NChat build and share this error:\n\n${current.text}") },
+                            confirmButton = { TextButton(onClick = { showContact = false }){ Text("OK") } }
+                        )
                     }
                 }
             }
@@ -342,12 +371,12 @@ fun StartupUpdateGate(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
             ) {
                 TextButton(
-                    enabled = !installing,
-                    onClick = { dismiss() },
+                    enabled = true,
+                    onClick = { if (installing) showCancelConfirm = true else dismiss() },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = "Not now",
+                        text = if (installing) "Cancel" else "Not now",
                         color = NcTheme.extra.textSecondary,
                         fontSize = 14.sp
                     )

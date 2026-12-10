@@ -47,7 +47,7 @@ class SettingsViewModel : ViewModel() {
                 _state.update {
                     it.copy(
                         checking = false,
-                        notice = error.message ?: "Could not check for updates. Check your connection."
+                        notice = com.nchat.app.core.util.UserMessages.forUpdates(error)
                     )
                 }
             }
@@ -88,7 +88,7 @@ class SettingsViewModel : ViewModel() {
                         installing = false,
                         progress = null,
                         dialogVisible = false,
-                        notice = error.message ?: "Update failed. Please try again."
+                        notice = com.nchat.app.core.util.UserMessages.cause(error)
                     )
                 }
             }

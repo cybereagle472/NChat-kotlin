@@ -298,6 +298,9 @@ class RemoteCallRepository(
     @Volatile
     private var pendingOffer: JsonObject? = null
 
+    @Volatile
+    private var pendingSFrameKey: ByteArray? = null
+
     /** Candidates gathered before the server gave us a call id. */
     private val pendingCandidates = mutableListOf<JsonObject>()
 
@@ -749,7 +752,12 @@ class RemoteCallRepository(
                 NcToaster.show(message)
             }
 
-            val ice = iceServers()
+            com.nchat.app.core.diagnostics.CallTrace.step("dial: fetching turn")
+            val ice = runCatching { iceServers() }.getOrElse {
+                com.nchat.app.core.diagnostics.CallTrace.step("dial: turn fetch failed, using STUN only")
+                emptyList()
+            }
+            com.nchat.app.core.diagnostics.CallTrace.step("dial: turn ready (${ice.size} servers), creating engine (video=$video)")
             var effectiveVideo = video
             val callEngine = withContext(Dispatchers.Default) {
                 WebRtcEngine.create(context, video, listener)
@@ -770,6 +778,9 @@ class RemoteCallRepository(
             } else {
                 null
             }
+            com.nchat.app.core.diagnostics.CallTrace.step(
+                "dial: engine ${if (callEngine == null) "unavailable" else "ready"} (effectiveVideo=$effectiveVideo)"
+            )
             if (callEngine != null) {
                 /*
                  * The screen goes up **after** the engine exists — this is the 1.0.81 order, and it
@@ -827,6 +838,12 @@ class RemoteCallRepository(
             callId = id
             isOfferer = true
             terminated = false
+            // SFrame E2EE: generate per-call key, seal for callee via envelope, set on engine
+            runCatching {
+                val sframeKey = com.nchat.app.network.SFrame.newKey()
+                com.nchat.app.network.E2eeResourceKeys.distributeSFrameKey(id, sframeKey, listOf(personId))
+                engine?.setSFrameKey(sframeKey)
+            }
             drainPendingCandidates()
             // Hung up while the offer was being built: nothing to show, tell the server we gave up.
             if (_active.value == null) {
@@ -845,34 +862,35 @@ class RemoteCallRepository(
             )).copy(id = id, state = CallState.Ringing)
 
             /*
-             * The tone that belongs to the truth the server just told us.
+             * The screen that belongs to the truth the server just told us.
              *
-             * `busy` and `offline` are not "ringing that has not been answered yet": nothing will
-             * happen, so the call is closed at once — with the tone for its reason — instead of
-             * leaving somebody listening to a ringing line for thirty seconds.
+             * `busy`: the line stays — busy tone looping, reason shown, hangup button on
+             * screen — until the user hangs up himself, the way a telephone busy line behaves
+             * (owner decision 2026-12-05, superseding the Dec-03 auto-close after one tone).
+             * `offline`: the server has parked the call as `waiting`; this screen says only
+             * "Calling…" with the calling tone looping (owner follow-up 2026-12-05) and
+             * stays until the user hangs up or the callee comes online — the server then
+             * flips the call to ringing and the `call:ringing` event starts the ringback
+             * and the ring clock from that moment.
+             * Either way the state stays `Ringing` with the reason in `note` (so the overlay
+             * shows its Cancel button) and the ring-timeout job is not armed here, so nothing
+             * closes this screen from underneath the user.
              */
             when (envelope?.reason) {
                 "busy" -> {
                     com.nchat.app.core.diagnostics.CallTrace.step("dial: busy")
                     com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Busy)
-                    _active.value = _active.value?.copy(state = CallState.Ended, note = "They're on another call")
-                    scope.launch {
-                        delay(toneHoldMs(com.nchat.app.core.media.CallTonePlayer.Tone.Busy))
-                        com.nchat.app.core.media.CallTonePlayer.stop()
-                        finish(callId, "declined", 0L)
-                    }
+                    _active.value = _active.value?.copy(note = "They're on another call", alertNote = true)
                     return@safeCallLaunch
                 }
 
                 "offline" -> {
-                    com.nchat.app.core.diagnostics.CallTrace.step("dial: offline")
-                    com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Unreachable)
-                    _active.value = _active.value?.copy(state = CallState.Ended, note = "They're not reachable right now")
-                    scope.launch {
-                        delay(toneHoldMs(com.nchat.app.core.media.CallTonePlayer.Tone.Unreachable))
-                        com.nchat.app.core.media.CallTonePlayer.stop()
-                        finish(callId, "missed", 0L)
-                    }
+                    // Parked server-side as `waiting`: "Calling…" with the calling tone
+                    // looping until they come online (`call:ringing` swaps it for the
+                    // ringback), the line turns busy, or the user hangs up here.
+                    com.nchat.app.core.diagnostics.CallTrace.step("dial: offline — calling, waiting for them to come online")
+                    com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Calling)
+                    _active.value = _active.value?.copy(note = "Calling…", awaitingCallee = true, alertNote = false)
                     return@safeCallLaunch
                 }
 
@@ -882,14 +900,7 @@ class RemoteCallRepository(
                 )
             }
 
-            // No voicemail: nobody picked up within the ring window, so record it as missed.
-            ringJob = scope.launch {
-                delay(RING_TIMEOUT_MS)
-                if (_active.value?.state == CallState.Ringing) {
-                    _active.value = _active.value?.copy(state = CallState.Ended, note = "No answer")
-                    finish(callId, "missed", 0L)
-                }
-            }
+            armRingTimeout()
         }
     }
 
@@ -918,6 +929,7 @@ class RemoteCallRepository(
                 return@safeCallLaunch
             }
             engine = callEngine
+            pendingSFrameKey?.let { callEngine.setSFrameKey(it) }
             com.nchat.app.core.diagnostics.CallTrace.callStarted()
             com.nchat.app.core.diagnostics.CallTrace.step("answer: joining the call")
             _active.value = call.copy(
@@ -946,6 +958,11 @@ class RemoteCallRepository(
             callId = call.id
             isOfferer = false
             terminated = false
+            // Fetch SFrame key caller sealed for us (best-effort)
+            runCatching {
+                val keys = com.nchat.app.network.E2eeResourceKeys.fetchSFrameKeys(call.id)
+                keys.firstOrNull()?.let { engine?.setSFrameKey(it) }
+            }
             drainPendingCandidates()
             requestAudioFocus()
             armConnectingTimeout()
@@ -972,6 +989,8 @@ class RemoteCallRepository(
             0L
         }
         stopTimeouts()
+        // Any hangup silences the ring/busy tone at once (tones loop until stopped).
+        com.nchat.app.core.media.CallTonePlayer.stop()
         // "Cancel" before the server even had an id: stop building the call, do not wait for it.
         if (call.id.isBlank()) dialJob?.cancel()
         _active.value = if (call.state == CallState.Ringing) {
@@ -1082,6 +1101,12 @@ class RemoteCallRepository(
         if (viaSfu) {
             joinViaSfu(callId, groupId, groupName, others, sfu!!.sessionId!!, video)
             return
+        }
+        // Group SFrame: generate key and seal for all other participants (best-effort)
+        val groupSFrameKey = com.nchat.app.network.SFrame.newKey()
+        runCatching {
+            val peers = others.map { it.userId }
+            if (peers.isNotEmpty()) com.nchat.app.network.E2eeResourceKeys.distributeSFrameKey(callId, groupSFrameKey, peers, isGroup = true)
         }
         /*
          * Video is rationed by a rule every phone computes for itself from the same roster, so no
@@ -1740,6 +1765,25 @@ class RemoteCallRepository(
         }
     }
 
+    /**
+     * Arms the no-answer clock: nobody picked up within the ring window, so the call is
+     * recorded as missed. Called when ringing *truly* starts — from [dial] for a direct
+     * ring, and from the `call:ringing` event when a parked ("Calling…") call is delivered
+     * because the callee just came online. The guard keeps a late fire from ever closing
+     * a screen that is still waiting for the callee to appear.
+     */
+    private fun armRingTimeout() {
+        ringJob?.cancel()
+        ringJob = scope.launch {
+            delay(RING_TIMEOUT_MS)
+            val current = _active.value
+            if (current?.state == CallState.Ringing && !current.awaitingCallee) {
+                _active.value = current.copy(state = CallState.Ended, note = "No answer")
+                finish(callId, "missed", 0L)
+            }
+        }
+    }
+
     private fun stopTimeouts() {
         ringJob?.cancel()
         connectingJob?.cancel()
@@ -1750,17 +1794,6 @@ class RemoteCallRepository(
     }
 
     /** Ends a call server-side, tears the media down, and lets the screen show the outcome. */
-    /**
-     * How long a busy or unreachable tone is heard before its call closes itself.
-     *
-     * One full pass of the file, never less than a moment and never more than the ring window — so
-     * a one-second busy tone does not disappear before it is heard, and a twenty-second tone is not
-     * cut off halfway through its own sentence.
-     */
-    private fun toneHoldMs(tone: com.nchat.app.core.media.CallTonePlayer.Tone): Long =
-        com.nchat.app.core.media.CallTonePlayer.durationMs(context, tone)
-            .coerceIn(REASON_TONE_MS, MAX_REASON_TONE_MS)
-
     private fun finish(id: String?, status: String, seconds: Long, media: Boolean = true) {
         if (terminated) return
         terminated = true
@@ -1790,6 +1823,7 @@ class RemoteCallRepository(
         _remoteVideoTrack.value = null
         if (dying != null) scope.launch { delay(SINK_DETACH_MS); dying.close() }
         pendingOffer = null
+        pendingSFrameKey = null
         callId = null
         synchronized(pendingCandidates) { pendingCandidates.clear() }
         everConnected = false
@@ -1901,6 +1935,8 @@ class RemoteCallRepository(
                 val call = runCatching { NcJson.format.decodeFromJsonElement<CallDto>(row) }
                     .getOrNull() ?: return
                 if (call.callerId == myId) return
+                // Pre-fetch SFrame key if caller already sealed one for us
+                scope.launch { runCatching { com.nchat.app.network.E2eeResourceKeys.fetchSFrameKeys(call.id).firstOrNull()?.let { pendingSFrameKey = it } } }
                 if (busy()) {
                     /*
                      * Busy, the way a telephone is busy.
@@ -1934,15 +1970,50 @@ class RemoteCallRepository(
             "call:answered" -> {
                 val id = event.string("callId") ?: event.string("call_id") ?: return
                 if (id != _active.value?.id) return
+                // This call may have waited parked ("Calling…") for the callee to come
+                // online. Our ICE candidates gathered meanwhile were signalled to an
+                // empty room and lost, so after applying their answer we offer again
+                // (the existing restart path) to put fresh candidates in front of a
+                // phone that is finally here to receive them.
+                val wasAwaiting = _active.value?.awaitingCallee == true
                 ringJob?.cancel()
                 // Answered: the ringback has done its job, silence until the line is live.
                 com.nchat.app.core.media.CallTonePlayer.stop()
                 if (_active.value?.state == CallState.Ringing) {
-                    _active.update { it?.copy(state = CallState.Connecting) }
+                    _active.update { it?.copy(state = CallState.Connecting, awaitingCallee = false) }
                 }
                 val answer = event.objectOrNull("answer_sdp") ?: event.objectOrNull("answerSdp")
                 if (answer != null) engine?.applyAnswer(answer)
+                // Callee may have fetched our SFrame key now, but no new key needed; keep ours
                 armConnectingTimeout()
+                if (wasAwaiting && isOfferer) beginRecovery()
+            }
+
+            "call:ringing" -> {
+                /*
+                 * The person we called was offline and we were parked on "Calling…".
+                 * They just came online and their phone is ringing now: the ringback
+                 * starts and the no-answer clock arms from this moment, not from the
+                 * first tap — the screen becomes the ordinary ringing screen at once.
+                 */
+                val id = event.string("callId") ?: event.string("call_id") ?: return
+                val current = _active.value ?: return
+                if (current.id != id || current.state != CallState.Ringing || !current.awaitingCallee) return
+                com.nchat.app.core.diagnostics.CallTrace.step("call: callee online, now ringing")
+                _active.value = current.copy(note = null, awaitingCallee = false)
+                com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Ringing)
+                armRingTimeout()
+            }
+
+            "call:busy" -> {
+                // We were parked on "Calling…" and the person came online already on a
+                // call: the busy line, until the user hangs up himself (as in dial).
+                val id = event.string("callId") ?: event.string("call_id") ?: return
+                val current = _active.value ?: return
+                if (current.id != id || current.state != CallState.Ringing || !current.awaitingCallee) return
+                com.nchat.app.core.diagnostics.CallTrace.step("call: callee online but busy")
+                _active.value = current.copy(note = "They're on another call", awaitingCallee = false, alertNote = true)
+                com.nchat.app.core.media.CallTonePlayer.play(context, com.nchat.app.core.media.CallTonePlayer.Tone.Busy)
             }
 
             "call:signal" -> {
@@ -1990,6 +2061,8 @@ class RemoteCallRepository(
                 if (current != null && (id == null || current.id == id)) {
                     terminated = true
                     stopTimeouts()
+                    // Whatever tone is sounding (calling, ringback, busy) ends with the call.
+                    com.nchat.app.core.media.CallTonePlayer.stop()
                     closeMedia()
                     _active.value = current.copy(
                         state = CallState.Ended,
@@ -2022,6 +2095,7 @@ class RemoteCallRepository(
         if (dying != null) scope.launch { delay(SINK_DETACH_MS); dying.close() }
         callId = null
         pendingOffer = null
+        pendingSFrameKey = null
         synchronized(pendingCandidates) { pendingCandidates.clear() }
         everConnected = false
         terminated = false
@@ -2116,9 +2190,6 @@ class RemoteCallRepository(
         /** The reference's own numbers (`CallModal.tsx:18`, `:26`, `:33`). */
         const val RING_TIMEOUT_MS = 45_000L
 
-        /** The floor and the ceiling for a "busy" or "offline" tone before its call closes. */
-        const val REASON_TONE_MS = 2_600L
-        const val MAX_REASON_TONE_MS = 20_000L
         const val CONNECTING_TIMEOUT_MS = 20_000L
         /**
          * How long a live call may sit in `DISCONNECTED` before it is declared lost.

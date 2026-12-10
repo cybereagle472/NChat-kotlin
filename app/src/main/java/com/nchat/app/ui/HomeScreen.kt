@@ -41,7 +41,6 @@ import com.nchat.app.core.navigation.HomeTab
 import com.nchat.app.core.navigation.NcNavigator
 import com.nchat.app.core.navigation.NcScreen
 import com.nchat.app.data.ServiceLocator
-import com.nchat.app.network.ApiLog
 import com.nchat.app.network.LogOut
 import kotlinx.coroutines.delay
 import com.nchat.app.data.model.Chat
@@ -92,7 +91,6 @@ fun HomeScreen(
     val groupEncryptedSince by ServiceLocator.chatRepository.groupEncryptedSince.collectAsStateWithLifecycle()
     val statuses by ServiceLocator.statusRepository.statuses.collectAsStateWithLifecycle()
     val postState by ServiceLocator.statusRepository.post.collectAsStateWithLifecycle()
-    val statusAudience by ServiceLocator.statusRepository.audience.collectAsStateWithLifecycle()
     val calls by ServiceLocator.callRepository.history.collectAsStateWithLifecycle()
     val friendGraph by ServiceLocator.friendRepository.friends.collectAsStateWithLifecycle()
     val blockedIds by ServiceLocator.friendRepository.blockedIds.collectAsStateWithLifecycle()
@@ -100,7 +98,7 @@ fun HomeScreen(
     // Blocked contacts are hidden from Friends/Requests/Find (their chat row stays put, so the
     // conversation is right where you left it when you unblock).
     val visibleGraph = remember(friendGraph, blockedIds) {
-        friendGraph.filterNot { it.id in blockedIds }
+        if (blockedIds.isEmpty()) friendGraph else friendGraph.filterNot { it.id in blockedIds }
     }
     // Conversation history and current friendship are independent. Keep existing threads in
     // Chats, but do not synthesize a friendship from a chat row (otherwise unfriend is undone).
@@ -126,6 +124,7 @@ fun HomeScreen(
      */
     var syncDiag by remember { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableStateOf(0) }
+    var statusComposing by remember { mutableStateOf(false) }
     // The realtime socket coming up means the account is reachable again: pull everything once
     // more instead of leaving the user on the empty state they were shown while it was down.
     val connection by ServiceLocator.connection.collectAsStateWithLifecycle()
@@ -171,16 +170,8 @@ fun HomeScreen(
          */
         if (chats.isEmpty()) ServiceLocator.chatRepository.refresh()
         ServiceLocator.friendRepository.refresh()
-        // Slice-safe refresh keeps last-good rows on failure, so reconnect always reconciles.
-        ServiceLocator.statusRepository.refresh()
+        if (statuses.isEmpty()) ServiceLocator.statusRepository.refresh()
         if (calls.isEmpty()) ServiceLocator.callRepository.refresh()
-    }
-    // Entering Updates always reconciles with the server and refreshes the audience friend list.
-    LaunchedEffect(navigator.tab) {
-        if (navigator.tab == HomeTab.Status) {
-            ServiceLocator.friendRepository.refresh()
-            ServiceLocator.statusRepository.refresh()
-        }
     }
     LaunchedEffect(chats.size, friendGraph.size, retryTick) {
         if (chats.isNotEmpty() || friendGraph.isNotEmpty()) {
@@ -188,14 +179,10 @@ fun HomeScreen(
             return@LaunchedEffect
         }
         delay(2_500)
-        val failure = ApiLog.lastFailure()
-        syncDiag = if (failure != null) {
-            val outcome = failure.status?.let { "HTTP $it" } ?: (failure.error ?: "no answer")
-            "Can't load your account: ${failure.method} ${failure.path} → $outcome"
-        } else {
-            "Signed in as ${ServiceLocator.tokens.email ?: "this account"}, but the server " +
-                "returned no chats, groups or friends."
-        }
+        // Sync check diagnostic removed — never expose method/path/status/host to users.
+        // Keep generic so empty home screen is still explainable without leaking internals.
+        syncDiag = "Couldn't load your data. Check your connection and tap Retry — " +
+            "or log in again if this keeps happening."
     }
 
     // A friend action that the server refused (409 already friends, network, …) is shown
@@ -239,12 +226,11 @@ fun HomeScreen(
                         friends = friends,
                         myAvatarUrl = me.avatarUrl,
                         postState = postState,
-                        initialAudience = statusAudience,
-                        onAudienceChange = { ServiceLocator.statusRepository.rememberAudience(it) },
+                        onComposingChange = { statusComposing = it },
                         onCreateText = { text, background, font, privacy, audienceIds ->
                             ServiceLocator.statusRepository.createText(text, background, font, privacy, audienceIds)
                         },
-                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy, audienceIds ->
+                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy, audienceIds, thumbnailBytes ->
                             ServiceLocator.statusRepository.createMedia(
                                 bytes = bytes,
                                 mimeType = mimeType,
@@ -253,11 +239,10 @@ fun HomeScreen(
                                 fileName = fileName,
                                 durationMs = durationMs,
                                 privacy = privacy,
-                                audienceIds = audienceIds
+                                audienceIds = audienceIds,
+                                thumbnailBytes = thumbnailBytes
                             )
                         },
-                        onCreateMediaBatch = { ServiceLocator.statusRepository.enqueueMedia(it) },
-                        onRetryPost = { ServiceLocator.statusRepository.retryPost() },
                         onClearPostError = { ServiceLocator.statusRepository.clearPostError() },
                         onDeleteStatus = { id -> ServiceLocator.statusRepository.delete(id) },
                         mutedAuthorIds = mutedAuthors,
@@ -381,10 +366,12 @@ fun HomeScreen(
                 }
             }
 
-            NcBottomBar(
-                selected = navigator.tab,
-                onSelect = navigator::selectTab
-            )
+            androidx.compose.animation.AnimatedVisibility(visible = !statusComposing, enter = fadeIn(), exit = fadeOut()) {
+                NcBottomBar(
+                    selected = navigator.tab,
+                    onSelect = navigator::selectTab
+                )
+            }
         }
         }
 

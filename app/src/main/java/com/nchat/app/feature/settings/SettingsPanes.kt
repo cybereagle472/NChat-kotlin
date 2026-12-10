@@ -647,6 +647,57 @@ fun StoragePane(onBack: () -> Unit) {
                 )
             }
         }
+
+        item(key = "safe-cleanup") {
+            PaneSection(title = "Safe cleanup") {
+                Column(modifier = Modifier.padding(NcSpace.md)) {
+                    Text(
+                        text = "Temp files and preview caches never delete your originals in NChat/Media — verified by StorageReport guards",
+                        color = PaneBody, fontSize = 11.sp, lineHeight = 15.sp
+                    )
+                    Row(modifier = Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val freed = com.nchat.app.data.local.StorageReport.clearTemp(context)
+                                    entries = com.nchat.app.data.local.StorageReport.scanAsync(context)
+                                    NcToaster.show("Temp cleared — freed ${com.nchat.app.data.local.StorageReport.format(freed)}")
+                                }
+                            }, modifier = Modifier.weight(1f)
+                        ) { Text("Clear temp", fontSize = 12.sp) }
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val freed = com.nchat.app.data.local.StorageReport.clearPreviewCache(context)
+                                    entries = com.nchat.app.data.local.StorageReport.scanAsync(context)
+                                    NcToaster.show("Previews cleared — originals kept (${com.nchat.app.data.local.StorageReport.format(freed)})")
+                                }
+                            }, modifier = Modifier.weight(1f)
+                        ) { Text("Clear previews", fontSize = 12.sp) }
+                    }
+                }
+            }
+        }
+
+        item(key = "auto-download") {
+            var prefs by remember { mutableStateOf(com.nchat.app.data.media.MediaAutoDownloadPrefsStore.load(context)) }
+            fun save(next: com.nchat.app.data.media.AutoDownloadPrefs) {
+                prefs = next; com.nchat.app.data.media.MediaAutoDownloadPrefsStore.save(context, next)
+            }
+            PaneSection(title = "Auto-download") {
+                SettingRow(title = "Photos on Wi-Fi", subtitle = "Auto-download images when on Wi-Fi", value = if (prefs.photosOnWifi) "On" else "Off", onClick = { save(prefs.copy(photosOnWifi = !prefs.photosOnWifi)) })
+                SettingRow(title = "Photos on mobile data", subtitle = "Auto-download images on mobile", value = if (prefs.photosOnMobile) "On" else "Off", onClick = { save(prefs.copy(photosOnMobile = !prefs.photosOnMobile)) })
+                SettingRow(title = "Videos on Wi-Fi", subtitle = "Auto-download videos when on Wi-Fi", value = if (prefs.videosOnWifi) "On" else "Off", onClick = { save(prefs.copy(videosOnWifi = !prefs.videosOnWifi)) })
+                SettingRow(title = "Videos on mobile", subtitle = "Videos are large — off recommended", value = if (prefs.videosOnMobile) "On" else "Off", onClick = { save(prefs.copy(videosOnMobile = !prefs.videosOnMobile)) })
+                SettingRow(title = "Documents on Wi-Fi", subtitle = "Auto-download PDFs & files", value = if (prefs.documentsOnWifi) "On" else "Off", onClick = { save(prefs.copy(documentsOnWifi = !prefs.documentsOnWifi)) })
+                SettingRow(title = "Audio on Wi-Fi", subtitle = "Voice notes & audio clips", value = if (prefs.audioOnWifi) "On" else "Off", onClick = { save(prefs.copy(audioOnWifi = !prefs.audioOnWifi)) }, last = true)
+            }
+            Text(
+                text = "Roaming auto-download is always off — respects storage & data saver. Changes apply immediately; media already downloaded stays.",
+                color = PaneBody, fontSize = 11.sp, lineHeight = 15.sp,
+                modifier = Modifier.padding(horizontal = NcSpace.xs, vertical = 6.dp)
+            )
+        }
     }
 
     pendingClear?.let { entry ->
@@ -1495,7 +1546,7 @@ fun AccountSecurityPane(onBack: () -> Unit) {
             result.onSuccess { list ->
                 sessions = list
             }.onFailure { err ->
-                sessionsError = err.message ?: "Could not load active sessions"
+                sessionsError = com.nchat.app.core.util.UserMessages.cause(err)
             }
             loadingSessions = false
         }

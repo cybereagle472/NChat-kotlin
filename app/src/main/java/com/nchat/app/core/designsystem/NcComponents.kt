@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -188,8 +189,23 @@ fun NcAvatar(
             // Draw the image above the fallback: a missing or failed URL never becomes a blank
             // circle, and a custom picture still takes precedence over a group emoji.
             if (!imageUrl.isNullOrBlank()) {
+                // Stable cache key survives signed-URL rotation (?token=…); otherwise every
+                // refresh invalidates the avatar disk cache and offline shows blank.
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val stableKey = remember(imageUrl, size) {
+                    com.nchat.app.network.MediaCacheKeys.stableAvatarKey(imageUrl) + "-${size.value}"
+                }
+                val request = remember(imageUrl, stableKey) {
+                    coil.request.ImageRequest.Builder(context)
+                        .data(imageUrl)
+                        .memoryCacheKey(stableKey)
+                        .diskCacheKey(stableKey)
+                        .size((size.value * 2.75f).toInt())
+                        .crossfade(false)
+                        .build()
+                }
                 AsyncImage(
-                    model = imageUrl,
+                    model = request,
                     contentDescription = name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(size).clip(CircleShape)

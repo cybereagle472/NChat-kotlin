@@ -615,6 +615,7 @@ class NChatApi(private val client: ApiClient) {
         caption: String? = null,
         privacy: String = "contacts",
         contentUrl: String? = null,
+        thumbnailUrl: String? = null,
         fontStyle: String? = null,
         durationMs: Long = 0L,
         audienceIds: List<String> = emptyList(),
@@ -630,6 +631,7 @@ class NChatApi(private val client: ApiClient) {
                 if (backgroundColor != null) put("background_color", backgroundColor)
                 if (caption != null) put("caption", caption)
                 if (contentUrl != null) put("content_url", contentUrl)
+                if (thumbnailUrl != null) put("thumbnail_url", thumbnailUrl)
                 // Both columns exist on the row; sending them is what makes a text status keep
                 // its colour and font for everybody who opens it, not just its author.
                 if (fontStyle != null) put("font_style", fontStyle)
@@ -833,12 +835,19 @@ class NChatApi(private val client: ApiClient) {
         bytes: ByteArray,
         purpose: String? = null,
         onProgress: ((Float) -> Unit)? = null
-    ): MediaDto = decode(
-        client.upload(
-            "/media/upload", fileName, mimeType, bytes, onProgress,
-            purpose?.let { mapOf("purpose" to it) } ?: emptyMap()
-        )
-    )
+    ): MediaDto {
+        val fields = purpose?.let { mapOf("purpose" to it) } ?: emptyMap()
+        // The server caps one upload at 49 MiB (one chunked session); a larger file must not
+        // even try — the old single-shot path would be refused with 413 anyway.
+        require(bytes.size <= MAX_MEDIA_UPLOAD_BYTES) { "The file is too large to send" }
+        if (bytes.size > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+            // Large files travel in resumable chunks (see ChunkedUploader); null means the
+            // chunked attempt gave up, and the single-shot upload below runs instead.
+            val raw = ChunkedUploader(client).upload(bytes, fileName, mimeType, fields, onProgress)
+            if (raw != null) return decode(raw)
+        }
+        return decode(client.upload("/media/upload", fileName, mimeType, bytes, onProgress, fields))
+    }
 
     /**
      * Uploads a file that was sealed on this phone ([E2eeAttachment]) for one person
@@ -854,7 +863,14 @@ class NChatApi(private val client: ApiClient) {
         onProgress: ((Float) -> Unit)? = null
     ): MediaDto {
         require((forUser == null) != (forGroup == null)) { "a sealed file has one audience" }
+        require(bytes.size <= MAX_MEDIA_UPLOAD_BYTES) { "The file is too large to send" }
         val audience = if (forUser != null) mapOf("sealed_for_user" to forUser) else mapOf("sealed_for_group" to forGroup!!)
+        if (bytes.size > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+            // Same chunked-with-fallback shape as uploadMedia: the sealed bytes are opaque to
+            // both paths, so chunking changes nothing about the sealing.
+            val raw = ChunkedUploader(client).upload(bytes, "sealed", "application/octet-stream", audience, onProgress)
+            if (raw != null) return decode(raw)
+        }
         return decode(client.upload("/media/upload", "sealed", "application/octet-stream", bytes, onProgress, audience))
     }
 
@@ -904,6 +920,13 @@ class NChatApi(private val client: ApiClient) {
          * is no end-to-end encryption to wait for.
          */
         const val KEYS_NOT_SET_UP = 501
+
+        /**
+         * The largest file this server accepts — one chunked session (`MAX_UPLOAD_BYTES` in
+         * `worker/src/lib/chunked-media.ts`). Checked here so an oversized pick is refused
+         * with a sentence, not by a 413 half a minute into sending it.
+         */
+        const val MAX_MEDIA_UPLOAD_BYTES = 49L * 1024 * 1024
     }
 
     private fun body(block: JsonObjectBuilder.() -> Unit): JsonObject = buildJsonObject(block)
@@ -920,14 +943,64 @@ class NChatApi(private val client: ApiClient) {
         check(readable.none { SealedMedia.carriesKey(it) }) { "this file can only be sent encrypted" }
     }
 
-    /**
-     * JSON → DTO, with a parse failure written to [ApiLog].
-     *
-     * A `SerializationException` here never reaches the screen: every repository wraps its
-     * call in `runCatching { … }.getOrDefault(emptyList())`, so a shape mismatch looks exactly
-     * like an empty account. Recording it means Settings ▸ Sync check names the type that
-     * failed instead of showing a healthy `200` for a request nothing could read.
-     */
+    /** JSON → DTO, with a parse failure written to internal [ApiLog] (not user-visible). */
+    // ── Remaining E2EE surfaces (profile, status, poll, calls SFrame) ──────────
+
+    suspend fun distributeProfileKeys(keys: List<GroupKey>) {
+        client.post("/e2ee/profile-keys", body { putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    }
+    suspend fun fetchProfileKey(ownerId: String): EnvelopeDto? = try { decode(client.get("/e2ee/profile-keys/$ownerId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
+
+    suspend fun distributeStatusKeys(statusId: String, keys: List<GroupKey>) {
+        client.post("/e2ee/status-keys", body { put("status_id", statusId); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    }
+    suspend fun fetchStatusKey(statusId: String): EnvelopeDto? = try { decode(client.get("/e2ee/status-keys/$statusId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
+    suspend fun fetchStatusKeys(statusIds: List<String>): StatusKeysEnvelope = decode(client.post("/e2ee/status-keys/fetch", body { putJsonArray("status_ids") { statusIds.forEach { add(it) } } }))
+
+    suspend fun distributePollKeys(pollId: String, keys: List<GroupKey>) {
+        client.post("/e2ee/poll-keys", body { put("poll_id", pollId); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    }
+    suspend fun fetchPollKey(pollId: String): EnvelopeDto? = try { decode(client.get("/e2ee/poll-keys/$pollId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
+
+    suspend fun distributeCallKeys(callId: String, kind: String, keys: List<GroupKey>) {
+        client.post("/e2ee/call-keys", body { put("call_id", callId); put("kind", kind); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    }
+    suspend fun fetchCallKeys(callId: String, kind: String): CallKeysEnvelope = decode(client.get("/e2ee/call-keys/$callId/$kind"))
+    suspend fun distributeGroupCallKeys(groupCallId: String, kind: String, keys: List<GroupKey>) {
+        client.post("/e2ee/group-call-keys", body { put("group_call_id", groupCallId); put("kind", kind); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    }
+    suspend fun fetchGroupCallKeys(groupCallId: String, kind: String): CallKeysEnvelope = decode(client.get("/e2ee/group-call-keys/$groupCallId/$kind"))
+
+    suspend fun createE2eeStatus(
+        textContent: String,
+        contentType: String,
+        e2eePayload: String,
+        e2eeKeyId: String,
+        contentUrl: String? = null,
+        thumbnailUrl: String? = null,
+        privacy: String = "contacts",
+        audienceIds: List<String> = emptyList(),
+        durationMs: Long = 0L,
+        backgroundColor: String? = null,
+        fontStyle: String? = null,
+        caption: String? = null,
+    ): StatusEnvelope = decode(client.post("/status", body {
+        put("content_type", contentType); put("text_content", textContent); put("privacy", privacy); put("e2ee_payload", e2eePayload); put("e2ee_key_id", e2eeKeyId)
+        if (contentUrl != null) put("content_url", contentUrl); if (thumbnailUrl != null) put("thumbnail_url", thumbnailUrl)
+        if (durationMs > 0) put("duration", durationMs)
+        if (backgroundColor != null) put("background_color", backgroundColor)
+        if (fontStyle != null) put("font_style", fontStyle)
+        if (caption != null) put("caption", caption)
+        if (audienceIds.isNotEmpty()) putJsonArray("audience_ids") { audienceIds.forEach { add(it) } }
+    }))
+
+    suspend fun createE2eePoll(chatType: String, chatId: String, question: String, options: List<String>, allowMultiple: Boolean, e2eeKeyId: String): PollEnvelope = decode(client.post("/polls", body {
+        put("chat_type", chatType); put("chat_id", chatId); put("question", question); put("options", kotlinx.serialization.json.JsonArray(options.map { kotlinx.serialization.json.JsonPrimitive(it) })); put("allow_multiple", allowMultiple); put("e2ee_enabled", true); put("e2ee_key_id", e2eeKeyId)
+    }))
+    suspend fun votePollE2ee(pollId: String, ciphertext: String): PollEnvelope = decode(client.post("/polls/$pollId/vote", body { put("ciphertext", ciphertext) }))
+    suspend fun startE2eeCall(receiverId: String, callType: String, e2eeOffer: String): CallEnvelope = decode(client.post("/calls", body { put("receiver_id", receiverId); put("call_type", callType); put("e2ee_offer", e2eeOffer) }))
+    suspend fun answerE2eeCall(callId: String, e2eeAnswer: String) { client.post("/calls/$callId/answer", body { put("e2ee_answer", e2eeAnswer) }) }
+
     private inline fun <reified T> decode(raw: String): T = try {
         NcJson.format.decodeFromString<T>(raw)
     } catch (error: Throwable) {
@@ -936,7 +1009,7 @@ class NChatApi(private val client: ApiClient) {
             path = T::class.simpleName ?: "payload",
             status = null,
             millis = 0L,
-            error = error.message?.take(200) ?: error.javaClass.simpleName
+            error = com.nchat.app.core.util.UserMessages.cause(error).take(200)
         )
         throw error
     }

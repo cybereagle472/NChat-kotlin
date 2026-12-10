@@ -56,7 +56,9 @@ data class Poll(
     val totalVotes: Int = 0,
     val allowMultiple: Boolean = false,
     val closedAt: String? = null,
-    val createdAt: String = ""
+    val createdAt: String = "",
+    val e2eeEnabled: Boolean = false,
+    val e2eeKeyId: String? = null
 ) {
     val isClosed: Boolean get() = !closedAt.isNullOrBlank()
 }
@@ -296,6 +298,16 @@ data class ActiveCall(
     val reconnecting: Boolean = false,
 
     /**
+     * Outgoing call parked on the silent "Calling…" screen because the other person is
+     * offline. The server flips the call to ringing the moment they come online
+     * (`call:ringing`), which clears this and starts the ringback + ring clock. While
+     * true, no ring timeout runs — the screen stays until the user hangs up.
+     */
+    val awaitingCallee: Boolean = false,
+    /** The [note] is bad news (the busy line), so the overlay colours it as an alert. */
+    val alertNote: Boolean = false,
+
+    /**
      * The phone's own bandwidth reading says the line is thin (fair or poor), so the camera has
      * been given a smaller budget and the screen says so — quietly, under the name.
      */
@@ -361,7 +373,8 @@ data class Chat(
     val muted: Boolean = false
 )
 
-/** Status (24h story) entry. */
+/** Status (24h story) entry — cached for offline. */
+@Serializable
 @Immutable
 data class StatusUpdate(
     val id: String,
@@ -379,6 +392,11 @@ data class StatusUpdate(
     val contentType: String = "text",
     /** The picture itself, when this is a photo status (`content_url`). */
     val contentUrl: String? = null,
+    /**
+     * Small preview of a photo/video status (`thumbnail_url`), shown while the full media
+     * arrives. Null for older posts made before thumbnails were sent.
+     */
+    val thumbnailUrl: String? = null,
     /** How many other people have seen it — only ever non-zero for my own. */
     val viewCount: Int = 0,
     /**

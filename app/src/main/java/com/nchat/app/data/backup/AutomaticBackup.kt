@@ -59,7 +59,7 @@ class AutomaticBackupWorker(context: Context, params: WorkerParameters) : Corout
             runCatching {
                 prefs(applicationContext).putString(
                     lastErrorKey(account),
-                    failure.message?.take(180) ?: "Automatic backup failed. It will be retried."
+                    com.nchat.app.core.util.UserMessages.cause(failure).take(180)
                 )
             }
             Result.retry()
@@ -123,7 +123,7 @@ class AutomaticBackupWorker(context: Context, params: WorkerParameters) : Corout
                         prefs(context).putString(lastSuccessKey(account), System.currentTimeMillis().toString())
                         result
                     } catch (failure: Exception) {
-                        prefs(context).putString(lastErrorKey(account), failure.message?.take(180) ?: "Backup failed. Try again.")
+                        prefs(context).putString(lastErrorKey(account), com.nchat.app.core.util.UserMessages.cause(failure).take(180))
                         throw failure
                     } finally {
                         passphrase.fill('\u0000')

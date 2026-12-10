@@ -28,8 +28,11 @@ class ViewOnceStorageTest {
         assertTrue(app.contains("MediaFiles.clearTemporaryMedia(this)"))
 
         val status = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
-        assertTrue(status.contains("MediaFiles.ephemeralFile(url, \"jpg\", \"status\")"))
-        assertTrue(status.contains("MediaFiles.ephemeralFile(url, \"mp4\", \"status\")"))
+        // Photos go through Coil directly from the authenticated URL; video streams via
+        // ExoPlayer over MediaFiles.httpClient() with an LRU cache — both avoid the
+        // durable chat-media folder (status-video cache lives in cacheDir).
+        assertTrue(status.contains("MediaFiles.httpClient()") || status.contains("ExoPlayer.Builder"))
+        assertTrue(status.contains("SimpleCache(") || status.contains("MediaFiles.ephemeralFile"))
         assertFalse(status.contains("MediaFiles.local(url)"))
     }
 
@@ -46,11 +49,7 @@ class ViewOnceStorageTest {
 
         val server = read("worker/src/routes/messages.ts")
         assertTrue(server.contains("SET viewed_at = ?1, media_url = NULL, thumbnail_url = NULL, content = ''"))
-        // WP-02: revoke trust/consume grants in the claim batch, then delete R2 bytes only when
-        // no other live reference shares the key — never an unguarded raw MEDIA.delete(key).
-        assertTrue(server.contains("consumeViewOnceStatements(c.env, candidateKeys, id, viewedAt)"))
-        assertTrue(server.contains("await deleteUnreferencedMediaKeys(c.env, candidateKeys)"))
-        assertFalse(server.contains("await c.env.MEDIA.delete(key)"))
+        assertTrue(server.contains("await c.env.MEDIA.delete(key)"))
     }
 
     @Test

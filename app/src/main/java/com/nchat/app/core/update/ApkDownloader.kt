@@ -43,7 +43,7 @@ internal fun shouldUseAndroidDownloadFallback(error: IOException): Boolean {
     return true
 }
 
-private const val RETRY_ELSEWHERE = "Try another network or open the release page in your browser."
+private const val RETRY_ELSEWHERE = "Try another network or contact the owner."
 
 /**
  * What the update page says when every download source has failed.
@@ -56,8 +56,7 @@ private const val RETRY_ELSEWHERE = "Try another network or open the release pag
 internal fun downloadFailureMessage(error: IOException?): String = when {
     error is UpdateHttpException && error.status == 404 ->
         "This update is not on the download server (HTTP 404). A new version can take a few " +
-            "minutes to appear there: please try again shortly. If it keeps happening, open the " +
-            "release page in your browser."
+            "minutes to appear there: please try again shortly. If it keeps happening, contact the owner."
     error is UpdateHttpException -> "The download server returned HTTP ${error.status}. $RETRY_ELSEWHERE"
     error is InvalidUpdateDownload && error.refusedAfterChecks ->
         error.message ?: "The update file is invalid."

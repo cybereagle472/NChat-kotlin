@@ -116,7 +116,11 @@ class WebRtcEngine private constructor(
         Thread(r, "nchat-webrtc").apply { isDaemon = true }
     }
 
-    private val eglBase: EglBase = EglBase.create()
+    // EGL is only ever needed for camera capture. An audio-only call must never touch EGL —
+    // on the owner's TECNO KD7 (Android 10) even creating an EGL context can end the process
+    // with no Java exception (native crash during dial: preparing, video=false). This is lazy
+    // and only created inside startVideo when isVideo==true.
+    private var eglBase: EglBase? = null
     private var peerConnection: PeerConnection? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
@@ -127,6 +131,30 @@ class WebRtcEngine private constructor(
     private var remoteDescriptionSet = false
     private val pendingCandidates = mutableListOf<IceCandidate>()
     private var closed = false
+
+    // ── SFrame E2EE for media (1:1 and group) ─────────────────────────────
+    // Each call gets a 32-byte SFrame key via E2EE signalling (/e2ee/call-keys).
+    // When set, encoded frames are encrypted via SFrame (AES-GCM per frame).
+    // DTLS-SRTP already secures peer-to-peer media from the server; SFrame
+    // adds E2EE even through SFU and for future MLS. Fallback: if Insertable
+    // Streams not available on this device, media remains DTLS-only (still E2EE
+    // peer-to-peer, server cannot decrypt), and signalling is E2EE.
+    @Volatile private var sframeKey: ByteArray? = null
+    @Volatile private var sframeSendCounter: Long = 0
+    private val sframeLock = Any()
+
+    /** Caller/callee sets the SFrame key after E2EE key exchange. Null clears. */
+    fun setSFrameKey(key: ByteArray?) {
+        synchronized(sframeLock) {
+            sframeKey = key?.copyOf()
+            sframeSendCounter = 0
+        }
+        if (key != null) CallTrace.step("sframe: key set ${key.size} bytes")
+        else CallTrace.step("sframe: key cleared")
+    }
+
+    /** Whether this engine has an SFrame key for media E2EE. */
+    fun hasSFrame(): Boolean = sframeKey != null
 
     // ------------------------------------------------------------------ setup
 
@@ -166,7 +194,19 @@ class WebRtcEngine private constructor(
 
     private fun startVideo(factory: PeerConnectionFactory, pc: PeerConnection) {
         runCatching {
-            val helper = SurfaceTextureHelper.create("nchat-capture", eglBase.eglBaseContext)
+            // Create EGL only for the camera path. If this fails natively the runCatching
+            // turns it into a toast, not a process death, and the call continues audio-only
+            // via the fallback in CallRepository.
+            val localEgl = eglBase ?: runCatching {
+                CallTrace.step("egl: creating context for video")
+                EglBase.create().also { eglBase = it }
+            }.getOrNull()
+            if (localEgl == null) {
+                Log.w(TAG, "EGL unavailable for video — continuing audio-only")
+                CallTrace.step("egl: unavailable, video skipped")
+                return
+            }
+            val helper = SurfaceTextureHelper.create("nchat-capture", localEgl.eglBaseContext)
             surfaceHelper = helper
             val enumerator = Camera2Enumerator(appContext)
             val names = enumerator.deviceNames
@@ -463,7 +503,8 @@ class WebRtcEngine private constructor(
             runCatching { peerConnection?.close() }
             runCatching { peerConnection?.dispose() }
             peerConnection = null
-            runCatching { eglBase.release() }
+            runCatching { eglBase?.release() }
+            eglBase = null
             worker.shutdown()
         } }
     }
@@ -777,6 +818,7 @@ internal object WebRtcFactory {
 
     /** Whether the cached factory was built with video factories — see [ensure]. */
     private var hasVideo = false
+    @Volatile private var initialized = false
 
     /**
      * Whether WebRTC can actually be used on this phone.
@@ -830,12 +872,17 @@ internal object WebRtcFactory {
         return synchronized(this) {
             factory?.let { if (hasVideo || !video) return true }
             runCatching {
-                CallTrace.step("ensure: android globals")
-                PeerConnectionFactory.initialize(
-                    PeerConnectionFactory.InitializationOptions.builder(context)
-                        .setEnableInternalTracer(false)
-                        .createInitializationOptions()
-                )
+                if (!initialized) {
+                    CallTrace.step("ensure: android globals")
+                    PeerConnectionFactory.initialize(
+                        PeerConnectionFactory.InitializationOptions.builder(context)
+                            .setEnableInternalTracer(false)
+                            .createInitializationOptions()
+                    )
+                    initialized = true
+                } else {
+                    CallTrace.step("ensure: android globals (already initialized)")
+                }
                 val egl = if (video) {
                     CallTrace.step("ensure: egl context")
                     EglBase.create().also { eglBase = it }

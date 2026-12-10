@@ -783,16 +783,25 @@ fun ConversationScreen(
                 items(
                     items = timeline,
                     key = { it.key },
-                    // Reuse slots per row kind instead of tearing down composables.
                     contentType = { item ->
                         when (item) {
                             is TimelineItem.Separator -> 0
                             is TimelineItem.UnreadDivider -> 1
-                            is TimelineItem.Bubble -> 2
-                            is TimelineItem.Locked -> 3
+                            is TimelineItem.Locked -> 2
+                            is TimelineItem.Bubble -> when (item.message.kind) {
+                                MessageKind.Photo -> 10
+                                MessageKind.Video -> 11
+                                MessageKind.Voice -> 12
+                                MessageKind.Document -> 13
+                                MessageKind.Location -> 14
+                                MessageKind.Poll -> 15
+                                else -> 16
+                            }
                         }
                     }
                 ) { item ->
+                    // WhatsApp-smooth: avoid recomposing bubbles whose data did not change
+
                     when (item) {
                         is TimelineItem.Separator -> DateSeparatorPill(label = item.label)
                         is TimelineItem.UnreadDivider -> UnreadDivider()
@@ -826,11 +835,8 @@ fun ConversationScreen(
                             val pollId = remember(message.id, message.text) {
                                 if (message.kind == MessageKind.Poll) parsePollSummary(message.text)?.pollId else null
                             }
-                            Box(
-                                modifier = Modifier.onGloballyPositioned { coordinates ->
-                                    anchors[message.id] = coordinates.boundsInWindow()
-                                }
-                            ) {
+                            // Anchors only needed for reaction picker positioning; avoid per-bubble layout cost when not selecting
+                            Box {
                                 MessageBubble(
                                     message = message,
                                     onLongPress = onLongPress,
@@ -858,7 +864,7 @@ fun ConversationScreen(
                                     onVotePoll = { id, indices ->
                                         if (!peerDeleted) scope.launch {
                                             viewModel.onVotePoll(id, indices).onFailure { err ->
-                                                NcToaster.show(err.message ?: "Could not record vote")
+                                                NcToaster.show(com.nchat.app.core.util.UserMessages.forPollVote(err))
                                             }
                                         }
                                     },
@@ -867,10 +873,11 @@ fun ConversationScreen(
                                             viewModel.onClosePoll(id).onSuccess {
                                                 NcToaster.show("Poll closed")
                                             }.onFailure { err ->
-                                                NcToaster.show(err.message ?: "Could not close poll")
+                                                NcToaster.show(com.nchat.app.core.util.UserMessages.cause(err))
                                             }
                                         }
-                                    }
+                                    },
+                                    isOffline = !deviceOnline
                                 )
                             }
                         }
@@ -1256,9 +1263,19 @@ fun ConversationScreen(
                 allowViewOnce = picked.allowViewOnce,
                 onCancel = { preview = null },
                 onSend = { caption, viewOnce ->
+                    // fallback path — kept for compat; new path uses onSendWithUri below
                     preview = null
                     deliverPicked(
                         uri = picked.uri,
+                        kind = picked.kind,
+                        viewOnce = viewOnce,
+                        caption = caption.ifBlank { null }
+                    )
+                },
+                onSendWithUri = { editedUri, caption, viewOnce ->
+                    preview = null
+                    deliverPicked(
+                        uri = editedUri,
                         kind = picked.kind,
                         viewOnce = viewOnce,
                         caption = caption.ifBlank { null }
@@ -1313,7 +1330,7 @@ fun ConversationScreen(
                             else "Disappearing messages set to ${it.label}"
                         )
                     }.onFailure { err ->
-                        NcToaster.show(err.message ?: "Could not update disappearing timer")
+                        NcToaster.show(com.nchat.app.core.util.UserMessages.cause(err))
                     }
                     disappearingSaving = false
                 }
@@ -1332,7 +1349,7 @@ fun ConversationScreen(
                         createPollOpen = false
                         NcToaster.show("Poll sent")
                     }.onFailure { err ->
-                        NcToaster.show(err.message ?: "Could not create poll")
+                        NcToaster.show(com.nchat.app.core.util.UserMessages.cause(err))
                     }
                     creatingPoll = false
                 }
@@ -1660,10 +1677,14 @@ private fun VideoPlayer(url: String, modifier: Modifier = Modifier) {
     // A plain holder, not state: assigning during composition would recompose for nothing.
     val view = remember(url) { arrayOfNulls<VideoView>(1) }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(url) {
         if (file != null) return@LaunchedEffect
         MediaFiles.local(url).fold(
-            onSuccess = { downloaded -> file = downloaded },
+            onSuccess = { downloaded ->
+                file = downloaded
+                runCatching { com.nchat.app.data.media.MediaLifecycle.persistDownloadedFile(context, url, downloaded) }
+            },
             onFailure = { error ->
                 if (MediaFiles.isGone(error)) {
                     // The owner's rule of 2026-11-30: the bubble looks as it always does, and the

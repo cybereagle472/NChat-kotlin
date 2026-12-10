@@ -5,7 +5,8 @@ import { limitContact, limitSignal } from '../middleware/rate-limit';
 import { newId, nowIso } from '../lib/id';
 import { signalPayload } from '../lib/signalling';
 import { broadcastToRoom, userRoomId } from '../lib/realtime';
-import { applyPrivacy, getPrivacySettings, areFriends } from '../lib/privacy';
+import { applyPrivacy, getPrivacySettings, areFriends, callerProfileFor } from '../lib/privacy';
+import { freshCallCutoffs } from '../lib/call-cleanup';
 
 const calls = new Hono<{ Bindings: Env; Variables: Variables }>();
 calls.use('*', requireAuth);
@@ -67,7 +68,11 @@ calls.get('/turn-credentials', async (c) => {
 
 calls.post('/', limitContact, async (c) => {
   const userId = c.get('userId');
-  const { receiver_id, call_type, offer_sdp } = await c.req.json().catch(() => ({}));
+  const body = await c.req.json().catch(() => ({}));
+  const receiver_id = body.receiver_id as string;
+  const call_type = body.call_type as string;
+  const offer_sdp = body.offer_sdp;
+  const e2ee_offer = typeof body.e2ee_offer === 'string' ? body.e2ee_offer : null;
   if (typeof receiver_id !== 'string' || !receiver_id || typeof call_type !== 'string' || !call_type) return c.json({ error: 'receiver_id and call_type are required' }, 400);
   if (call_type !== 'audio' && call_type !== 'video') return c.json({ error: 'call_type must be audio or video' }, 400);
   if (receiver_id === userId) return c.json({ error: 'Cannot call yourself' }, 400);
@@ -87,6 +92,10 @@ calls.post('/', limitContact, async (c) => {
    * are asleep or the phone is on silent: that is a different thing, and the app must not tell the
    * caller "offline" when somebody simply did not pick up.
    */
+  // Freshness windows (lib/call-cleanup): only a *recent* ringing/answered row
+  // proves "busy". Without them, one abandoned call row blocked this person
+  // forever — the 2026-12-05 always-busy regression.
+  const cutoffs = freshCallCutoffs();
   const [roomOnline, busyRow] = await Promise.all([
     c.env.REALTIME
       .get(c.env.REALTIME.idFromName(userRoomId(receiver_id)))
@@ -95,9 +104,10 @@ calls.post('/', limitContact, async (c) => {
       .catch(() => ({ sockets: 1 })),
     c.env.DB.prepare(
       `SELECT 1 AS busy FROM calls
-       WHERE (caller_id = ?1 OR receiver_id = ?1) AND status IN ('ringing', 'answered')`
+       WHERE (caller_id = ?1 OR receiver_id = ?1)
+         AND ((status = 'ringing' AND created_at >= ?2) OR (status = 'answered' AND created_at >= ?3))`
     )
-      .bind(receiver_id)
+      .bind(receiver_id, cutoffs.ringingAfter, cutoffs.answeredAfter)
       .first<{ busy: number }>(),
   ]);
   const reason: 'busy' | 'offline' | 'ringing' = busyRow
@@ -108,14 +118,34 @@ calls.post('/', limitContact, async (c) => {
 
   const id = newId();
   const created_at = nowIso();
-  const inserted = await c.env.DB.prepare(
-    `INSERT INTO calls (id, caller_id, receiver_id, call_type, status, offer_sdp, created_at)
-     SELECT ?1, ?2, ?3, ?4, 'ringing', ?5, ?6
-     WHERE NOT EXISTS (SELECT 1 FROM blocked_users WHERE (user_id = ?2 AND blocked_user_id = ?3) OR (user_id = ?3 AND blocked_user_id = ?2))
-       AND EXISTS (SELECT 1 FROM users WHERE id = ?3)`
-  )
-    .bind(id, userId, receiver_id, call_type, offer_sdp ? JSON.stringify(offer_sdp) : null, created_at)
-    .run();
+  // What each answer leaves behind:
+  // - `ringing`: a live row; the callee's phone is ringing now.
+  // - `busy`: recorded already-finished (`busy` + ended_at) — truthful in call
+  //   history, and not a live row that would keep the callee "busy".
+  // - `waiting` (callee offline): parked, not ringing. The moment the callee's
+  //   realtime room gains a socket, lib/call-delivery flips it to `ringing`
+  //   (or `busy`) and tells both sides — the caller watches a quiet "Calling…"
+  //   screen meanwhile, exactly like WhatsApp. A waiting row never counts as
+  //   busy for anyone, and history hides it until it resolves.
+  const rowStatus = reason === 'ringing' ? 'ringing' : reason === 'busy' ? 'busy' : 'waiting';
+  // Try E2EE offer column first (0018), fallback to legacy
+  let inserted;
+  try {
+    await c.env.DB.prepare('SELECT e2ee_offer FROM calls LIMIT 1').first();
+    inserted = await c.env.DB.prepare(
+      `INSERT INTO calls (id, caller_id, receiver_id, call_type, status, offer_sdp, e2ee_offer, created_at, ended_at)
+       SELECT ?1, ?2, ?3, ?4, ?7, ?5, ?9, ?6, ?8
+       WHERE NOT EXISTS (SELECT 1 FROM blocked_users WHERE (user_id = ?2 AND blocked_user_id = ?3) OR (user_id = ?3 AND blocked_user_id = ?2))
+         AND EXISTS (SELECT 1 FROM users WHERE id = ?3)`
+    ).bind(id, userId, receiver_id, call_type, offer_sdp ? JSON.stringify(offer_sdp) : null, created_at, rowStatus, reason === 'ringing' || reason === 'offline' ? null : created_at, e2ee_offer).run();
+  } catch {
+    inserted = await c.env.DB.prepare(
+      `INSERT INTO calls (id, caller_id, receiver_id, call_type, status, offer_sdp, created_at, ended_at)
+       SELECT ?1, ?2, ?3, ?4, ?7, ?5, ?6, ?8
+       WHERE NOT EXISTS (SELECT 1 FROM blocked_users WHERE (user_id = ?2 AND blocked_user_id = ?3) OR (user_id = ?3 AND blocked_user_id = ?2))
+         AND EXISTS (SELECT 1 FROM users WHERE id = ?3)`
+    ).bind(id, userId, receiver_id, call_type, offer_sdp ? JSON.stringify(offer_sdp) : null, created_at, rowStatus, reason === 'ringing' || reason === 'offline' ? null : created_at).run();
+  }
   if (!inserted.meta.changes) {
     const receiver = await c.env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(receiver_id).first();
     return receiver
@@ -123,37 +153,23 @@ calls.post('/', limitContact, async (c) => {
       : c.json({ error: 'User not found' }, 404);
   }
 
-  // The caller's privacy settings govern what the callee's incoming-call
-  // screen shows for them (same "contacts"/"nobody" rules as everywhere
-  // else), not just a bare caller_id.
-  const [caller, callerSettings, isFriend] = await Promise.all([
-    c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(userId).first(),
-    getPrivacySettings(c.env, userId),
-    areFriends(c.env, userId, receiver_id),
-  ]);
-  const callerProfile = caller
-    ? applyPrivacy(
-        {
-          id: userId,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          full_name: (caller as any).full_name,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          avatar_url: (caller as any).avatar_url ?? undefined,
-        },
-        receiver_id,
-        callerSettings,
-        isFriend
-      )
-    : undefined;
-
-  // Ring the callee over their personal realtime room.
-  await broadcastToRoom(c.env, userRoomId(receiver_id), {
-    type: 'call:incoming',
-    call: { id, caller_id: userId, receiver_id, call_type, status: 'ringing', created_at, offer_sdp, caller_profile: callerProfile },
-  });
+  // Ring the callee over their personal realtime room — only for a real ring.
+  // Busy/offline attempts must not raise an incoming-call screen on a phone
+  // the caller was just told is busy or unreachable. (An offline attempt is
+  // parked as `waiting` instead and delivered by lib/call-delivery when the
+  // callee comes online.) The caller profile the incoming screen may show is
+  // the caller's privacy-filtered one — callerProfileFor is shared with that
+  // delivery path so both rings show exactly the same thing.
+  if (reason === 'ringing') {
+    const callerProfile = await callerProfileFor(c.env, userId, receiver_id);
+    await broadcastToRoom(c.env, userRoomId(receiver_id), {
+      type: 'call:incoming',
+      call: { id, caller_id: userId, receiver_id, call_type, status: 'ringing', created_at, offer_sdp, e2ee_offer, caller_profile: callerProfile },
+    });
+  }
 
   return c.json(
-    { call: { id, caller_id: userId, receiver_id, call_type, status: 'ringing', created_at }, reason },
+    { call: { id, caller_id: userId, receiver_id, call_type, status: rowStatus, created_at }, reason },
     201
   );
 });
@@ -178,17 +194,25 @@ calls.post('/:id/signal', limitSignal, async (c) => {
 calls.post('/:id/answer', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
-  const { answer_sdp } = await c.req.json().catch(() => ({}));
+  const body = await c.req.json().catch(() => ({}));
+  const answer_sdp = body.answer_sdp;
+  const e2ee_answer = typeof body.e2ee_answer === 'string' ? body.e2ee_answer : null;
   const call = await getCallOr404(c.env, id);
   if (!call) return c.json({ error: 'Call not found' }, 404);
   if (call.receiver_id !== userId) return c.json({ error: 'Only the callee can answer' }, 403);
   if (call.status !== 'ringing') return c.json({ error: 'Call is no longer ringing' }, 409);
 
-  const answered = await c.env.DB.prepare("UPDATE calls SET status = 'answered', answer_sdp = ? WHERE id = ? AND receiver_id = ? AND status = 'ringing' AND ended_at IS NULL")
-    .bind(JSON.stringify(answer_sdp ?? null), id, userId)
-    .run();
+  let answered;
+  try {
+    await c.env.DB.prepare('SELECT e2ee_answer FROM calls LIMIT 1').first();
+    answered = await c.env.DB.prepare("UPDATE calls SET status = 'answered', answer_sdp = ?, e2ee_answer = ? WHERE id = ? AND receiver_id = ? AND status = 'ringing' AND ended_at IS NULL")
+      .bind(JSON.stringify(answer_sdp ?? null), e2ee_answer, id, userId).run();
+  } catch {
+    answered = await c.env.DB.prepare("UPDATE calls SET status = 'answered', answer_sdp = ? WHERE id = ? AND receiver_id = ? AND status = 'ringing' AND ended_at IS NULL")
+      .bind(JSON.stringify(answer_sdp ?? null), id, userId).run();
+  }
   if (!answered.meta.changes) return c.json({ error: 'Call is no longer ringing' }, 409);
-  await broadcastToRoom(c.env, userRoomId(call.caller_id), { type: 'call:answered', callId: id, answer_sdp });
+  await broadcastToRoom(c.env, userRoomId(call.caller_id), { type: 'call:answered', callId: id, answer_sdp, e2ee_answer });
   return c.json({ success: true });
 });
 
@@ -277,10 +301,13 @@ calls.post('/:id/end', async (c) => {
 calls.get('/history', async (c) => {
   const userId = c.get('userId');
   const limit = Math.min(Math.max(Number(c.req.query('limit')) || 50, 1), 200);
+  // Waiting (parked, callee-offline) calls stay out of history until they are
+  // delivered (ringing) or end — a caller still watching "Calling…" has no
+  // finished call to list yet, and older apps would not know the status.
   const { results } = await c.env.DB.prepare(
     `SELECT cl.*, u.id as other_id, u.full_name, u.avatar_url FROM calls cl
      JOIN users u ON u.id = (CASE WHEN cl.caller_id = ? THEN cl.receiver_id ELSE cl.caller_id END)
-     WHERE cl.caller_id = ? OR cl.receiver_id = ?
+     WHERE (cl.caller_id = ? OR cl.receiver_id = ?) AND cl.status != 'waiting'
      ORDER BY cl.created_at DESC LIMIT ?`
   )
     .bind(userId, userId, userId, limit)

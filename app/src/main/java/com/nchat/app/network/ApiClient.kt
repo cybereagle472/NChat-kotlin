@@ -126,6 +126,26 @@ class ApiClient(
         return ensureSuccess(first)
     }
 
+    /**
+     * One raw chunk of a chunked upload (`PUT /media/chunked/:id/part/:n`) — the
+     * octet-stream sibling of [upload], with the same expired-token retry.
+     */
+    suspend fun putBytes(path: String, bytes: ByteArray): String {
+        check(isConfigured) { "No backend configured" }
+        fun request(token: String?) = Request.Builder()
+            .url(url(path, emptyMap()))
+            .apply { if (token != null) header("authorization", "Bearer $token") }
+            .put(bytes.toRequestBody("application/octet-stream".toMediaType()))
+            .build()
+        val attemptedToken = tokens.accessToken
+        val first = execute(request(attemptedToken))
+        if (first.status == 401) {
+            val refreshed = refreshAccessToken(attemptedToken)
+            if (refreshed != null) return ensureSuccess(execute(request(refreshed)))
+        }
+        return ensureSuccess(first)
+    }
+
     private suspend fun send(
         method: String,
         path: String,
@@ -203,11 +223,7 @@ class ApiClient(
     }
 
     /**
-     * Runs the call and records it in [ApiLog].
-     *
-     * The log is what Settings ▸ Sync check prints: without it, a failed request is
-     * indistinguishable from an empty account, because every repository turns a failure into
-     * an empty list on purpose.
+     * Runs the call and records it in [ApiLog] (internal diagnostics only, never user-visible).
      */
     private suspend fun execute(request: Request): Snapshot = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
@@ -230,7 +246,7 @@ class ApiClient(
                 path,
                 null,
                 System.currentTimeMillis() - started,
-                error.message ?: error.javaClass.simpleName
+                com.nchat.app.core.util.UserMessages.cause(error)
             )
             throw error
         }

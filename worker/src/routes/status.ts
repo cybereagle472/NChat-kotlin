@@ -4,8 +4,7 @@ import { requireAuth } from '../middleware/auth';
 import { limitSend } from '../middleware/rate-limit';
 import { attachmentProofs, attachmentProofGuard, writeWithMediaReferences } from '../lib/media-access';
 import { exceedsTextLimits } from '../lib/input';
-import { deletedAmong, isDeletedAccount } from '../lib/deleted';
-import { applyPrivacy, applyPrivacyToList, getFriendIdSet, getPrivacySettings, statusAudienceAllows, statusVisibleTo } from '../lib/privacy';
+import { applyPrivacyToList, areFriends, statusVisibleTo } from '../lib/privacy';
 import { newId, nowIso } from '../lib/id';
 import { broadcastToUser } from '../lib/realtime';
 import { localMediaKey } from '../lib/media-access';
@@ -14,20 +13,12 @@ import { deleteUnreferencedMediaKeys } from '../lib/media-cleanup';
 const status = new Hono<{ Bindings: Env; Variables: Variables }>();
 status.use('*', requireAuth);
 
-const STATUS_CONTENT_TYPES = new Set(['text', 'image', 'photo', 'video', 'audio']);
-const STATUS_PRIVACIES = new Set(['contacts', 'everyone', 'nobody', 'contacts_except', 'only_share_with']);
-const MAX_STATUS_DURATION_MS = 180_000;
-const FANOUT_CHUNK = 20;
-const NOT_DELETED = (ownerExpr: string) =>
-  `NOT EXISTS (SELECT 1 FROM deleted_accounts da WHERE da.user_id = ${ownerExpr})`;
-
-/** All current active (unblocked, non-deleted) friend ids for a user (order-independent friendships table). */
+/** All current active (unblocked) friend ids for a user (order-independent friendships table). */
 async function friendIdsOf(env: Env, userId: string): Promise<string[]> {
   const { results } = await env.DB.prepare(
     `SELECT CASE WHEN f.user1_id = ?1 THEN f.user2_id ELSE f.user1_id END as friend_id
      FROM friendships f
      WHERE (f.user1_id = ?1 OR f.user2_id = ?1)
-       AND ${NOT_DELETED('CASE WHEN f.user1_id = ?1 THEN f.user2_id ELSE f.user1_id END')}
        AND NOT EXISTS (SELECT 1 FROM blocked_users b
          WHERE (b.user_id = f.user1_id AND b.blocked_user_id = f.user2_id)
             OR (b.user_id = f.user2_id AND b.blocked_user_id = f.user1_id))`
@@ -37,123 +28,110 @@ async function friendIdsOf(env: Env, userId: string): Promise<string[]> {
   return (results ?? []).map((r) => r.friend_id);
 }
 
-function hasInvalidStringField(body: Record<string, unknown>, fields: string[]): boolean {
-  return fields.some((field) => body[field] !== undefined && body[field] !== null && typeof body[field] !== 'string');
-}
-
 status.post('/', limitSend, async (c) => {
   const userId = c.get('userId');
-  const raw = await c.req.json().catch(() => null);
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return c.json({ error: 'Invalid status body' }, 400);
-  const body = raw as Record<string, unknown>;
-  if (hasInvalidStringField(body, [
-    'text_content', 'caption', 'content_url', 'thumbnail_url', 'content_type',
-    'background_color', 'font_style', 'privacy',
-  ])) return c.json({ error: 'Invalid status field type' }, 400);
-  if (exceedsTextLimits(body, {text_content:4096, caption:4096, content_url:2048, thumbnail_url:65536, content_type:64, background_color:512, font_style:512, privacy:64})) return c.json({ error: 'Status field too long' }, 400);
-
-  const contentType = body.content_type ?? 'text';
-  if (typeof contentType !== 'string' || !STATUS_CONTENT_TYPES.has(contentType)) {
-    return c.json({ error: 'Unsupported status content_type' }, 400);
-  }
-  const duration = body.duration ?? null;
-  if (duration !== null && (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0 || duration > MAX_STATUS_DURATION_MS)) {
-    return c.json({ error: 'duration must be milliseconds between 0 and 180000' }, 400);
-  }
-
+  const body = await c.req.json().catch(() => ({}));
+  // E2EE fields: e2ee_payload is ciphertext (caption + media pointers) encrypted with per-status key
+  if (exceedsTextLimits(body, {text_content:4096, caption:4096, content_url:2048, thumbnail_url:65536, content_type:512, background_color:512, font_style:512, privacy:512, e2ee_payload:131072, e2ee_key_id:512})) return c.json({ error: 'Status field too long' }, 400);
+  const e2eePayload = typeof body.e2ee_payload === 'string' ? body.e2ee_payload : null;
+  const e2eeKeyId = typeof body.e2ee_key_id === 'string' ? body.e2ee_key_id : null;
+  if (e2eePayload && e2eePayload.length > 131072) return c.json({ error: 'e2ee_payload too large' }, 400);
+  if (e2eeKeyId && !/^[A-Za-z0-9+/=_-]{1,512}$/.test(e2eeKeyId)) return c.json({ error: 'Invalid e2ee_key_id' }, 400);
   const privacy = body.privacy ?? 'contacts';
-  if (typeof privacy !== 'string' || !STATUS_PRIVACIES.has(privacy)) {
+  const audienceIds: string[] = Array.isArray(body.audience_ids)
+    ? [...new Set((body.audience_ids as unknown[]).filter((id): id is string => typeof id === 'string' && id.length > 0))]
+    : [];
+  if (privacy !== 'contacts' && privacy !== 'everyone' && privacy !== 'nobody' && privacy !== 'contacts_except' && privacy !== 'only_share_with') {
     return c.json({ error: 'Unsupported status audience' }, 400);
   }
-  if (body.audience_ids !== undefined && body.audience_ids !== null && !Array.isArray(body.audience_ids)) {
-    return c.json({ error: 'audience_ids must be an array of friend ids' }, 400);
-  }
-  const rawAudience = (body.audience_ids as unknown[] | undefined) ?? [];
-  if (rawAudience.some((id) => typeof id !== 'string' || !id || id.length > 128)) {
-    return c.json({ error: 'Invalid audience id' }, 400);
-  }
-  const audienceIds = [...new Set(rawAudience as string[])];
-  const customAudience = privacy === 'contacts_except' || privacy === 'only_share_with';
-  if (audienceIds.length > 500 || (customAudience && audienceIds.length === 0)) {
+  if (audienceIds.length > 500 || ((privacy === 'contacts_except' || privacy === 'only_share_with') && audienceIds.length === 0)) {
     return c.json({ error: 'Choose at least one friend for a custom audience (maximum 500)' }, 400);
   }
-  if (!customAudience && audienceIds.length > 0) return c.json({ error: 'audience_ids require a custom audience' }, 400);
+  if (privacy !== 'contacts_except' && privacy !== 'only_share_with' && audienceIds.length > 0) return c.json({ error: 'audience_ids require a custom audience' }, 400);
   if (audienceIds.length > 0) {
-    if (audienceIds.includes(userId)) return c.json({ error: 'Audience cannot include yourself' }, 400);
-    const [friendSet, gone] = await Promise.all([
-      getFriendIdSet(c.env, userId, audienceIds),
-      deletedAmong(c.env, audienceIds),
-    ]);
-    if (audienceIds.some((id) => !friendSet.has(id) || gone.has(id))) {
-      return c.json({ error: 'Audience can only include current friends' }, 400);
-    }
+    const friends = await Promise.all(audienceIds.map((friendId: string) => areFriends(c.env, userId, friendId)));
+    if (friends.some((isFriend: boolean) => !isFriend)) return c.json({ error: 'Audience can only include current friends' }, 400);
   }
-
   const proofs = await attachmentProofs(c.env, userId, [body.content_url, body.thumbnail_url]);
   if (!proofs) return c.json({ error: 'Cannot attach this file' }, 403);
+  // Duration enforcement — client already gates, server is the source of truth.
+  const rawDuration = body.duration;
+  const durationNum = rawDuration == null ? null : Number(rawDuration);
+  if (durationNum != null) {
+    if (!Number.isFinite(durationNum) || durationNum < 0 || durationNum > 180_000) {
+      return c.json({ error: 'Invalid duration' }, 400);
+    }
+    const ct = String(body.content_type ?? '');
+    if (ct === 'video' && durationNum > 18_000) {
+      return c.json({ error: 'Video status must be 18 seconds or less' }, 400);
+    }
+    if (ct === 'audio' && durationNum > 30_000) {
+      return c.json({ error: 'Voice status must be 30 seconds or less' }, 400);
+    }
+  }
   const id = newId();
   const created_at = nowIso();
   const expires_at = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
 
-  const write = c.env.DB.prepare(
-    `INSERT INTO statuses (id, user_id, content_type, content_url, text_content, background_color, font_style, thumbnail_url, duration, caption, privacy, created_at, expires_at)
+  // Try E2EE columns first (migration 0018); fall back to legacy insert if not present
+  let write: D1PreparedStatement;
+  const e2eeInsert = `INSERT INTO statuses (id, user_id, content_type, content_url, text_content, background_color, font_style, thumbnail_url, duration, caption, privacy, created_at, expires_at, e2ee_payload, e2ee_key_id)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16
+     WHERE ${attachmentProofGuard('?2', '?14', true)}`;
+  const legacyInsert = `INSERT INTO statuses (id, user_id, content_type, content_url, text_content, background_color, font_style, thumbnail_url, duration, caption, privacy, created_at, expires_at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
-     WHERE ${attachmentProofGuard('?2', '?14', true)}`
-  )
-    .bind(
+     WHERE ${attachmentProofGuard('?2', '?14', true)}`;
+  const baseBind = [
       id,
       userId,
-      contentType,
+      body.content_type ?? 'text',
       body.content_url ?? null,
       body.text_content ?? null,
       body.background_color ?? null,
       body.font_style ?? null,
       body.thumbnail_url ?? null,
-      duration,
+      body.duration ?? null,
       body.caption ?? null,
       privacy,
       created_at,
       expires_at,
-      JSON.stringify(proofs)
-    );
-  // Status row, media provenance/lifecycle promotion, and custom audience rows
-  // commit in ONE D1 batch — even for text updates with zero media references.
-  const audienceStatements = audienceIds.map((friendId) => c.env.DB.prepare(
-    'INSERT INTO status_audience (status_id, user_id) VALUES (?, ?)'
-  ).bind(id, friendId));
-  const inserted = await writeWithMediaReferences(
-    c.env, write, 'status', id, userId, [body.content_url, body.thumbnail_url], false, audienceStatements
-  );
+  ] as unknown[];
+  // Choose insert based on whether E2EE columns exist (0018)
+  let hasE2ee = false;
+  try { await c.env.DB.prepare('SELECT e2ee_payload FROM statuses LIMIT 1').first(); hasE2ee = true; } catch { hasE2ee = false; }
+  if (hasE2ee) {
+    write = c.env.DB.prepare(e2eeInsert).bind(...baseBind, JSON.stringify(proofs), e2eePayload, e2eeKeyId);
+  } else {
+    write = c.env.DB.prepare(legacyInsert).bind(...baseBind, JSON.stringify(proofs));
+  }
+  const inserted = await writeWithMediaReferences(c.env, write, 'status', id, userId, [body.content_url, body.thumbnail_url]);
   if (!inserted.meta.changes) return c.json({ error: 'Cannot attach this file' }, 403);
+  if (audienceIds.length > 0) {
+    await c.env.DB.batch(audienceIds.map((friendId: string) => c.env.DB.prepare(
+      'INSERT INTO status_audience (status_id, user_id) VALUES (?, ?)'
+    ).bind(id, friendId)));
+  }
 
   const row = await c.env.DB.prepare('SELECT * FROM statuses WHERE id = ?').bind(id).first();
 
-  // Bounded fan-out after commit: one poster read, one settings read and one
-  // friend-list read regardless of friend count. Every recipient here is an
-  // active friend, so one applyPrivacy pass yields the exact redacted avatar.
-  const [poster, ownerSettings, friendIds] = await Promise.all([
-    c.env.DB.prepare('SELECT full_name, username, avatar_url FROM users WHERE id = ?')
-      .bind(userId)
-      .first<{ full_name: string; username: string | null; avatar_url: string | null }>(),
-    getPrivacySettings(c.env, userId),
-    friendIdsOf(c.env, userId),
-  ]);
-  const audienceSet = new Set(audienceIds);
-  const recipients = friendIds.filter((friendId) =>
-    statusAudienceAllows(privacy, ownerSettings.status_visibility, true, audienceSet.size, audienceSet.has(friendId))
+  // Let every friend's open app know a new status just went up — this is
+  // what makes the "recent updates" list (and the ring around an avatar)
+  // appear live instead of only after the next manual refresh.
+  const poster = await c.env.DB.prepare('SELECT full_name, username, avatar_url FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ full_name: string; username: string | null; avatar_url: string | null }>();
+
+  const friendIds = await friendIdsOf(c.env, userId);
+  const visibility = await Promise.all(friendIds.map((friendId) => statusVisibleTo(c.env, userId, friendId, privacy, id)));
+  await Promise.all(
+    friendIds.filter((_, index) => visibility[index]).map(async (friendId) => {
+      const [profile] = await applyPrivacyToList(c.env, friendId, [{ id: userId, avatar_url: poster?.avatar_url }]);
+      return broadcastToUser(c.env, friendId, {
+        type: 'status:new',
+        status: { ...row, full_name: poster?.full_name, username: poster?.username, avatar_url: profile.avatar_url }
+      });
+    })
   );
-  const redacted = applyPrivacy(
-    { id: userId, avatar_url: poster?.avatar_url ?? undefined },
-    '__status_friend__',
-    ownerSettings,
-    true
-  );
-  for (let i = 0; i < recipients.length; i += FANOUT_CHUNK) {
-    await Promise.allSettled(recipients.slice(i, i + FANOUT_CHUNK).map((friendId) => broadcastToUser(c.env, friendId, {
-      type: 'status:new',
-      status: { ...row, full_name: poster?.full_name, username: poster?.username, avatar_url: redacted.avatar_url }
-    })));
-  }
 
   return c.json({ status: row }, 201);
 });
@@ -181,34 +159,29 @@ status.get('/mine', async (c) => {
 // which *contact* appears first by most-recent activity separately.
 status.get('/feed', async (c) => {
   const userId = c.get('userId');
-  // Set-based exact audience filtering in SQL: one feed query plus one batched
-  // privacy pass, independent of friend or status count (well under D1's 50-query cap).
   const { results } = await c.env.DB.prepare(
     `SELECT s.*, u.full_name, u.username, u.avatar_url,
-       EXISTS(SELECT 1 FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id = ?1) as viewed_by_me
+       EXISTS(SELECT 1 FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id = ?) as viewed_by_me
      FROM statuses s
      JOIN users u ON u.id = s.user_id
-     JOIN friendships f ON (f.user1_id = ?1 AND f.user2_id = s.user_id) OR (f.user2_id = ?1 AND f.user1_id = s.user_id)
+     JOIN friendships f ON (f.user1_id = ? AND f.user2_id = s.user_id) OR (f.user2_id = ? AND f.user1_id = s.user_id)
      LEFT JOIN privacy_settings ps ON ps.user_id = s.user_id
      WHERE datetime(s.expires_at) > datetime('now')
-       AND ${NOT_DELETED('s.user_id')}
-       AND (
-         (s.privacy = 'everyone' AND coalesce(ps.status_visibility, 'contacts') = 'everyone')
-         OR (s.privacy = 'contacts' AND coalesce(ps.status_visibility, 'contacts') IN ('everyone', 'contacts'))
-         OR (s.privacy = 'contacts_except' AND coalesce(ps.status_visibility, 'contacts') IN ('everyone', 'contacts')
-           AND EXISTS (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id)
-           AND NOT EXISTS (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id AND sa.user_id = ?1))
-         OR (s.privacy = 'only_share_with' AND coalesce(ps.status_visibility, 'contacts') IN ('everyone', 'contacts')
-           AND EXISTS (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id AND sa.user_id = ?1))
-       )
-       AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.user_id = s.user_id AND b.blocked_user_id = ?1)
-         OR (b.user_id = ?1 AND b.blocked_user_id = s.user_id))
-       AND s.user_id NOT IN (SELECT muted_user_id FROM muted_statuses WHERE user_id = ?1)
+       AND s.privacy IN ('everyone', 'contacts', 'contacts_except', 'only_share_with')
+       AND coalesce(ps.status_visibility, 'contacts') IN ('everyone', 'contacts')
+       AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.user_id = s.user_id AND b.blocked_user_id = ?)
+         OR (b.user_id = ? AND b.blocked_user_id = s.user_id))
+       AND s.user_id NOT IN (SELECT muted_user_id FROM muted_statuses WHERE user_id = ?)
      ORDER BY s.created_at ASC`
   )
-    .bind(userId)
+    .bind(userId, userId, userId, userId, userId, userId)
     .all<{ user_id: string; avatar_url: string | null; [key: string]: unknown }>();
-  const rows = results ?? [];
+  const candidates = results ?? [];
+  const visible = await Promise.all(candidates.map(async (row) => ({
+    row,
+    allowed: await statusVisibleTo(c.env, row.user_id, userId, String(row.privacy), String(row.id)),
+  })));
+  const rows = visible.filter((entry) => entry.allowed).map((entry) => entry.row);
   const profiles = await applyPrivacyToList(c.env, userId, rows.map(row => ({ id: row.user_id, avatar_url: row.avatar_url })));
   return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })) });
 });
@@ -217,8 +190,7 @@ status.post('/:id/view', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
 
-  const liveStatusSql = `SELECT user_id, privacy FROM statuses s WHERE s.id = ?1 AND datetime(s.expires_at) > datetime('now') AND ${NOT_DELETED('s.user_id')}`;
-  const statusRow = await c.env.DB.prepare(liveStatusSql)
+  const statusRow = await c.env.DB.prepare("SELECT user_id, privacy FROM statuses WHERE id = ? AND datetime(expires_at) > datetime('now')")
     .bind(id)
     .first<{ user_id: string; privacy: string }>();
   if (!statusRow || !(await statusVisibleTo(c.env, statusRow.user_id, userId, statusRow.privacy, id))) return c.json({ error: 'Status not found' }, 404);
@@ -229,23 +201,21 @@ status.post('/:id/view', async (c) => {
     return c.json({ success: true });
   }
 
-  // Repeat the audience, block, tombstone and expiry checks in the write, because
-  // the status may have changed since it was read above. Both audience settings
-  // must independently permit the viewer, and custom lists fail closed when empty.
+  // Repeat the audience, block and expiry checks in the write, because the
+  // status may have changed since it was read above. Both audience settings
+  // must independently permit the viewer.
   const friendship = `EXISTS (SELECT 1 FROM friendships f WHERE
     (f.user1_id = s.user_id AND f.user2_id = ?3) OR (f.user1_id = ?3 AND f.user2_id = s.user_id))`;
   const viewId = newId();
   const viewWrite = c.env.DB.prepare(`INSERT OR IGNORE INTO status_views (id, status_id, viewer_id)
     SELECT ?1, s.id, ?3 FROM statuses s LEFT JOIN privacy_settings ps ON ps.user_id = s.user_id
     WHERE s.id = ?2 AND datetime(s.expires_at) > datetime('now')
-      AND ${NOT_DELETED('s.user_id')}
       AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE
         (b.user_id = s.user_id AND b.blocked_user_id = ?3) OR (b.user_id = ?3 AND b.blocked_user_id = s.user_id))
       AND ((s.privacy = 'everyone' AND coalesce(ps.status_visibility, 'contacts') = 'everyone') OR
         (s.privacy = 'contacts' AND ${friendship}) OR
-        (s.privacy = 'contacts_except' AND ${friendship}
-          AND EXISTS (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id)
-          AND NOT EXISTS (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id AND sa.user_id = ?3)) OR
+        (s.privacy = 'contacts_except' AND ${friendship} AND NOT EXISTS
+          (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id AND sa.user_id = ?3)) OR
         (s.privacy = 'only_share_with' AND ${friendship} AND EXISTS
           (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id AND sa.user_id = ?3)))
       AND (coalesce(ps.status_visibility, 'contacts') = 'everyone' OR
@@ -261,7 +231,7 @@ status.post('/:id/view', async (c) => {
 
   if (!inserted.meta.changes) {
     // A duplicate is successful only while the current status is still visible.
-    const current = await c.env.DB.prepare(liveStatusSql)
+    const current = await c.env.DB.prepare("SELECT user_id, privacy FROM statuses WHERE id = ? AND datetime(expires_at) > datetime('now')")
       .bind(id).first<{ user_id: string; privacy: string }>();
     if (!current || !(await statusVisibleTo(c.env, current.user_id, userId, current.privacy, id))) return c.json({ error: 'Status not found' }, 404);
     return c.json({ success: true });
@@ -294,7 +264,6 @@ status.get('/:id/views', async (c) => {
      JOIN users u ON u.id = sv.viewer_id
      JOIN statuses s ON s.id = sv.status_id
      WHERE sv.status_id = ? AND sv.viewer_id != s.user_id
-       AND ${NOT_DELETED('sv.viewer_id')}
      ORDER BY sv.viewed_at DESC`
   )
     .bind(id)
@@ -308,69 +277,29 @@ status.delete('/:id', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
   const row = await c.env.DB.prepare(
-    'SELECT content_url, thumbnail_url, privacy FROM statuses WHERE id = ? AND user_id = ?'
-  ).bind(id, userId).first<{ content_url: string | null; thumbnail_url: string | null; privacy: string }>();
-  // Snapshot the permitted audience before DELETE cascades `status_audience` away, using the
-  // exact same predicate as POST fan-out (owner settings + active unblocked friends + selection).
-  const recipients: string[] = [];
-  if (row) {
-    const custom = row.privacy === 'contacts_except' || row.privacy === 'only_share_with';
-    const [ownerSettings, friendIds, selected] = await Promise.all([
-      getPrivacySettings(c.env, userId),
-      friendIdsOf(c.env, userId),
-      custom
-        ? c.env.DB.prepare('SELECT user_id FROM status_audience WHERE status_id = ?').bind(id).all<{ user_id: string }>()
-        : Promise.resolve({ results: [] as Array<{ user_id: string }> }),
-    ]);
-    const audienceSet = new Set((selected.results ?? []).map((r) => r.user_id));
-    for (const friendId of friendIds) {
-      if (statusAudienceAllows(row.privacy, ownerSettings.status_visibility, true, audienceSet.size, audienceSet.has(friendId))) {
-        recipients.push(friendId);
-      }
-    }
-  }
+    'SELECT content_url, thumbnail_url FROM statuses WHERE id = ? AND user_id = ?'
+  ).bind(id, userId).first<{ content_url: string | null; thumbnail_url: string | null }>();
   const keys = row ? [row.content_url, row.thumbnail_url].map((address) => localMediaKey(c.env, address))
     .filter((parsed) => parsed.local && parsed.key).map((parsed) => parsed.key!) : [];
   const markLifecycle = keys.map((key) => c.env.DB.prepare(
     `UPDATE media_attachments SET media_type = 'status' WHERE file_path = ?1
      AND EXISTS (SELECT 1 FROM statuses WHERE id = ?2 AND user_id = ?3)`
   ).bind(key, id, userId));
-  const writes = await c.env.DB.batch([
+  await c.env.DB.batch([
     ...markLifecycle,
     c.env.DB.prepare('DELETE FROM statuses WHERE id = ? AND user_id = ?').bind(id, userId),
   ]);
-  const deleted = (writes[writes.length - 1]?.meta.changes ?? 0) > 0;
-  if (keys.length) {
-    await deleteUnreferencedMediaKeys(c.env, keys).catch((err) => {
-      console.error('[status] post-delete liveness check failed; keeping R2 bytes for sweep:', String(err).slice(0, 200));
-      return 0;
-    });
-  }
-  if (deleted) {
-    // After commit: tell the author (other devices / open viewer) and only permitted viewers.
-    const targets = [userId, ...recipients];
-    for (let i = 0; i < targets.length; i += FANOUT_CHUNK) {
-      await Promise.allSettled(targets.slice(i, i + FANOUT_CHUNK).map((targetId) =>
-        broadcastToUser(c.env, targetId, { type: 'status:deleted', id, user_id: userId })
-      ));
-    }
-  }
+  if (keys.length) await deleteUnreferencedMediaKeys(c.env, keys);
   return c.json({ success: true });
 });
 
 // Mute/unmute a contact's status updates (hides them from /feed).
 status.post('/mute', async (c) => {
   const userId = c.get('userId');
-  const body = await c.req.json().catch(() => ({}));
-  const mutedUserId = body?.muted_user_id;
-  if (typeof mutedUserId !== 'string' || !mutedUserId || mutedUserId.length > 128) {
-    return c.json({ error: 'Valid muted_user_id is required' }, 400);
-  }
-  if (mutedUserId === userId) return c.json({ error: 'Cannot mute yourself' }, 400);
-  const target = await c.env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(mutedUserId).first<{ id: string }>();
-  if (!target || (await isDeletedAccount(c.env, mutedUserId))) return c.json({ error: 'User not found' }, 400);
+  const { muted_user_id } = await c.req.json().catch(() => ({}));
+  if (!muted_user_id) return c.json({ error: 'muted_user_id is required' }, 400);
   await c.env.DB.prepare('INSERT OR IGNORE INTO muted_statuses (user_id, muted_user_id) VALUES (?, ?)')
-    .bind(userId, mutedUserId)
+    .bind(userId, muted_user_id)
     .run();
   return c.json({ success: true });
 });
@@ -386,11 +315,7 @@ status.delete('/mute/:mutedUserId', async (c) => {
 
 status.get('/muted', async (c) => {
   const userId = c.get('userId');
-  const { results } = await c.env.DB.prepare(
-    `SELECT ms.muted_user_id FROM muted_statuses ms
-     JOIN users u ON u.id = ms.muted_user_id
-     WHERE ms.user_id = ?1 AND ${NOT_DELETED('ms.muted_user_id')}`
-  )
+  const { results } = await c.env.DB.prepare('SELECT muted_user_id FROM muted_statuses WHERE user_id = ?')
     .bind(userId)
     .all<{ muted_user_id: string }>();
   return c.json({ muted: (results ?? []).map((r) => r.muted_user_id) });

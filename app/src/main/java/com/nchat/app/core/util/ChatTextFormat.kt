@@ -30,27 +30,30 @@ fun chatFormatted(
     mentions: List<String> = emptyList(),
     /** How a mention is drawn. Null leaves `@Name` as ordinary text. */
     mentionStyle: SpanStyle? = null
-): AnnotatedString = buildAnnotatedString {
-    appendFormatted(raw, mentions, mentionStyle)
+): AnnotatedString {
+    // Pre-sort mentions once — longest first — so mentionAt doesn't re-sort per character.
+    // This was 200 sorts per 200-char message; now 1 sort per bubble.
+    val sortedMentions = if (mentions.isEmpty() || mentionStyle == null) emptyList()
+    else mentions.filter { it.isNotBlank() }.sortedByDescending { it.length }
+    return buildAnnotatedString {
+        appendFormatted(raw, sortedMentions, mentionStyle)
+    }
 }
 
 /**
  * Names are matched longest-first, so `@Nasir Khan` wins over `@Nasir` when both exist, and only
  * *known* names light up — a stray `@` followed by random words stays plain text, which is what
  * keeps `@` usable in ordinary sentences.
+ * Already sorted longest-first by caller.
  */
-private fun mentionAt(text: String, index: Int, mentions: List<String>): String? {
+private fun mentionAt(text: String, index: Int, sortedMentions: List<String>): String? {
     if (text[index] != '@') return null
-    return mentions
-        .asSequence()
-        .filter { it.isNotBlank() }
-        .sortedByDescending { it.length }
-        .firstOrNull { name ->
-            val end = index + 1 + name.length
-            val next = text.getOrNull(end)
-            text.regionMatches(index + 1, name, 0, name.length, ignoreCase = true) &&
-                (next == null || (!next.isLetterOrDigit() && next != '_'))
-        }
+    return sortedMentions.firstOrNull { name ->
+        val end = index + 1 + name.length
+        val next = text.getOrNull(end)
+        text.regionMatches(index + 1, name, 0, name.length, ignoreCase = true) &&
+            (next == null || (!next.isLetterOrDigit() && next != '_'))
+    }
 }
 
 private fun AnnotatedString.Builder.appendFormatted(

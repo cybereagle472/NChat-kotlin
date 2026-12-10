@@ -436,7 +436,7 @@ fun ViewOnceViewerDialog(
         val extension = message.fileName?.substringAfterLast('.', "")?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,5}")) }
             ?: if (isVideo) "mp4" else "jpg"
         val file = MediaFiles.ephemeralFile(url, extension).getOrElse { err ->
-            error = err.message ?: "Could not load view-once media"
+            error = com.nchat.app.core.util.UserMessages.cause(err)
             loading = false
             return@LaunchedEffect
         }

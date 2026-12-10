@@ -1331,6 +1331,23 @@ class RemoteChatRepository(
                     markFailed(chatId, localId, "The upload did not return a shareable URL")
                     return@launch
                 }
+                // Phase 2 — persist sent copy into NChat/Media/.../Sent for offline & gallery.
+                runCatching {
+                    val ctx = com.nchat.app.data.ServiceLocator.appContextForMedia()
+                    if (ctx != null) com.nchat.app.data.media.MediaLifecycle.persistSent(
+                        context = ctx,
+                        db = com.nchat.app.data.ServiceLocator.mediaDatabase,
+                        store = com.nchat.app.data.ServiceLocator.mediaStore,
+                        ownerId = myId,
+                        messageId = localId,
+                        chatId = chatId,
+                        remoteUrl = uploadedUrl,
+                        bytes = bytes,
+                        fileName = fileName,
+                        mimeType = mimeType,
+                        senderId = myId
+                    )
+                }
                 // The file is on the server; what is left is a small JSON post, not worth a ring.
                 //
                 // The bubble switches to the uploaded file immediately instead of waiting for the
@@ -2540,6 +2557,8 @@ class RemoteChatRepository(
         }
     }
 
+    // Per-poll keys for E2EE votes (WhatsApp-level: each poll has its own 32-byte key).
+    private val pollKeyCache = mutableMapOf<String, ByteArray>()
     override suspend fun createPoll(
         chatId: String,
         question: String,
@@ -2547,22 +2566,49 @@ class RemoteChatRepository(
         allowMultiple: Boolean
     ): Result<Poll> = runCatching {
         val chatType = if (isGroup(chatId)) "group" else "dm"
-        val env = api.createPoll(
-            chatType = chatType,
-            chatId = chatId,
-            question = question.trim(),
-            options = options.map { it.trim() }.filter { it.isNotEmpty() },
-            allowMultiple = allowMultiple
-        )
+        val e2eeKey = com.nchat.app.network.E2eePoll.newKey()
+        val e2eeKeyId = com.nchat.app.network.encodeBase64(e2eeKey).take(32).replace("/","_").replace("+","-")
+        val cleanQ = question.trim()
+        val cleanOpts = options.map { it.trim() }.filter { it.isNotEmpty() }
+        val env = try {
+            val e2eeEnv = api.createE2eePoll(chatType, chatId, cleanQ, cleanOpts, allowMultiple, e2eeKeyId)
+            val pid = e2eeEnv.poll?.id ?: e2eeKeyId
+            pollKeyCache[pid] = e2eeKey
+            com.nchat.app.network.E2eeResourceKeys.putPoll(pid, e2eeKey)
+            // Distribute to participants: DM peer or group members
+            val recipients = if (chatType == "dm") {
+                val peer = if (chatId.contains(":")) chatId.split(":").firstOrNull { it != com.nchat.app.data.ServiceLocator.tokens.userId } ?: chatId else chatId
+                listOf(peer)
+            } else {
+                // Group: distribute to all friends as approximation; server will enforce group membership
+                runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
+            }
+            if (recipients.isNotEmpty()) runCatching { com.nchat.app.network.E2eeResourceKeys.distributePollKey(pid, e2eeKey, recipients) }
+            e2eeEnv
+        } catch (_: Exception) {
+            api.createPoll(chatType = chatType, chatId = chatId, question = cleanQ, options = cleanOpts, allowMultiple = allowMultiple)
+        }
         val poll = env.poll?.toModel() ?: error("Server did not return the created poll")
+        if (poll.e2eeEnabled) { pollKeyCache[poll.id] = e2eeKey; com.nchat.app.network.E2eeResourceKeys.putPoll(poll.id, e2eeKey) }
         _polls.update { it + (poll.id to poll) }
         refreshConversation(chatId)
         poll
     }
 
     override suspend fun votePoll(pollId: String, optionIndices: List<Int>): Result<Poll> = runCatching {
-        val poll = api.votePoll(pollId, optionIndices).poll?.toModel()
-            ?: error("Server did not return updated poll")
+        val pollMeta = _polls.value[pollId] ?: runCatching { api.getPoll(pollId).poll?.toModel() }.getOrNull()
+        // Try to get key from cache or fetch via envelope
+        var key: ByteArray? = pollKeyCache[pollId] ?: com.nchat.app.network.E2eeResourceKeys.getPoll(pollId)
+        if (key == null && pollMeta?.e2eeEnabled == true) {
+            key = runCatching { com.nchat.app.network.E2eeResourceKeys.fetchPollKey(pollId) }.getOrNull()
+            if (key != null) pollKeyCache[pollId] = key
+        }
+        val poll = if (pollMeta?.e2eeEnabled == true && key != null) {
+            val cipher = com.nchat.app.network.E2eePoll.encryptVote(key, optionIndices) ?: error("Could not encrypt vote")
+            api.votePollE2ee(pollId, cipher).poll?.toModel() ?: error("Server did not return updated poll")
+        } else {
+            api.votePoll(pollId, optionIndices).poll?.toModel() ?: error("Server did not return updated poll")
+        }
         _polls.update { it + (poll.id to poll) }
         poll
     }
@@ -2592,7 +2638,9 @@ class RemoteChatRepository(
         totalVotes = totalVotes,
         allowMultiple = allowMultiple,
         closedAt = closedAt,
-        createdAt = createdAt
+        createdAt = createdAt,
+        e2eeEnabled = e2eeEnabled,
+        e2eeKeyId = e2eeKeyId
     )
 
     // --------------------------------------------------------------- events
@@ -2869,6 +2917,7 @@ class RemoteChatRepository(
         val model = dto.toModel(chatId)
         if (stream(chatId).value.any { it.id == model.id }) return
         updateMessages(chatId) { (it + model).sortedBy { message -> message.timestamp } }
+        trackIncomingMedia(dto, model)
     }
 
     /**
@@ -2891,6 +2940,28 @@ class RemoteChatRepository(
         updateMessages(chatId) { messages ->
             if (messages.none { it.id == model.id }) messages else {
                 messages.map { if (it.id == model.id) model else it }
+            }
+        }
+        trackIncomingMedia(dto, model)
+    }
+
+    private fun trackIncomingMedia(dto: MessageDto, model: com.nchat.app.data.model.Message) {
+        val url = model.mediaUrl?.takeIf { it.isNotBlank() } ?: return
+        if (com.nchat.app.network.SealedMedia.isSealed(url)) return
+        if (model.isMine) return
+        val ctx = com.nchat.app.data.ServiceLocator.appContextForMedia() ?: return
+        scope.launch {
+            runCatching {
+                com.nchat.app.data.media.MediaLifecycle.registerRemote(
+                    db = com.nchat.app.data.ServiceLocator.mediaDatabase,
+                    ownerId = myId,
+                    messageId = model.id,
+                    chatId = model.chatId,
+                    remoteUrl = url,
+                    fileName = model.fileName,
+                    mimeType = null,
+                    senderId = model.authorId
+                )
             }
         }
     }
@@ -3752,14 +3823,8 @@ class RemoteChatRepository(
 
     private fun formatIso(value: Long): String = synchronized(ISO) { ISO.format(java.util.Date(value)) }
 
-    /** Human summary of a failed call, for the banner above the list. */
-    private fun Result<*>.describe(): String {
-        val error = exceptionOrNull() ?: return "unknown error"
-        return when (error) {
-            is com.nchat.app.network.ApiException -> "server said ${error.status}: ${error.message}"
-            else -> error.message ?: error.javaClass.simpleName
-        }
-    }
+    /** Human summary of a failed call, for the banner above the list — never a host. */
+    private fun Result<*>.describe(): String = com.nchat.app.core.util.UserMessages.cause(exceptionOrNull())
 
     private companion object {
         /**

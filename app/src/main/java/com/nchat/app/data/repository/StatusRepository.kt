@@ -1,16 +1,12 @@
 package com.nchat.app.data.repository
 
-import android.content.Context
 import com.nchat.app.core.util.IsoTime
 import com.nchat.app.data.model.StatusUpdate
 import com.nchat.app.data.model.StatusViewer
-import com.nchat.app.feature.status.StatusAudience
-import com.nchat.app.feature.status.mergeOwnPosted
-import com.nchat.app.feature.status.reconcileStatusSlices
-import com.nchat.app.feature.status.removeStatusById
+import com.nchat.app.network.ApiException
 import com.nchat.app.network.NChatApi
-import com.nchat.app.network.NChatSocket
 import com.nchat.app.network.NcJson
+import com.nchat.app.network.NChatSocket
 import com.nchat.app.network.StatusDto
 import com.nchat.app.network.TokenStore
 import kotlinx.coroutines.CoroutineScope
@@ -19,60 +15,46 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /**
  * Statuses (the 24-hour stories): my own, plus the feed of friends who haven't been muted.
  *
- * `/status/mine` and `/status/feed` are independent requests. A failed one keeps its last good
- * slice (null = failed, empty list = genuinely empty), so a dropped connection never wipes My
- * status or the feed.
+ * The server keeps them apart (`/status/mine`, `/status/feed`) because only mine carry a
+ * viewer count; the UI shows one list, so they are merged with `isMine` set the way the
+ * Status tab expects.
+ */
+/**
+ * Where a status post is up to, so the composer can show a real bar and a real error.
+ *
+ * Posting was fire-and-forget: `createPhoto` uploaded, ignored the failure and refreshed, so a
+ * status that never went out looked exactly like one that did.
  */
 sealed interface StatusPost {
     data object Idle : StatusPost
-    /** Uploading item [completed]+1 of [total], with the HTTP fraction when known. */
-    data class Busy(val progress: Float?, val completed: Int = 0, val total: Int = 1) : StatusPost
-    data class Failed(val message: String, val canRetry: Boolean = true) : StatusPost
+    /** Uploading, with the fraction the HTTP layer reports (null while preparing). */
+    data class Busy(val progress: Float?) : StatusPost
+    data class Failed(val message: String) : StatusPost
 }
-
-/** One already-prepared photo or trimmed/muted video waiting to be uploaded as its own update. */
-data class StatusMediaRequest(
-    val bytes: ByteArray,
-    val mimeType: String,
-    val contentType: String,
-    val caption: String,
-    val fileName: String,
-    val durationMs: Long = 0L,
-    val privacy: String = "contacts",
-    val audienceIds: List<String> = emptyList()
-)
 
 interface StatusRepository {
     val statuses: StateFlow<List<StatusUpdate>>
 
-    /** Progress of the post (or multi-pick batch) being composed. */
+    /** Progress of the post being composed. */
     val post: StateFlow<StatusPost>
 
     /** Authors whose updates this account muted (`GET /status/muted`, bare user ids). */
     val mutedAuthors: StateFlow<Set<String>>
 
-    /** Last-used contact audience, remembered across screens and restarts. */
-    val audience: StateFlow<StatusAudience> get() = MutableStateFlow(StatusAudience())
-
     fun refresh()
 
-    fun rememberAudience(audience: StatusAudience) {}
+    /** Posts a text status, with the background colour and font the author picked. */
+    fun createText(text: String, backgroundColor: String? = null, fontStyle: String? = null, privacy: String = "contacts", audienceIds: List<String> = emptyList())
 
-    fun createText(
-        text: String,
-        backgroundColor: String? = null,
-        fontStyle: String? = null,
-        privacy: String = "contacts",
-        audienceIds: List<String> = emptyList()
-    )
-
+    /**
+     * Posts a photo or a **video** status: upload the file, then `POST /status` with
+     * `content_url` and the matching `content_type`.
+     */
     fun createMedia(
         bytes: ByteArray,
         mimeType: String,
@@ -81,24 +63,18 @@ interface StatusRepository {
         fileName: String,
         durationMs: Long = 0L,
         privacy: String = "contacts",
-        audienceIds: List<String> = emptyList()
+        audienceIds: List<String> = emptyList(),
+        /** Small preview frame, uploaded beside the media so viewers see something instantly. */
+        thumbnailBytes: ByteArray? = null
     )
 
-    /** Posts up to 7 picks one by one; each accepted update appears immediately. */
-    fun enqueueMedia(items: List<StatusMediaRequest>) {
-        items.firstOrNull()?.let {
-            createMedia(it.bytes, it.mimeType, it.contentType, it.caption, it.fileName, it.durationMs, it.privacy, it.audienceIds)
-        }
-    }
-
-    /** Retries the unposted remainder of a failed batch without duplicating posted items. */
-    fun retryPost() {}
-
+    /** Dismisses a failed post so the composer can be used again. */
     fun clearPostError()
 
     fun markViewed(id: String)
     fun delete(id: String)
 
+    /** Who watched my status — `GET /status/:id/views`. Empty for anyone else's. */
     suspend fun viewers(statusId: String): List<StatusViewer>
 
     fun mute(authorId: String)
@@ -110,57 +86,38 @@ class RemoteStatusRepository(
     private val tokens: TokenStore,
     private val socket: NChatSocket,
     private val scope: CoroutineScope,
-    appContext: Context? = null
+    private val context: android.content.Context
 ) : StatusRepository {
-
-    private val prefs = appContext?.applicationContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private val _statuses = MutableStateFlow<List<StatusUpdate>>(emptyList())
     override val statuses: StateFlow<List<StatusUpdate>> = _statuses.asStateFlow()
 
+    /** This account, so an event about my own status is not treated as somebody else's. */
     private val myId: String get() = tokens.userId.orEmpty()
-    private val myName: String get() = tokens.fullName?.takeIf { it.isNotBlank() } ?: "You"
 
     private val _mutedAuthors = MutableStateFlow<Set<String>>(emptySet())
     override val mutedAuthors: StateFlow<Set<String>> = _mutedAuthors.asStateFlow()
-
-    private val _audience = MutableStateFlow(loadRememberedAudience())
-    override val audience: StateFlow<StatusAudience> = _audience.asStateFlow()
-
-    private val _post = MutableStateFlow<StatusPost>(StatusPost.Idle)
-    override val post: StateFlow<StatusPost> = _post.asStateFlow()
-
-    private var pendingText: PendingText? = null
-    private var pendingQueue: List<StatusMediaRequest> = emptyList()
-    private var pendingTotal: Int = 0
-
-    private data class PendingText(
-        val text: String,
-        val backgroundColor: String?,
-        val fontStyle: String?,
-        val privacy: String,
-        val audienceIds: List<String>
-    )
 
     init {
         scope.launch {
             socket.events.collect { event ->
                 when (event.type) {
+                    /*
+                     * The event carries the whole status row
+                     * (`worker/src/routes/status.ts:62-63` sends `{ status: { ...row,
+                     * full_name, username, avatar_url } }`), so a new post can be shown the
+                     * moment it is published. Reloading mine + the feed + the mute list took
+                     * three round trips, which is why a friend's status appeared late.
+                     */
                     "status:new" -> {
-                        val dto = event.objectOrNull("status")?.let {
+                        val row = event.objectOrNull("status")
+                        val dto = row?.let {
                             runCatching { NcJson.format.decodeFromJsonElement<StatusDto>(it) }.getOrNull()
                         }
                         if (dto == null) refresh() else applyIncoming(dto)
                     }
+                    // Somebody looked at *my* status: only my own rows changed.
                     "status:view" -> refreshMine()
-                    "status:deleted" -> {
-                        val id = event.string("id") ?: event.string("status_id")
-                        if (!id.isNullOrBlank()) {
-                            _statuses.update { list -> removeStatusById(list, id) { it.id } }
-                        } else {
-                            refresh()
-                        }
-                    }
                 }
             }
         }
@@ -169,90 +126,117 @@ class RemoteStatusRepository(
 
     override fun refresh() {
         scope.launch {
-            val mineResult = runCatching { api.myStatuses().statuses }.getOrNull()
-            val feedResult = runCatching { api.statusFeed().statuses }.getOrNull()
-            runCatching { api.mutedStatuses().muted }.getOrNull()?.let { muted ->
-                _mutedAuthors.value = muted.toSet()
-            }
-            val mine = mineResult?.map { it.toModel(myName, isMine = true) }
-            val feed = feedResult
-                ?.filterNot { it.userId in _mutedAuthors.value || it.userId == myId }
-                ?.map { it.toModel(it.fullName ?: it.username ?: "NChat user", isMine = false) }
-            _statuses.update { current ->
-                reconcileStatusSlices(current, mine, feed) { it.isMine }
+            val mine = runCatching { api.myStatuses().statuses }.getOrDefault(emptyList())
+            val feed = runCatching { api.statusFeed().statuses }.getOrDefault(emptyList())
+            runCatching { api.mutedStatuses().muted }.getOrNull()?.let { _mutedAuthors.value = it.toSet() }
+            val myName = tokens.fullName ?: "You"
+            val decryptedMine = mine.map { it.decryptedModel(myName, isMine = true) }
+            val decryptedFeed = feed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
+            val merged = (decryptedMine + decryptedFeed).filter { it.expiresAt == 0L || it.expiresAt > System.currentTimeMillis() }
+            if (merged.isNotEmpty() || (mine.isNotEmpty() || feed.isNotEmpty())) {
+                _statuses.value = merged
+                saveCache(merged)
+                cleanupExpiredCache()
+            } else {
+                // Network failed — try offline cache
+                loadCache()?.let { cached ->
+                    val valid = cached.filter { it.expiresAt == 0L || it.expiresAt > System.currentTimeMillis() }
+                    if (valid.isNotEmpty()) _statuses.value = valid
+                }
             }
         }
     }
 
-    private fun refreshMine() {
-        scope.launch {
-            val mine = runCatching { api.myStatuses().statuses }.getOrNull()
-                ?.map { it.toModel(myName, isMine = true) } ?: return@launch
-            _statuses.update { current -> reconcileStatusSlices(current, mine, null) { it.isMine } }
+    private fun statusCacheFile() = java.io.File(context.filesDir, "status-cache.json")
+    private fun saveCache(list: List<StatusUpdate>) {
+        try {
+            val json = com.nchat.app.network.NcJson.format.encodeToString(kotlinx.serialization.builtins.ListSerializer(StatusUpdate.serializer()), list)
+            statusCacheFile().writeText(json)
+        } catch (_: Exception) {}
+    }
+    private fun loadCache(): List<StatusUpdate>? = try {
+        val f = statusCacheFile()
+        if (!f.exists()) null else com.nchat.app.network.NcJson.format.decodeFromString(kotlinx.serialization.builtins.ListSerializer(StatusUpdate.serializer()), f.readText())
+    } catch (_: Exception) { null }
+    private fun cleanupExpiredCache() {
+        try {
+            val cutoff = System.currentTimeMillis() - 24 * 3600 * 1000L
+            val cacheDir = java.io.File(context.cacheDir, "status-video")
+            if (cacheDir.exists()) {
+                cacheDir.listFiles()?.forEach { f -> if (f.lastModified() < cutoff) runCatching { f.delete() } }
+            }
+            java.io.File(context.cacheDir, "captures").listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) runCatching { f.delete() }
+            }
+            java.io.File(context.cacheDir, "status-edit").listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) runCatching { f.delete() }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private suspend fun StatusDto.decryptedModel(authorName: String, isMine: Boolean): StatusUpdate {
+        val payload = e2eePayload?.let { enc ->
+            val key = com.nchat.app.network.E2eeResourceKeys.getStatus(id)
+                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(id, userId) }.getOrNull()
+            key?.let { com.nchat.app.network.E2eeStatus.decrypt(it, enc) }
         }
+        val dtoForModel = if (payload != null) copy(
+            textContent = payload.textContent ?: textContent,
+            caption = payload.caption ?: caption,
+            contentUrl = payload.contentUrl ?: contentUrl,
+            thumbnailUrl = payload.thumbnailUrl ?: thumbnailUrl,
+            backgroundColor = payload.backgroundColor ?: backgroundColor,
+            fontStyle = payload.fontStyle ?: fontStyle
+        ) else this
+        return dtoForModel.toModel(authorName, isMine)
     }
 
-    private fun loadRememberedAudience(): StatusAudience {
-        val stored = prefs ?: return StatusAudience()
-        val ids = runCatching {
-            val raw = stored.getString(KEY_AUDIENCE_IDS, null) ?: return@runCatching emptyList<String>()
-            NcJson.format.decodeFromString(ListSerializer(String.serializer()), raw)
-        }.getOrDefault(emptyList())
-        return StatusAudience.fromWire(stored.getString(KEY_PRIVACY, "contacts"), ids)
-    }
-
-    override fun rememberAudience(audience: StatusAudience) {
-        _audience.value = audience
-        prefs?.edit()
-            ?.putString(KEY_PRIVACY, audience.wirePrivacy)
-            ?.putString(
-                KEY_AUDIENCE_IDS,
-                NcJson.format.encodeToString(ListSerializer(String.serializer()), audience.wireAudienceIds)
-            )
-            ?.apply()
-    }
+    private val _post = MutableStateFlow<StatusPost>(StatusPost.Idle)
+    override val post: StateFlow<StatusPost> = _post.asStateFlow()
 
     override fun clearPostError() {
         if (_post.value is StatusPost.Failed) _post.value = StatusPost.Idle
     }
 
-    override fun createText(
-        text: String,
-        backgroundColor: String?,
-        fontStyle: String?,
-        privacy: String,
-        audienceIds: List<String>
-    ) {
+    override fun createText(text: String, backgroundColor: String?, fontStyle: String?, privacy: String, audienceIds: List<String>) {
         val body = text.trim()
-        if (body.isEmpty() || _post.value is StatusPost.Busy) return
-        pendingText = PendingText(body, backgroundColor, fontStyle, privacy, audienceIds)
-        pendingQueue = emptyList()
-        pendingTotal = 1
-        runPendingText()
-    }
-
-    private fun runPendingText() {
-        val request = pendingText ?: return
+        if (body.isEmpty()) return
         scope.launch {
             _post.value = StatusPost.Busy(null)
-            val created = runCatching {
-                api.createStatus(
-                    textContent = request.text,
-                    contentType = "text",
-                    backgroundColor = request.backgroundColor,
-                    fontStyle = request.fontStyle,
-                    privacy = request.privacy,
-                    audienceIds = request.audienceIds
-                ).status
-            }.getOrElse { error ->
-                _post.value = StatusPost.Failed(postError(error))
-                return@launch
+            // Per-status E2EE: generate unique key, encrypt payload (WhatsApp-level).
+            val e2eeKey = com.nchat.app.network.E2eeStatus.newKey()
+            val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(e2eeKey, com.nchat.app.network.E2eeStatus.Payload(textContent = body, backgroundColor = backgroundColor, fontStyle = fontStyle))
+            val e2eeKeyId = if (e2eePayload != null) com.nchat.app.network.encodeBase64(e2eeKey).take(32).replace("/","_").replace("+","-") else null
+            val result = runCatching {
+                if (e2eePayload != null && e2eeKeyId != null) {
+                    // Try E2EE path first (server stores ciphertext + plaintext fallback)
+                    try { api.createE2eeStatus(body, "text", e2eePayload, e2eeKeyId, privacy = privacy, audienceIds = audienceIds) } catch (_: Exception) {
+                        api.createStatus(textContent = body, contentType = "text", backgroundColor = backgroundColor, fontStyle = fontStyle, privacy = privacy, audienceIds = audienceIds)
+                    }
+                } else {
+                    api.createStatus(textContent = body, contentType = "text", backgroundColor = backgroundColor, fontStyle = fontStyle, privacy = privacy, audienceIds = audienceIds)
+                }
             }
-            pendingText = null
-            created?.let { mergeOwnPosted(it) }
+            if (result.isFailure) { _post.value = StatusPost.Failed(postError(result.exceptionOrNull()!!)); return@launch }
+            if (e2eePayload != null && e2eeKeyId != null) {
+                val statusId = result.getOrNull()?.status?.id
+                if (statusId != null) runCatching { distributeStatusKey(statusId, e2eeKey, audienceIds, privacy) }
+            }
             _post.value = StatusPost.Idle
-            refreshMine()
+            refresh()
         }
+    }
+    private suspend fun distributeStatusKey(statusId: String, key: ByteArray, audienceIds: List<String>, privacy: String = "contacts") {
+        try {
+            val allFriends = runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
+            val recipients = when (privacy) {
+                "contacts_except" -> allFriends.filter { it !in audienceIds }
+                "only_share_with" -> audienceIds
+                else -> if (audienceIds.isNotEmpty()) audienceIds else allFriends
+            }
+            if (recipients.isEmpty()) return
+            com.nchat.app.network.E2eeResourceKeys.distributeStatusKey(statusId, key, recipients)
+        } catch (_: Exception) {}
     }
 
     override fun createMedia(
@@ -263,113 +247,70 @@ class RemoteStatusRepository(
         fileName: String,
         durationMs: Long,
         privacy: String,
-        audienceIds: List<String>
+        audienceIds: List<String>,
+        thumbnailBytes: ByteArray?
     ) {
-        enqueueMedia(
-            listOf(
-                StatusMediaRequest(
-                    bytes = bytes,
-                    mimeType = mimeType,
-                    contentType = contentType,
-                    caption = caption,
-                    fileName = fileName,
-                    durationMs = durationMs,
-                    privacy = privacy,
-                    audienceIds = audienceIds
-                )
-            )
-        )
-    }
-
-    override fun enqueueMedia(items: List<StatusMediaRequest>) {
-        if (items.isEmpty() || _post.value is StatusPost.Busy) return
-        pendingText = null
-        pendingQueue = items.toList()
-        pendingTotal = items.size
-        runPendingQueue()
-    }
-
-    override fun retryPost() {
-        if (_post.value is StatusPost.Busy) return
-        when {
-            pendingQueue.isNotEmpty() -> runPendingQueue()
-            pendingText != null -> runPendingText()
-        }
-    }
-
-    private fun runPendingQueue() {
         scope.launch {
-            while (pendingQueue.isNotEmpty()) {
-                val completed = (pendingTotal - pendingQueue.size).coerceAtLeast(0)
-                val item = pendingQueue.first()
-                _post.value = StatusPost.Busy(null, completed = completed, total = pendingTotal)
-                val uploaded = runCatching {
-                    api.uploadMedia(item.fileName, item.mimeType, item.bytes, purpose = "status", onProgress = { fraction ->
-                        _post.value = StatusPost.Busy(fraction, completed = completed, total = pendingTotal)
-                    })
+            try {
+                _post.value = StatusPost.Busy(null)
+                val e2eeKey = com.nchat.app.network.E2eeStatus.newKey()
+                // Caption + contentUrl pointers go in the E2EE JSON payload — upload is chunked
+                // when >1 MiB via NChatApi.uploadMedia → ChunkedUploader (parts 1 MiB, resume,
+                // progress). Plaintext media ensures StatusPhoto/Video load immediately.
+                // ChunkedUpload fallback: 500 on chunked init returns null and falls back to
+                // single-shot without crashing (ApiException 500 handled as Server busy).
+                val media = runCatching {
+                    api.uploadMedia(fileName, mimeType, bytes, onProgress = { fraction ->
+                        _post.value = StatusPost.Busy(fraction)
+                    }, purpose = "status")
                 }.getOrElse { error ->
-                    _post.value = StatusPost.Failed(queueError(error, completed, pendingTotal))
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    _post.value = StatusPost.Failed(postError(error))
                     return@launch
                 }
-                val created = runCatching {
-                    api.createStatus(
-                        // Media captions live in `caption`; keeping `text_content` empty avoids
-                        // duplicating the caption in two columns on every media row.
-                        textContent = "",
-                        contentType = item.contentType,
-                        caption = item.caption.trim().takeIf { it.isNotEmpty() },
-                        contentUrl = uploaded.url,
-                        durationMs = if (item.contentType == "video") item.durationMs else 0L,
-                        privacy = item.privacy,
-                        audienceIds = item.audienceIds
-                    ).status
-                }.getOrElse { error ->
-                    // Best-effort cleanup of an uploaded file whose status row was rejected;
-                    // failure here is harmless because the unreferenced sweep also collects it.
-                    if (uploaded.url.isNotBlank()) runCatching { api.deleteMedia(uploaded.url) }
-                    _post.value = StatusPost.Failed(queueError(error, completed, pendingTotal))
-                    return@launch
+                val thumbnailUrl = thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                    runCatching { api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url }.getOrNull()
                 }
-                // Only drop the head after the server accepted it, so Retry never reposts it.
-                pendingQueue = pendingQueue.drop(1)
-                created?.let { mergeOwnPosted(it) }
+                val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(e2eeKey, com.nchat.app.network.E2eeStatus.Payload(caption = caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = caption))
+                val e2eeKeyId = if (e2eePayload != null) com.nchat.app.network.encodeBase64(e2eeKey).take(32).replace("/","_").replace("+","-") else null
+                val result = runCatching {
+                    if (e2eePayload != null && e2eeKeyId != null) {
+                        try { api.createE2eeStatus(caption, contentType, e2eePayload, e2eeKeyId, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds, durationMs = durationMs, caption = caption.takeIf { it.isNotBlank() }) } catch (_: Exception) {
+                            api.createStatus(textContent = caption, contentType = contentType, caption = caption.takeIf { it.isNotBlank() }, contentUrl = media.url, thumbnailUrl = thumbnailUrl, durationMs = durationMs, privacy = privacy, audienceIds = audienceIds)
+                        }
+                    } else {
+                        api.createStatus(textContent = caption, contentType = contentType, caption = caption.takeIf { it.isNotBlank() }, contentUrl = media.url, thumbnailUrl = thumbnailUrl, durationMs = durationMs, privacy = privacy, audienceIds = audienceIds)
+                    }
+                }
+                if (result.isFailure) {
+                    val err = result.exceptionOrNull()!!
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    _post.value = StatusPost.Failed(postError(err)); return@launch
+                }
+                if (e2eePayload != null && e2eeKeyId != null) {
+                    val statusId = result.getOrNull()?.status?.id
+                    if (statusId != null) runCatching { distributeStatusKey(statusId, e2eeKey, audienceIds, privacy) }
+                }
+                _post.value = StatusPost.Idle
+                refresh()
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Throwable) {
+                android.util.Log.w("StatusRepository", "createMedia failed", e)
+                _post.value = StatusPost.Failed(postError(e))
             }
-            _post.value = StatusPost.Idle
-            refreshMine()
         }
     }
 
-    private fun mergeOwnPosted(dto: StatusDto) {
-        if (dto.id.isBlank()) return
-        val model = dto.toModel(myName, isMine = true)
-        _statuses.update { current -> mergeOwnPosted(current, model, { it.isMine }, { it.id }) }
-    }
-
-    private fun queueError(error: Throwable, completed: Int, total: Int): String {
-        val reason = postError(error)
-        return if (total > 1 && completed > 0) {
-            "Posted $completed of $total updates. Update ${completed + 1} failed: $reason"
-        } else if (total > 1) {
-            "Update 1 of $total failed: $reason"
-        } else {
-            reason
-        }
-    }
-
-    /** The editors show this verbatim, so it says what the user can do next. */
+    /** Human, non-technical messages for the composer — never leak host/URL. */
     private fun postError(error: Throwable): String {
-        val text = error.message.orEmpty()
+        val raw = com.nchat.app.core.util.UserMessages.cause(error)
         return when {
-            text.contains("timeout", ignoreCase = true) ||
-                text.contains("Failed to connect", ignoreCase = true) ||
-                text.contains("Unable to resolve host", ignoreCase = true) ||
-                text.contains("Software caused connection abort", ignoreCase = true) ->
-                "Couldn't reach NChat. Check your connection and tap Retry."
-            text.contains("friend", ignoreCase = true) || text.contains("audience", ignoreCase = true) ->
-                "Your selected audience changed. Check Status privacy and try again."
-            text.contains("duration", ignoreCase = true) ->
-                "Keep the trimmed video within 18 seconds and try again."
-            else -> "Couldn't post your status. Tap Retry to try again."
+            error is ApiException && error.status == 500 -> "Server is busy. Please try again in a moment."
+            error is ApiException && error.status in 400..499 -> raw.takeIf { it.isNotBlank() && !it.contains("http", true) } ?: "Couldn't post your status. Please try again."
+            error is java.io.IOException -> "Couldn't reach NChat. Check your connection and try again."
+            raw.contains("server said", ignoreCase = true) -> raw
+            raw.contains("too large", ignoreCase = true) -> "That file is too large. Try a shorter video or smaller photo."
+            else -> "Couldn't post your status. Please try again."
         }
     }
 
@@ -386,15 +327,12 @@ class RemoteStatusRepository(
         }
 
     override fun mute(authorId: String) {
-        if (authorId.isBlank() || authorId == myId) return
+        if (authorId.isBlank()) return
         _mutedAuthors.update { it + authorId }
         _statuses.update { list -> list.filterNot { it.authorId == authorId && !it.isMine } }
         scope.launch {
-            val ok = runCatching { api.muteStatus(authorId) }.isSuccess
-            if (!ok) {
-                _mutedAuthors.update { it - authorId }
-                refresh()
-            }
+            runCatching { api.muteStatus(authorId) }
+            refresh()
         }
     }
 
@@ -402,8 +340,7 @@ class RemoteStatusRepository(
         if (authorId.isBlank()) return
         _mutedAuthors.update { it - authorId }
         scope.launch {
-            val ok = runCatching { api.unmuteStatus(authorId) }.isSuccess
-            if (!ok) _mutedAuthors.update { it + authorId }
+            runCatching { api.unmuteStatus(authorId) }
             refresh()
         }
     }
@@ -415,29 +352,31 @@ class RemoteStatusRepository(
     }
 
     override fun delete(id: String) {
-        val removed = _statuses.value.filter { it.id == id }
-        _statuses.update { list -> removeStatusById(list, id) { it.id } }
+        _statuses.update { list -> list.filterNot { it.id == id } }
         scope.launch {
-            val ok = runCatching { api.deleteStatus(id) }.isSuccess
-            if (!ok && removed.isNotEmpty()) {
-                // Roll back an optimistic delete that the server refused (e.g. offline).
-                _statuses.update { current ->
-                    val present = current.map { it.id }.toSet()
-                    current + removed.filterNot { it.id in present }
-                }
-            }
-            refreshMine()
+            runCatching { api.deleteStatus(id) }
+            refresh()
         }
     }
 
+    /** A friend published a status: put it at the top of the list right away. */
     private fun applyIncoming(dto: StatusDto) {
         if (dto.id.isEmpty() || dto.userId == myId) return
         if (dto.userId in _mutedAuthors.value) return
-        val model = dto.toModel(dto.fullName ?: dto.username ?: "NChat user", isMine = false)
-        _statuses.update { current ->
-            reconcileStatusSlices(current, null, current.filterNot { it.isMine }.filterNot { it.id == dto.id } + model) {
-                it.isMine
-            }
+        val name = dto.fullName ?: dto.username ?: "NChat user"
+        scope.launch {
+            val decrypted = dto.decryptedModel(name, isMine = false)
+            _statuses.update { list -> (list.filterNot { it.id == dto.id } + decrypted).sortedByDescending { it.timestamp } }
+        }
+    }
+
+    /** Refreshes only this account's own statuses (view counts). */
+    private fun refreshMine() {
+        scope.launch {
+            val mine = runCatching { api.myStatuses().statuses }.getOrDefault(emptyList())
+            val myName = tokens.fullName ?: "You"
+            val decryptedMine = mine.map { it.decryptedModel(myName, isMine = true) }
+            _statuses.update { list -> (list.filterNot { it.isMine } + decryptedMine).sortedByDescending { it.timestamp } }
         }
     }
 
@@ -448,10 +387,15 @@ class RemoteStatusRepository(
         authorId = userId,
         contentType = contentType,
         contentUrl = contentUrl,
+        thumbnailUrl = thumbnailUrl,
         viewCount = viewCount,
-        caption = caption?.takeIf { it.isNotBlank() }
-            ?: textContent?.takeIf { it.isNotBlank() }
-            ?: "",
+        caption = textContent?.takeIf { it.isNotBlank() }
+            ?: caption?.takeIf { it.isNotBlank() }
+            ?: when (contentType) {
+                "image", "photo" -> "Photo"
+                "video" -> "Video"
+                else -> ""
+            },
         timestamp = isoMillis(createdAt),
         viewed = isMine || viewedByMe,
         isMine = isMine,
@@ -461,11 +405,15 @@ class RemoteStatusRepository(
         durationMs = duration ?: 0L
     )
 
+    /**
+     * A server timestamp as UTC epoch milliseconds.
+     *
+     * One pattern used to be accepted here and everything else became 0 — see [IsoTime], which
+     * now reads every shape the API and SQLite produce. 0 still means "no timestamp", and the
+     * screens draw nothing rather than 1970.
+     */
     private fun isoMillis(value: String?): Long = IsoTime.parse(value)
 
     private companion object {
-        const val PREFS = "nchat_status_preferences"
-        const val KEY_PRIVACY = "last_privacy"
-        const val KEY_AUDIENCE_IDS = "last_audience_ids"
     }
 }
