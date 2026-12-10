@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,6 +60,7 @@ import java.io.File
  * Tap the shutter for the selected mode; hold it for video from either mode. A captured file
  * returns straight into Photo/Video Preview for caption, 18 s trim/mute and audience.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CameraCaptureScreen(
     lastThumbnailUrl: String? = null,
@@ -100,10 +102,17 @@ fun CameraCaptureScreen(
         val target = photoTarget
         if (ok && target != null) onCapturedPhoto(target.toString())
     }
-    val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.TakeVideo()) { ok ->
+    // TakeVideo returns a thumbnail Bitmap? (not Boolean), and some camera apps return null
+    // even after writing the clip — accept when either a thumbnail or >= 1 captured byte exists.
+    val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.TakeVideo()) { thumbnail ->
         launching = false
         val target = videoTarget
-        if (ok && target != null) onCapturedVideo(target.toString())
+        val wroteBytes = target != null && runCatching {
+            context.contentResolver.openInputStream(target)?.use { it.read() != -1 } == true
+        }.getOrDefault(false)
+        if (target != null && (thumbnail != null || wroteBytes)) {
+            onCapturedVideo(target.toString())
+        }
     }
 
     fun openPhotoCamera() {

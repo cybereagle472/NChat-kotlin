@@ -77,8 +77,11 @@ object StatusVideoEditor {
                         retriever.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     }
                 }.getOrNull() ?: continue
-                frames += frame.centerCropThumb().asImageBitmap()
-                if (frame.width > 160 || frame.height > 160) runCatching { frame.recycle() }
+                val thumb = frame.centerCropThumb()
+                frames += thumb.asImageBitmap()
+                // createBitmap/createScaledBitmap may return `this`; recycle only when the
+                // ImageBitmap above owns a distinct bitmap.
+                if (thumb !== frame) runCatching { frame.recycle() }
             }
         } finally {
             runCatching { retriever.release() }
@@ -86,12 +89,22 @@ object StatusVideoEditor {
         StatusVideoPreviewInfo(duration, frames)
     }
 
-    private fun Bitmap.centerCropThumb(): Bitmap {
+    private fun Bitmap.centerCropThumb(maxSide: Int = 160): Bitmap {
         val side = minOf(width, height)
         if (side <= 0) return this
-        val left = ((width - side) / 2).coerceAtLeast(0)
-        val top = ((height - side) / 2).coerceAtLeast(0)
-        return runCatching { Bitmap.createBitmap(this, left, top, side, side) }.getOrDefault(this)
+        return runCatching {
+            val left = ((width - side) / 2).coerceAtLeast(0)
+            val top = ((height - side) / 2).coerceAtLeast(0)
+            val cropped = if (width != side || height != side) {
+                Bitmap.createBitmap(this, left, top, side, side)
+            } else {
+                this
+            }
+            val target = minOf(maxSide, side).coerceAtLeast(1)
+            val scaled = if (side > target) Bitmap.createScaledBitmap(cropped, target, target, true) else cropped
+            if (cropped !== this && cropped !== scaled) runCatching { cropped.recycle() }
+            scaled
+        }.getOrDefault(this)
     }
 
     suspend fun export(
