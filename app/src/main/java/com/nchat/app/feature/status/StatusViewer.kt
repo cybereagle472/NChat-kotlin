@@ -2,6 +2,7 @@ package com.nchat.app.feature.status
 
 import android.graphics.BitmapFactory
 import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Reply
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -88,6 +90,10 @@ fun StatusViewer(
     onViewed: (String) -> Unit,
     onClose: () -> Unit,
     onDelete: (StatusUpdate) -> Unit = {},
+    /** Opens the per-update viewer list for one of my own updates. */
+    onShowViewers: (StatusUpdate) -> Unit = {},
+    /** True while a dialog (viewers / delete) sits over the story: clock and sound both hold. */
+    holdPause: Boolean = false,
     /** Replying to somebody's status opens your chat with them — the message is a normal one. */
     onReply: (StatusUpdate) -> Unit = {}
 ) {
@@ -99,8 +105,14 @@ fun StatusViewer(
     var dragOffset by remember { mutableFloatStateOf(0f) }
     var muted by remember { mutableStateOf(false) }
     val dismissThreshold = with(LocalDensity.current) { 96.dp.toPx() }
+    // Deleting the last item of a multi-update run shrinks the list underneath us.
+    LaunchedEffect(statuses.size) {
+        if (index > statuses.lastIndex) index = statuses.lastIndex.coerceAtLeast(0)
+    }
     val current = statuses.getOrNull(index) ?: return
     var showDeleteConfirm by remember(current.id) { mutableStateOf(false) }
+    val effectivePaused = paused || holdPause || showDeleteConfirm
+    BackHandler { if (showDeleteConfirm) showDeleteConfirm = false else onClose() }
     /** Video segments take their progress from the player, not from the timer. */
     var videoProgress by remember(current.id) { mutableFloatStateOf(0f) }
 
@@ -117,9 +129,10 @@ fun StatusViewer(
         if (index > 0) index -= 1 else onClose()
     }
 
-    // A new item starts unread-to-read and from the beginning.
-    LaunchedEffect(index) {
-        onViewed(current.id)
+    // A new item starts unread-to-read and from the beginning — keyed by id so deleting item 0
+    // of 2 also resets the clock for the item that slides into index 0.
+    LaunchedEffect(current.id) {
+        if (!current.isMine) onViewed(current.id)
         progress.snapTo(0f)
     }
 
@@ -133,8 +146,8 @@ fun StatusViewer(
     }
 
     // The timer only drives text and photos; a video is measured by the player below.
-    LaunchedEffect(index, paused, isVideo) {
-        if (paused || isVideo) return@LaunchedEffect
+    LaunchedEffect(index, effectivePaused, isVideo) {
+        if (effectivePaused || isVideo) return@LaunchedEffect
         val remaining = ((1f - progress.value) * STATUS_DURATION_MS).toInt().coerceAtLeast(1)
         progress.animateTo(1f, tween(remaining, easing = LinearEasing))
         if (progress.value >= 1f) advance()
@@ -189,7 +202,7 @@ fun StatusViewer(
                 title = { Text("Delete status?") },
                 text = { Text("This will permanently delete this status update for everyone. This cannot be undone.", color = Color(0xFF64748B)) },
                 confirmButton = {
-                    TextButton(onClick = { showDeleteConfirm = false; onDelete(current); onClose() }) { Text("Delete", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold) }
+                    TextButton(onClick = { showDeleteConfirm = false; onDelete(current) }) { Text("Delete", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold) }
                 },
                 dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } }
             )
@@ -198,12 +211,12 @@ fun StatusViewer(
         when {
             isVideo -> StatusVideo(
                 url = url.orEmpty(),
-                paused = paused,
+                paused = effectivePaused,
                 muted = muted,
                 statusId = current.id,
                 // The clip's own length is the segment's clock.
                 onProgress = { fraction -> videoProgress = fraction },
-                onFinished = { advance() },
+                onFinished = { if (!effectivePaused) advance() },
                 onFailed = {
                     NcToaster.show("Couldn't play this video")
                     advance()
@@ -244,7 +257,7 @@ fun StatusViewer(
                 color = Color.White,
                 fontSize = if (isPhoto || isVideo) 16.sp else 26.sp,
                 lineHeight = if (isPhoto || isVideo) 22.sp else 34.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (!isPhoto && !isVideo && current.fontStyle == "bold") FontWeight.Bold else FontWeight.Medium,
                 fontFamily = statusFont(current.fontStyle),
                 textAlign = TextAlign.Center,
                 modifier = Modifier
@@ -281,6 +294,37 @@ fun StatusViewer(
                 )
                 Text(
                     text = "Reply",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // My update: eye + view count opens exactly this update's viewer list, like WhatsApp.
+        if (current.isMine) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 28.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0x59000000))
+                    .clickable {
+                        paused = true
+                        onShowViewers(current)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Visibility,
+                    contentDescription = "Viewers of this update",
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp)
+                )
+                Text(
+                    text = "${current.viewCount}",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
@@ -543,10 +587,11 @@ private fun statusBackdrop(hex: String?): Color =
         else Color(android.graphics.Color.parseColor(hex))
     }.getOrDefault(Color(0xFF7C3AED))
 
-/** `sans`, `serif` or `mono`, matching the composer's three font chips. */
+/** `sans`, `serif`, `mono` or `script`, matching the text editor's font chips. */
 private fun statusFont(style: String?): FontFamily = when (style) {
     "serif" -> FontFamily.Serif
     "mono" -> FontFamily.Monospace
+    "script" -> FontFamily.Cursive
     else -> FontFamily.SansSerif
 }
 

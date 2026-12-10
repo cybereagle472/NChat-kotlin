@@ -308,23 +308,52 @@ status.delete('/:id', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
   const row = await c.env.DB.prepare(
-    'SELECT content_url, thumbnail_url FROM statuses WHERE id = ? AND user_id = ?'
-  ).bind(id, userId).first<{ content_url: string | null; thumbnail_url: string | null }>();
+    'SELECT content_url, thumbnail_url, privacy FROM statuses WHERE id = ? AND user_id = ?'
+  ).bind(id, userId).first<{ content_url: string | null; thumbnail_url: string | null; privacy: string }>();
+  // Snapshot the permitted audience before DELETE cascades `status_audience` away, using the
+  // exact same predicate as POST fan-out (owner settings + active unblocked friends + selection).
+  const recipients: string[] = [];
+  if (row) {
+    const custom = row.privacy === 'contacts_except' || row.privacy === 'only_share_with';
+    const [ownerSettings, friendIds, selected] = await Promise.all([
+      getPrivacySettings(c.env, userId),
+      friendIdsOf(c.env, userId),
+      custom
+        ? c.env.DB.prepare('SELECT user_id FROM status_audience WHERE status_id = ?').bind(id).all<{ user_id: string }>()
+        : Promise.resolve({ results: [] as Array<{ user_id: string }> }),
+    ]);
+    const audienceSet = new Set((selected.results ?? []).map((r) => r.user_id));
+    for (const friendId of friendIds) {
+      if (statusAudienceAllows(row.privacy, ownerSettings.status_visibility, true, audienceSet.size, audienceSet.has(friendId))) {
+        recipients.push(friendId);
+      }
+    }
+  }
   const keys = row ? [row.content_url, row.thumbnail_url].map((address) => localMediaKey(c.env, address))
     .filter((parsed) => parsed.local && parsed.key).map((parsed) => parsed.key!) : [];
   const markLifecycle = keys.map((key) => c.env.DB.prepare(
     `UPDATE media_attachments SET media_type = 'status' WHERE file_path = ?1
      AND EXISTS (SELECT 1 FROM statuses WHERE id = ?2 AND user_id = ?3)`
   ).bind(key, id, userId));
-  await c.env.DB.batch([
+  const writes = await c.env.DB.batch([
     ...markLifecycle,
     c.env.DB.prepare('DELETE FROM statuses WHERE id = ? AND user_id = ?').bind(id, userId),
   ]);
+  const deleted = (writes[writes.length - 1]?.meta.changes ?? 0) > 0;
   if (keys.length) {
     await deleteUnreferencedMediaKeys(c.env, keys).catch((err) => {
       console.error('[status] post-delete liveness check failed; keeping R2 bytes for sweep:', String(err).slice(0, 200));
       return 0;
     });
+  }
+  if (deleted) {
+    // After commit: tell the author (other devices / open viewer) and only permitted viewers.
+    const targets = [userId, ...recipients];
+    for (let i = 0; i < targets.length; i += FANOUT_CHUNK) {
+      await Promise.allSettled(targets.slice(i, i + FANOUT_CHUNK).map((targetId) =>
+        broadcastToUser(c.env, targetId, { type: 'status:deleted', id, user_id: userId })
+      ));
+    }
   }
   return c.json({ success: true });
 });

@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,13 +43,16 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nchat.app.data.model.Friend
 import com.nchat.app.data.repository.StatusPost
 
 /**
@@ -84,6 +88,9 @@ private enum class TextFont(val label: String, val family: FontFamily, val weigh
 @Composable
 fun TextStatusEditor(
     postState: StatusPost = StatusPost.Idle,
+    friends: List<Friend> = emptyList(),
+    initialAudience: StatusAudience = StatusAudience(),
+    onAudienceChange: (StatusAudience) -> Unit = {},
     onPost: (text: String, backgroundHex: String, font: String, privacy: String, audienceIds: List<String>) -> Unit = { _, _, _, _, _ -> },
     onClose: () -> Unit,
     onClearError: () -> Unit = {}
@@ -91,7 +98,8 @@ fun TextStatusEditor(
     var text by remember { mutableStateOf("") }
     var background by remember { mutableStateOf(TextBackgrounds[1]) } // pink selected in reference
     var font by remember { mutableStateOf(TextFont.Sans) }
-    var privacy by remember { mutableStateOf("contacts") } // maps to Status (Contacts) pill
+    val friendIds = remember(friends) { selectableStatusFriends(friends).map { it.id }.toSet() }
+    var audience by remember { mutableStateOf(initialAudience.normalized(friendIds)) }
     var showDiscard by remember { mutableStateOf(false) }
     var showAudience by remember { mutableStateOf(false) }
 
@@ -99,6 +107,21 @@ fun TextStatusEditor(
     val failure = (postState as? StatusPost.Failed)?.message
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(friendIds) { audience = audience.normalized(friendIds) }
+
+    // Busy -> Idle means the server accepted the update; a failure keeps text, colour and font.
+    var wasBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(postState) {
+        when (postState) {
+            is StatusPost.Busy -> wasBusy = true
+            is StatusPost.Idle -> if (wasBusy) {
+                wasBusy = false
+                onClose()
+            }
+            is StatusPost.Failed -> wasBusy = false
+        }
+    }
 
     val hasContent = text.trim().isNotEmpty()
 
@@ -127,9 +150,16 @@ fun TextStatusEditor(
         )
     }
 
-    // Gradient matching reference: deep violet top -> magenta/pink bottom
+    // Reference violet -> magenta shape, tinted by the chosen swatch so palette taps are visible
+    // while typing as well as in the posted update's background_color.
     val gradient = Brush.verticalGradient(
-        colors = listOf(Color(0xFF6D28D9), Color(0xFF7C3AED), Color(0xFFA855F7), Color(0xFFD946EF), Color(0xFFE93A8D)),
+        colors = listOf(
+            lerp(Color(0xFF6D28D9), background.color, 0.55f),
+            lerp(Color(0xFF7C3AED), background.color, 0.80f),
+            background.color,
+            lerp(background.color, Color(0xFFE93A8D), 0.35f),
+            lerp(background.color, Color(0xFF1A1033), 0.35f)
+        ),
         startY = 0f,
         endY = 1200f
     )
@@ -202,7 +232,7 @@ fun TextStatusEditor(
         ) {
             BasicTextField(
                 value = text,
-                onValueChange = { if (it.length <= 700) { text = it; onClearError() } },
+                onValueChange = { if (it.length <= STATUS_TEXT_MAX_CHARS) { text = it; onClearError() } },
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focusRequester),
@@ -323,14 +353,13 @@ fun TextStatusEditor(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        when (privacy) {
-                            "contacts_except" -> "Status (Contacts except...)"
-                            "only_share_with" -> "Status (Only share...)"
-                            else -> "Status (Contacts)"
-                        },
+                        text = "Status · ${audience.summary()}",
                         color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp)
                     )
                 }
 
@@ -341,8 +370,15 @@ fun TextStatusEditor(
                         .clip(CircleShape)
                         .background(if (hasContent && !busy) Color.White else Color.White.copy(alpha = 0.5f))
                         .clickable(enabled = hasContent && !busy) {
-                            focusManager.clearFocus()
-                            onPost(text.trim(), background.hex, font.name.lowercase(), privacy, emptyList())
+                            val ready = audience.normalized(friendIds)
+                            if (!ready.isReady) {
+                                showAudience = true
+                            } else {
+                                focusManager.clearFocus()
+                                onClearError()
+                                onAudienceChange(ready)
+                                onPost(text.trim(), background.hex, font.name.lowercase(), ready.wirePrivacy, ready.wireAudienceIds)
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -365,14 +401,20 @@ fun TextStatusEditor(
                 }
             }
 
-            // Privacy hint — keep minimal, matches spec "using real friends graph"
-            if (showAudience) {
-                // Quick privacy toggle for demo; full friend picker lives in composer — we keep single pill here
-                // In production, this would open friend selector
-                showAudience = false
-                privacy = if (privacy == "contacts") "everyone" else "contacts"
-            }
         }
+    }
+
+    if (showAudience) {
+        StatusAudienceDialog(
+            initial = audience,
+            friends = friends,
+            onDismiss = { showAudience = false },
+            onConfirm = {
+                audience = it.normalized(friendIds)
+                onClearError()
+                showAudience = false
+            }
+        )
     }
 }
 
