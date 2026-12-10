@@ -258,4 +258,69 @@ describe('WP-02 Status integrity, bounded queries and tombstones', () => {
     });
     expect(custom.status).toBe(400);
   });
+
+  it('emits status:deleted after commit only to the owner and permitted audience', async () => {
+    const [owner, allowed, excluded] = await Promise.all([
+      signup('sdel-owner'), signup('sdel-allowed'), signup('sdel-excluded'),
+    ]);
+    await Promise.all([befriend(owner.id, allowed.id), befriend(owner.id, excluded.id)]);
+
+    const inbox = async (user: { id: string; token: string }) => {
+      const res = await SELF.fetch(`https://example.test/realtime/connect?${new URLSearchParams({ room: `user:${user.id}`, token: user.token })}`, {
+        headers: { Upgrade: 'websocket' },
+      });
+      expect(res.status).toBe(101);
+      const socket = res.webSocket!;
+      socket.accept();
+      const events: Array<{ type?: string; id?: string; user_id?: string }> = [];
+      const waiters = new Map<string, () => void>();
+      socket.addEventListener('message', (event) => {
+        const text = String(event.data);
+        waiters.get(text)?.();
+        try { events.push(JSON.parse(text)); } catch { /* raw marker */ }
+      });
+      return {
+        events,
+        close: () => socket.close(1000, 'done'),
+        async flush() {
+          const marker = crypto.randomUUID();
+          const done = new Promise<void>((resolve) => waiters.set(marker, resolve));
+          await env.REALTIME.get(env.REALTIME.idFromName(`user:${user.id}`))
+            .fetch('https://internal/broadcast', { method: 'POST', body: marker });
+          await done;
+          waiters.delete(marker);
+        },
+      };
+    };
+
+    const [ownerBox, allowedBox, excludedBox] = await Promise.all([inbox(owner), inbox(allowed), inbox(excluded)]);
+    try {
+      for (const payload of [
+        { content_type: 'text', text_content: 'only allowed', privacy: 'only_share_with', audience_ids: [allowed.id] },
+        { content_type: 'text', text_content: 'all but excluded', privacy: 'contacts_except', audience_ids: [excluded.id] },
+      ]) {
+        const created = await SELF.fetch('https://example.test/status', {
+          method: 'POST', headers: authHeaders(owner.token), body: JSON.stringify(payload),
+        });
+        expect(created.status).toBe(201);
+        const { status } = (await created.json()) as { status: { id: string } };
+        await Promise.all([ownerBox.flush(), allowedBox.flush(), excludedBox.flush()]);
+        ownerBox.events.length = 0; allowedBox.events.length = 0; excludedBox.events.length = 0;
+
+        const removed = await SELF.fetch(`https://example.test/status/${status.id}`, {
+          method: 'DELETE', headers: authHeaders(owner.token, false),
+        });
+        expect(removed.status).toBe(200);
+        await Promise.all([ownerBox.flush(), allowedBox.flush(), excludedBox.flush()]);
+
+        const deletedFor = (box: { events: Array<{ type?: string; id?: string; user_id?: string }> }) =>
+          box.events.filter((e) => e.type === 'status:deleted' && e.id === status.id);
+        expect(deletedFor(ownerBox)).toEqual([{ type: 'status:deleted', id: status.id, user_id: owner.id }]);
+        expect(deletedFor(allowedBox)).toEqual([{ type: 'status:deleted', id: status.id, user_id: owner.id }]);
+        expect(deletedFor(excludedBox)).toEqual([]);
+      }
+    } finally {
+      ownerBox.close(); allowedBox.close(); excludedBox.close();
+    }
+  });
 });
