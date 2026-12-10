@@ -156,6 +156,8 @@ fun StatusScreen(
     var flow by remember { mutableStateOf<StatusFlow>(StatusFlow.None) }
     // Keep legacy composing for backward compat; new flows use StatusFlow
     var flowKey by remember { mutableStateOf(0) }
+    val appContext = LocalContext.current
+    val appScope = rememberCoroutineScope()
 
     // Handle back from new editors
     fun openTextEditor() { flow = StatusFlow.TextEditor }
@@ -196,24 +198,19 @@ fun StatusScreen(
                 return@Box
             }
             is StatusFlow.PhotoPreview -> {
-                val context = LocalContext.current
-                val scope = rememberCoroutineScope()
                 PhotoPreviewScreen(photoUrl = f.url, onClose = { flow = StatusFlow.None }, onSend = { caption ->
-                    // Fully wired like WhatsApp: read Uri bytes → uploadMedia → createStatus with content_url
                     val uri = runCatching { android.net.Uri.parse(f.url) }.getOrNull()
                     if (uri == null || f.url.startsWith("http")) {
-                        // Remote URL demo fallback — cannot upload, just inform
                         flow = StatusFlow.None
                         NcToaster.show("Pick a fresh photo from Gallery to post")
                         return@PhotoPreviewScreen
                     }
-                    scope.launch {
+                    appScope.launch {
                         val bytes = withContext(Dispatchers.IO) {
                             runCatching {
-                                val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-                                val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
-                                // Use MediaPreparer for compression like chat photos
-                                val prepared = MediaPreparer.prepare(context, uri, "status.jpg")
+                                val mime = appContext.contentResolver.getType(uri) ?: "image/jpeg"
+                                val raw = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
+                                val prepared = MediaPreparer.prepare(appContext, uri, "status.jpg")
                                 Triple(prepared?.bytes ?: raw, prepared?.mimeType ?: mime, prepared?.fileName ?: "status.jpg")
                             }.getOrNull()
                         }
@@ -225,22 +222,20 @@ fun StatusScreen(
                 return@Box
             }
             is StatusFlow.VideoPreview -> {
-                val context = LocalContext.current
-                val scope = rememberCoroutineScope()
                 VideoPreviewScreen(videoUrl = f.url, onClose = { flow = StatusFlow.None }, onSend = { caption ->
                     val uri = runCatching { android.net.Uri.parse(f.url) }.getOrNull()
                     if (uri == null || f.url.startsWith("http")) { flow = StatusFlow.None; NcToaster.show("Pick a fresh video from Gallery"); return@VideoPreviewScreen }
-                    scope.launch {
+                    appScope.launch {
                         val data = withContext(Dispatchers.IO) {
                             runCatching {
-                                val mime = context.contentResolver.getType(uri) ?: "video/mp4"
-                                val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
+                                val mime = appContext.contentResolver.getType(uri) ?: "video/mp4"
+                                val raw = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
                                 if (raw.size > 48 * 1024 * 1024) return@withContext null
                                 Triple(raw, mime, "status.mp4")
                             }.getOrNull()
                         }
                         if (data == null) { NcToaster.show("Video too large (max 48 MB)"); return@launch }
-                        val duration = withContext(Dispatchers.IO) { runCatching { val r = android.media.MediaMetadataRetriever(); r.setDataSource(context, uri); val d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L; r.release(); d }.getOrDefault(0L) }
+                        val duration = withContext(Dispatchers.IO) { runCatching { val r = android.media.MediaMetadataRetriever(); r.setDataSource(appContext, uri); val d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L; r.release(); d }.getOrDefault(0L) }
                         onCreateMedia(data.first, data.second, "video", caption, data.third, duration, "contacts", emptyList())
                         flow = StatusFlow.None
                     }
