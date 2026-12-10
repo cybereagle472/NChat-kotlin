@@ -6,7 +6,7 @@ import java.io.File
 
 class MediaPhase5Test {
     private val root: File = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
-        .first { File(it, "worker/src/routes/status.ts").isFile }
+        .first { File(it, "worker/src/index.ts").isFile }
     private fun read(path: String): String = File(root, path).readText()
 
     @Test fun offlineBehavior() {
