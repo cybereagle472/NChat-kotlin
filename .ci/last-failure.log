@@ -1,4 +1,4 @@
-run: 48468760990
+run: 48468736591
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -29,8 +29,8 @@ Warning: SDK processing. This version only understands SDK XML versions up to 3 
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:javaPreCompileDebugUnitTest FROM-CACHE
 > Task :app:processDebugJavaRes
-> Task :app:bundleDebugClassesToCompileJar
 > Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:bundleDebugClassesToCompileJar
 > Task :app:compileDebugUnitTestKotlin
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/contract/CallMaturityTest.kt:15:52 Type mismatch: inferred type is String? but String was expected
 w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/nchat/app/contract/CallStartupSafetyTest.kt:19:52 Type mismatch: inferred type is String? but String was expected
@@ -193,7 +193,7 @@ com.nchat.app.media.MediaStorageContractTest > appEnsuresTreeOnStart FAILED
 730 tests completed, 41 failed
 
 > Task :app:testDebugUnitTest FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796875379346.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796875370131.json
 
 FAILURE: Build failed with an exception.
 
@@ -422,5 +422,5 @@ Caused by: org.gradle.api.internal.exceptions.MarkedVerificationException: There
 	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:47)
 
 
-BUILD FAILED in 1m 14s
+BUILD FAILED in 1m 8s
 24 actionable tasks: 10 executed, 14 from cache
