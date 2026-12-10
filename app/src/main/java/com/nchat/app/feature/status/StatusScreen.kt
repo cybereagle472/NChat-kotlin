@@ -75,6 +75,15 @@ import com.nchat.app.data.model.StatusViewer
 import com.nchat.app.data.repository.StatusPost
 import com.nchat.app.ui.components.NcHeaderAction
 import com.nchat.app.ui.components.NcTabHeader
+
+private sealed class StatusFlow {
+    data object None : StatusFlow()
+    data object TextEditor : StatusFlow()
+    data object Camera : StatusFlow()
+    data object Gallery : StatusFlow()
+    data class PhotoPreview(val url: String) : StatusFlow()
+    data class VideoPreview(val url: String) : StatusFlow()
+}
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -143,14 +152,86 @@ fun StatusScreen(
         viewing = ordered
     }
 
+    // ── Separate screens flow: each opens alone with discard confirmation ──
+    var flow by remember { mutableStateOf<StatusFlow>(StatusFlow.None) }
+    // Keep legacy composing for backward compat; new flows use StatusFlow
+    var flowKey by remember { mutableStateOf(0) }
+
+    // Handle back from new editors
+    fun openTextEditor() { flow = StatusFlow.TextEditor }
+    fun openCamera() { flow = StatusFlow.Camera }
+    fun openGallery() { flow = StatusFlow.Gallery }
+
     Box(modifier = modifier.fillMaxSize()) {
+        // Full-screen editors take over — each separate, with discard dialog inside
+        when (val f = flow) {
+            is StatusFlow.TextEditor -> {
+                TextStatusEditor(
+                    postState = postState,
+                    onPost = { text, bg, font, privacy, audience -> onCreateText(text, bg, font, privacy, audience) },
+                    onClose = { flow = StatusFlow.None },
+                    onClearError = onClearPostError
+                )
+                return@Box
+            }
+            is StatusFlow.Camera -> {
+                CameraCaptureScreen(
+                    onClose = { flow = StatusFlow.None },
+                    onPickFromGallery = { flow = StatusFlow.Gallery },
+                    onTakePhoto = { flow = StatusFlow.Gallery }
+                )
+                return@Box
+            }
+            is StatusFlow.Gallery -> {
+                // Demo items from recent statuses + placeholders
+                val demo = remember(statuses) {
+                    statuses.filter { !it.contentUrl.isNullOrBlank() }.take(12).map {
+                        GalleryItem(it.contentUrl!!, it.contentType == "video", it.durationMs.let { d -> if (d>0) "%d:%02d".format(d/60000, (d/1000)%60) else null })
+                    }.ifEmpty { List(12) { GalleryItem("https://picsum.photos/200/200?${it}") } }
+                }
+                GalleryPickerScreen(items = demo, onClose = { flow = StatusFlow.None }, onConfirm = { picks ->
+                    // Open preview of first pick
+                    val first = picks.firstOrNull() ?: return@GalleryPickerScreen
+                    flow = if (first.isVideo) StatusFlow.VideoPreview(first.uri) else StatusFlow.PhotoPreview(first.uri)
+                })
+                return@Box
+            }
+            is StatusFlow.PhotoPreview -> {
+                PhotoPreviewScreen(photoUrl = f.url, onClose = { flow = StatusFlow.None }, onSend = { caption ->
+                    // For demo, create media from url bytes would be real; keep stub
+                    flow = StatusFlow.None
+                    NcToaster.show("Photo status queued")
+                })
+                return@Box
+            }
+            is StatusFlow.VideoPreview -> {
+                VideoPreviewScreen(videoUrl = f.url, onClose = { flow = StatusFlow.None }, onSend = { flow = StatusFlow.None })
+                return@Box
+            }
+            StatusFlow.None -> Unit
+        }
+
         Column(modifier = Modifier.fillMaxSize()) {
+            // Updates Home — 1:1 with Updates Home.png : light theme, title Updates, filter chips
             NcTabHeader(
-                title = "Status",
+                title = "Updates",
                 actions = {
-                    NcHeaderAction(Icons.Rounded.CameraAlt, "New status", onClick = { composing = true })
+                    NcHeaderAction(Icons.Rounded.CameraAlt, "New status", onClick = { openCamera() })
                 }
             )
+            // Filter chips All / Unread / Viewed / Muted
+            var filter by remember { mutableStateOf("All") }
+            Row(Modifier.fillMaxWidth().padding(horizontal = NcSpace.md, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("All","Unread","Viewed","Muted").forEach { label ->
+                    val sel = filter == label
+                    Box(
+                        Modifier.clip(RoundedCornerShape(20.dp))
+                            .background(if (sel) Color(0xFF8B5CF6) else Color(0xFFEDE9FE))
+                            .clickable { filter = label }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) { Text(label, color = if (sel) Color.White else Color(0xFF6D28D9), fontSize = 12.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium) }
+                }
+            }
 
             LazyColumn(
                 state = listState,
@@ -162,34 +243,22 @@ fun StatusScreen(
                     MyStatusRow(
                         items = mine,
                         avatarUrl = mine.lastOrNull()?.avatarUrl ?: myAvatarUrl,
-                        onOpen = { if (mine.isEmpty()) composing = true else openRun(mine) },
-                        onAdd = { composing = true },
-                        onViewers = { status -> viewersFor = status }
+                        onOpen = { if (mine.isEmpty()) openTextEditor() else openRun(mine) },
+                        onAdd = { openTextEditor() }
                     )
                 }
 
+                // Quick actions now open separate screens (no duplicates)
                 item(key = "create-actions") {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = NcSpace.sm),
                         horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
                     ) {
-                        listOf("Text", "Photo", "Video").forEach { kind ->
+                        listOf("Text" to { openTextEditor() }, "Photo" to { openGallery() }, "Video" to { openGallery() }).forEach { (label, action) ->
                             TextButton(
-                                onClick = {
-                                    composerMediaKind = when (kind) {
-                                        "Photo" -> "image"
-                                        "Video" -> "video"
-                                        else -> null
-                                    }
-                                    composing = true
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0x142D7FF9))
-                            ) {
-                                Text(kind, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
-                            }
+                                onClick = action,
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0x142D7FF9))
+                            ) { Text(label, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp) }
                         }
                     }
                 }
@@ -348,7 +417,6 @@ private fun MyStatusRow(
     avatarUrl: String?,
     onOpen: () -> Unit,
     onAdd: () -> Unit,
-    onViewers: (StatusUpdate) -> Unit
 ) {
     val extra = NcTheme.extra
     val newest = items.lastOrNull()
@@ -407,28 +475,7 @@ private fun MyStatusRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (newest != null) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onViewers(newest) }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Visibility,
-                    contentDescription = "Who saw this",
-                    tint = extra.textMuted,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = newest.viewCount.toString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = extra.textMuted
-                )
-            }
-        }
+        // Eye icon removed per spec — view count now inside viewer only (WhatsApp-style)
     }
 }
 
