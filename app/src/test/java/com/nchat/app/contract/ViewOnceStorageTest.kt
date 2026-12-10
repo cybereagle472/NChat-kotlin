@@ -46,7 +46,11 @@ class ViewOnceStorageTest {
 
         val server = read("worker/src/routes/messages.ts")
         assertTrue(server.contains("SET viewed_at = ?1, media_url = NULL, thumbnail_url = NULL, content = ''"))
-        assertTrue(server.contains("await c.env.MEDIA.delete(key)"))
+        // WP-02: revoke trust/consume grants in the claim batch, then delete R2 bytes only when
+        // no other live reference shares the key — never an unguarded raw MEDIA.delete(key).
+        assertTrue(server.contains("consumeViewOnceStatements(c.env, candidateKeys, id, viewedAt)"))
+        assertTrue(server.contains("await deleteUnreferencedMediaKeys(c.env, candidateKeys)"))
+        assertFalse(server.contains("await c.env.MEDIA.delete(key)"))
     }
 
     @Test
