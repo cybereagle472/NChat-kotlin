@@ -138,6 +138,7 @@ fun StatusScreen(
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var viewers by remember { mutableStateOf<List<StatusViewer>>(emptyList()) }
     var menuFor by remember { mutableStateOf<StatusRun?>(null) }
+    var showMyDeleteConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(viewersFor) {
         val target = viewersFor ?: return@LaunchedEffect
@@ -273,23 +274,6 @@ fun StatusScreen(
                 contentPadding = PaddingValues(NcSpace.md),
                 verticalArrangement = Arrangement.spacedBy(NcSpace.sm)
             ) {
-                var showMyDeleteConfirm by remember { mutableStateOf(false) }
-                if (showMyDeleteConfirm && mine.isNotEmpty()) {
-                    AlertDialog(
-                        onDismissRequest = { showMyDeleteConfirm = false },
-                        title = { Text("Delete status?") },
-                        text = { Text("Delete your status update? This will delete it for everyone and cannot be undone. (${mine.size} ${if (mine.size==1) "update" else "updates"})") },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                // Delete like WhatsApp: delete each mine status one by one (usually latest)
-                                mine.forEach { onDeleteStatus(it.id) }
-                                showMyDeleteConfirm = false
-                                NcToaster.show("Status deleted")
-                            }) { Text("Delete", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold) }
-                        },
-                        dismissButton = { TextButton(onClick = { showMyDeleteConfirm = false }) { Text("Cancel") } }
-                    )
-                }
                 item(key = "my-status") {
                     MyStatusRow(
                         items = mine,

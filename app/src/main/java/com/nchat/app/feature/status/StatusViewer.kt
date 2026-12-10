@@ -28,9 +28,11 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
@@ -98,6 +100,7 @@ fun StatusViewer(
     var muted by remember { mutableStateOf(false) }
     val dismissThreshold = with(LocalDensity.current) { 96.dp.toPx() }
     val current = statuses.getOrNull(index) ?: return
+    var showDeleteConfirm by remember(current.id) { mutableStateOf(false) }
     /** Video segments take their progress from the player, not from the timer. */
     var videoProgress by remember(current.id) { mutableFloatStateOf(0f) }
 
@@ -180,6 +183,17 @@ fun StatusViewer(
                 }
             }
     ) {
+        if (showDeleteConfirm) {
+            AlertDialog(
+                onDismissRequest = { showDeleteConfirm = false },
+                title = { Text("Delete status?") },
+                text = { Text("This will permanently delete this status update for everyone. This cannot be undone.", color = Color(0xFF64748B)) },
+                confirmButton = {
+                    TextButton(onClick = { showDeleteConfirm = false; onDelete(current); onClose() }) { Text("Delete", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } }
+            )
+        }
         // ------------------------------------------------------------ the media
         when {
             isVideo -> StatusVideo(
@@ -380,22 +394,6 @@ fun StatusViewer(
                 }
             }
 
-            var showDeleteConfirm by remember(current.id) { mutableStateOf(false) }
-            if (showDeleteConfirm) {
-                androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { showDeleteConfirm = false },
-                    title = { Text("Delete status?") },
-                    text = { Text("This will permanently delete this status update for everyone. This cannot be undone.", color = Color(0xFF64748B)) },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            showDeleteConfirm = false
-                            onDelete(current)
-                            onClose()
-                        }) { Text("Delete", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold) }
-                    },
-                    dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } }
-                )
-            }
             if (current.isMine) {
                 Box(
                     modifier = Modifier
