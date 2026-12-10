@@ -1,4 +1,4 @@
-run: 48468736591
+run: 48469306975
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -70,130 +70,10 @@ w: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/test/java/com/ncha
 com.nchat.app.contract.Step1ContractTest > everyPrivacyFieldAcceptedByWorkerIsWiredInApiAndRepository FAILED
     java.lang.AssertionError at Step1ContractTest.kt:68
 
-com.nchat.app.media.MediaDirectoryOrganizerTest > allCategoriesHavePrivateAndSent FAILED
-    java.util.NoSuchElementException at MediaDirectoryOrganizerTest.kt:65
-
-com.nchat.app.media.MediaDirectoryOrganizerTest > categoryFromMimeType FAILED
-    java.util.NoSuchElementException at MediaDirectoryOrganizerTest.kt:65
-
-com.nchat.app.media.MediaDirectoryOrganizerTest > uniqueFileAvoidsCollision FAILED
-    java.util.NoSuchElementException at MediaDirectoryOrganizerTest.kt:65
-
-com.nchat.app.media.MediaDirectoryOrganizerTest > nchatRootIsStable FAILED
-    java.util.NoSuchElementException at MediaDirectoryOrganizerTest.kt:65
-
-com.nchat.app.media.MediaDirectoryOrganizerTest > folderBehaviorPrivateIsForReceived FAILED
-    java.util.NoSuchElementException at MediaDirectoryOrganizerTest.kt:65
-
-com.nchat.app.media.MediaPhase2Test > offlineResolverIntegrated FAILED
-    java.util.NoSuchElementException at MediaPhase2Test.kt:48
-
-com.nchat.app.media.MediaPhase2Test > galleryExists FAILED
-    java.util.NoSuchElementException at MediaPhase2Test.kt:48
-
-com.nchat.app.media.MediaPhase2Test > storageReportExposesSafeClear FAILED
-    java.util.NoSuchElementException at MediaPhase2Test.kt:48
-
-com.nchat.app.media.MediaPhase2Test > incomingMediaTracked FAILED
-    java.util.NoSuchElementException at MediaPhase2Test.kt:48
-
-com.nchat.app.media.MediaPhase2Test > sentMediaPersisted FAILED
-    java.util.NoSuchElementException at MediaPhase2Test.kt:48
-
-com.nchat.app.media.MediaPhase3Test > downloadStatesSupported FAILED
-    java.util.NoSuchElementException at MediaPhase3Test.kt:57
-
-com.nchat.app.media.MediaPhase3Test > downloadManagerHasDedupAndProgress FAILED
-    java.util.NoSuchElementException at MediaPhase3Test.kt:57
-
-com.nchat.app.media.MediaPhase3Test > uiShowsDownloadOverlay FAILED
-    java.util.NoSuchElementException at MediaPhase3Test.kt:57
-
-com.nchat.app.media.MediaPhase3Test > lifecycleHooksExist FAILED
-    java.util.NoSuchElementException at MediaPhase3Test.kt:57
-
-com.nchat.app.media.MediaPhase3Test > photoContentUsesDownloadManager FAILED
-    java.util.NoSuchElementException at MediaPhase3Test.kt:57
-
-com.nchat.app.media.MediaPhase3Test > atomicWriteAndInsufficientStorageHandled FAILED
-    java.util.NoSuchElementException at MediaPhase3Test.kt:57
-
-com.nchat.app.media.MediaPhase4Test > thumbnailGeneratorUsesSampleSize FAILED
-    java.util.NoSuchElementException at MediaPhase4Test.kt:69
-
-com.nchat.app.media.MediaPhase4Test > profileCacheUsesStableKeyAndVersionInvalidation FAILED
-    java.util.NoSuchElementException at MediaPhase4Test.kt:69
-
-com.nchat.app.media.MediaPhase4Test > storageCategoriesSeparated FAILED
-    java.util.NoSuchElementException at MediaPhase4Test.kt:69
-
-com.nchat.app.media.MediaPhase4Test > safeCleanupPreservesOriginals FAILED
-    java.util.NoSuchElementException at MediaPhase4Test.kt:69
-
-com.nchat.app.media.MediaPhase4Test > cacheIndexTracksMetadata FAILED
-    java.util.NoSuchElementException at MediaPhase4Test.kt:69
-
-com.nchat.app.media.MediaPhase4Test > persistentThumbnailCacheExists FAILED
-    java.util.NoSuchElementException at MediaPhase4Test.kt:69
-
-com.nchat.app.media.MediaPhase5Test > autoDownloadSettings FAILED
-    java.util.NoSuchElementException at MediaPhase5Test.kt:57
-
-com.nchat.app.media.MediaPhase5Test > storageScreenRealMeasurements FAILED
-    java.util.NoSuchElementException at MediaPhase5Test.kt:57
-
-com.nchat.app.media.MediaPhase5Test > galleryTabsAndActions FAILED
-    java.util.NoSuchElementException at MediaPhase5Test.kt:57
-
-com.nchat.app.media.MediaPhase5Test > offlineBehavior FAILED
-    java.util.NoSuchElementException at MediaPhase5Test.kt:57
-
-com.nchat.app.media.MediaPhase5Test > performanceLazyLoading FAILED
-    java.util.NoSuchElementException at MediaPhase5Test.kt:57
-
-com.nchat.app.media.MediaPhase6Test > finalAcceptanceCriteria FAILED
-    java.util.NoSuchElementException at MediaPhase6Test.kt:61
-
-com.nchat.app.media.MediaPhase6Test > realDeviceTestsDocumented FAILED
-    java.util.NoSuchElementException at MediaPhase6Test.kt:61
-
-com.nchat.app.media.MediaPhase6Test > noKnownUrlGrantsAccess FAILED
-    java.util.NoSuchElementException at MediaPhase6Test.kt:61
-
-com.nchat.app.media.MediaPhase6Test > dataIntegrityAndRecovery FAILED
-    java.util.NoSuchElementException at MediaPhase6Test.kt:61
-
-com.nchat.app.media.MediaPhase6Test > privacyAndAccountIsolation FAILED
-    java.util.NoSuchElementException at MediaPhase6Test.kt:61
-
-com.nchat.app.media.MediaStorageContractTest > auditDocumentExists FAILED
-    java.util.NoSuchElementException at MediaStorageContractTest.kt:85
-
-com.nchat.app.media.MediaStorageContractTest > storageReportPreservesOriginals FAILED
-    java.util.NoSuchElementException at MediaStorageContractTest.kt:85
-
-com.nchat.app.media.MediaStorageContractTest > mediaDirectoryOrganizerExists FAILED
-    java.util.NoSuchElementException at MediaStorageContractTest.kt:85
-
-com.nchat.app.media.MediaStorageContractTest > nchatMediaStoreExists FAILED
-    java.util.NoSuchElementException at MediaStorageContractTest.kt:85
-
-com.nchat.app.media.MediaStorageContractTest > downloadManagerHasStates FAILED
-    java.util.NoSuchElementException at MediaStorageContractTest.kt:85
-
-com.nchat.app.media.MediaStorageContractTest > offlineResolverExists FAILED
-    java.util.NoSuchElementException at MediaStorageContractTest.kt:85
-
-com.nchat.app.media.MediaStorageContractTest > mediaMetadataDatabaseExists FAILED
-    java.util.NoSuchElementException at MediaStorageContractTest.kt:85
-
-com.nchat.app.media.MediaStorageContractTest > appEnsuresTreeOnStart FAILED
-    java.util.NoSuchElementException at MediaStorageContractTest.kt:85
-
-730 tests completed, 41 failed
+730 tests completed, 1 failed
 
 > Task :app:testDebugUnitTest FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796875370131.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1796875630287.json
 
 FAILURE: Build failed with an exception.
 
@@ -422,5 +302,5 @@ Caused by: org.gradle.api.internal.exceptions.MarkedVerificationException: There
 	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:47)
 
 
-BUILD FAILED in 1m 8s
+BUILD FAILED in 1m 11s
 24 actionable tasks: 10 executed, 14 from cache
