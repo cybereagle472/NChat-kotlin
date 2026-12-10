@@ -1,4 +1,4 @@
-run 48503607426, attempt 1, Android API 34 — the step with the emulator: skipped
+run 48504168824, attempt 1, Android API 34 — the step with the emulator: skipped
 0 tests, 0 failed, 0 skipped on Android API 34
 
 --- device-build.log
@@ -19,7 +19,7 @@ e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/ncha
 FAILURE: Build completed with 2 failures.
 * What went wrong:
 * What went wrong:
-BUILD FAILED in 1m 29s
+BUILD FAILED in 1m 7s
 …
 	at org.gradle.internal.execution.steps.BuildCacheStep.executeAndStoreInCache(BuildCacheStep.java:139)
 	at org.gradle.internal.execution.steps.BuildCacheStep.lambda$executeWithCache$4(BuildCacheStep.java:106)
@@ -139,8 +139,8 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 
 ==============================================================================
 
-BUILD FAILED in 1m 29s
-79 actionable tasks: 46 executed, 33 from cache
+BUILD FAILED in 1m 7s
+79 actionable tasks: 37 executed, 42 from cache
 
 --- still running on the build machine when this was written
-   2881      74 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
+   2850      55 /usr/lib/jvm/temurin-17-jdk-amd64/bin/java -cp /home/runner/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/1
