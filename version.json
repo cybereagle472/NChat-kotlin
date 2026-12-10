@@ -1,9 +1,9 @@
 {
-  "versionCode": 99,
-  "versionName": "1.0.91",
-  "releaseTag": "nchat-v1.0.91",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.91/nchat-ui-lab.apk",
+  "versionCode": 117,
+  "versionName": "1.0.109",
+  "releaseTag": "nchat-v1.0.109",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.109/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.91 makes status sharing and chat organization easier.\n\n- **Status privacy:** Choose All friends, My contacts except, or Only share with when posting a status. The selected audience is enforced by the server for status feeds, views, and media.\n- **Status flow:** Start a text, photo, or video status directly from the Status screen, with a full-screen viewer for updates.\n- **Archived chats:** The Archived entry stays accessible even when every chat is archived, so you can open or unarchive conversations.\n- **Call experience:** Includes the call quality, adaptive media, background call, and group-call improvements from 1.0.90.\n\nThe Android signing identity is unchanged."
+  "releaseNotes": "NChat 1.0.109 — Text Status lifecycle + media Status rebuild.\n\n- **Text Status:** Full-screen purple→magenta editor with Aa font toggle, 7 background colors (Sans/Serif/Script/Bold), Status (Contacts) privacy pill, send FAB, Discard/Continue confirmation on back, validation, progress and offline retry, 24h expiry, instant My Status update.\n- **Delete anytime:** Delete your text/photo/video status from viewer trash icon or My status X — each with Delete/Cancel confirmation like WhatsApp, backed by DELETE /status/:id.\n- **Separate screens:** Camera Capture, Gallery Picker (real data only, no demo), Video Preview (Trim + 30s cap + caption), Photo Preview (Crop/Text/Draw/Sticker + caption) each open alone, each with discard confirmation, no duplicate buttons.\n- **Viewer & Updates:** Eye icon removed from list (views only inside viewer), Recent Updates grouped by person (unseen first), 5s text/photo and true video duration progress, mute toggle, swipe-down dismiss.\n- **Backend:** Fully wired to existing D1 Worker (contacts privacy, audience, media R2, expiry jobs) with no demo data, no regressions to chat/calls/profile.\n\nThe Android signing identity is unchanged."
 }
