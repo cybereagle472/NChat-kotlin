@@ -110,16 +110,6 @@ describe('chunked media uploads', () => {
     expect(row?.media_type).toBe('video');
   });
 
-  it('status purpose completes as status_pending, like the single-shot upload', async () => {
-    const a = await signup('a');
-    const { bytes, uploadId } = await startUpload(a, { purpose: 'status' });
-    await putPart(a.token, uploadId, 1, bytes.subarray(0, CHUNK));
-    await putPart(a.token, uploadId, 2, bytes.subarray(CHUNK));
-    const done = await json('POST', `/media/chunked/${uploadId}/complete`, a.token, {});
-    expect(done.status).toBe(201);
-    expect(((await done.json()) as { media_type: string }).media_type).toBe('status_pending');
-  });
-
   it('sealed chunked upload keeps the audience: friend reads it, stranger does not', async () => {
     const a = await signup('a');
     const b = await signup('b');

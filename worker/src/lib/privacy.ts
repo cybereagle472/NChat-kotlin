@@ -65,7 +65,7 @@ export async function upsertPrivacySettings(
   // first and writing the snapshot back can undo another device's privacy change.
   const allowed: (keyof Omit<PrivacySettingsRow, 'user_id'>)[] = [
     'last_seen_visibility', 'profile_photo_visibility', 'about_visibility',
-    'status_visibility', 'read_receipts', 'online_status_enabled',
+    'read_receipts', 'online_status_enabled',
   ];
   const keys = allowed.filter(key => updates[key] !== undefined);
   if (keys.length === 0) return getPrivacySettings(env, userId);
@@ -198,26 +198,3 @@ export async function applyPrivacyToList<
   });
 }
 
-/** Status audiences fail closed for unknown options and respect blocks in both directions. */
-export async function statusVisibleTo(
-  env: Env, ownerId: string, viewerId: string, privacy: string, statusId?: string
-): Promise<boolean> {
-  if (ownerId === viewerId) return true;
-  const [blocked, friends, settings] = await Promise.all([
-    env.DB.prepare('SELECT 1 FROM blocked_users WHERE (user_id = ? AND blocked_user_id = ?) OR (user_id = ? AND blocked_user_id = ?) LIMIT 1')
-      .bind(ownerId, viewerId, viewerId, ownerId).first(),
-    areFriends(env, ownerId, viewerId),
-    getPrivacySettings(env, ownerId),
-  ]);
-  const settingAllows = settings.status_visibility === 'everyone' ||
-    (settings.status_visibility === 'contacts' && friends);
-  if (blocked || !settingAllows) return false;
-  if (privacy === 'everyone') return settings.status_visibility === 'everyone';
-  if (privacy === 'contacts') return friends;
-  if (!friends || (privacy !== 'contacts_except' && privacy !== 'only_share_with') || !statusId) return false;
-  const audience = await env.DB.prepare(
-    'SELECT COUNT(*) AS total, MAX(CASE WHEN user_id = ? THEN 1 ELSE 0 END) AS selected FROM status_audience WHERE status_id = ?'
-  ).bind(viewerId, statusId).first<{ total: number; selected: number | null }>();
-  if (!audience || audience.total === 0) return false;
-  return privacy === 'contacts_except' ? !audience.selected : !!audience.selected;
-}

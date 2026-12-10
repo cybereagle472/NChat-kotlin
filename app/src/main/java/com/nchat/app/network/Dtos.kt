@@ -247,56 +247,9 @@ data class GroupEnvelope(val group: GroupDto? = null)
 @Serializable
 data class MembersEnvelope(val members: List<GroupMemberDto> = emptyList())
 
-// ---------------------------------------------------------------- statuses
+// ---------------------------------------------------------------- statuses (removed)
 
-@Serializable
-data class StatusDto(
-    val id: String = "",
-    @SerialName("user_id") val userId: String = "",
-    @SerialName("content_type") val contentType: String = "text",
-    @SerialName("content_url") val contentUrl: String? = null,
-    @SerialName("text_content") val textContent: String? = null,
-    @SerialName("background_color") val backgroundColor: String? = null,
-    @SerialName("font_style") val fontStyle: String? = null,
-    @SerialName("thumbnail_url") val thumbnailUrl: String? = null,
-    val duration: Long? = null,
-    val caption: String? = null,
-    val privacy: String = "contacts",
-    @SerialName("created_at") val createdAt: String = "",
-    @SerialName("expires_at") val expiresAt: String = "",
-    @SerialName("view_count") val viewCount: Int = 0,
-    @SerialName("viewed_by_me") val viewedByMe: Boolean = false,
-    @SerialName("e2ee_payload") val e2eePayload: String? = null,
-    @SerialName("e2ee_key_id") val e2eeKeyId: String? = null,
-    // `GET /status/feed` flattens the author onto the row instead of nesting a profile.
-    @SerialName("full_name") val fullName: String? = null,
-    val username: String? = null,
-    @SerialName("avatar_url") val avatarUrl: String? = null,
-)
 
-@Serializable
-data class StatusesEnvelope(val statuses: List<StatusDto> = emptyList())
-
-@Serializable
-data class StatusEnvelope(val status: StatusDto? = null)
-
-@Serializable
-data class StatusViewDto(
-    val id: String = "",
-    @SerialName("status_id") val statusId: String = "",
-    @SerialName("viewer_id") val viewerId: String = "",
-    @SerialName("viewed_at") val viewedAt: String? = null,
-    @SerialName("full_name") val fullName: String? = null,
-    val username: String? = null,
-    @SerialName("avatar_url") val avatarUrl: String? = null,
-)
-
-@Serializable
-data class ViewsEnvelope(val views: List<StatusViewDto> = emptyList())
-
-/** `GET /status/muted` answers with bare user ids, not profiles. */
-@Serializable
-data class MutedEnvelope(val muted: List<String> = emptyList())
 
 // ---------------------------------------------------------------- calls
 
@@ -516,24 +469,17 @@ data class KeyStatusDto(
     @SerialName("identity_public_key") val identityPublicKey: String? = null,
 )
 
-// ── Remaining E2EE surfaces (profile, status, poll, calls SFrame) ──────────────
+// ── Remaining E2EE surfaces (profile, poll, calls SFrame) ──────────────
 
 @Serializable
 data class EnvelopeDto(
     val envelope: String = "",
     @SerialName("recipient_identity_key") val recipientIdentityKey: String? = null,
     @SerialName("owner_id") val ownerId: String? = null,
-    @SerialName("status_id") val statusId: String? = null,
     @SerialName("poll_id") val pollId: String? = null,
 )
 
 @Serializable
-data class StatusKeysEnvelope(val keys: List<StatusKeyDto> = emptyList())
-@Serializable
-data class StatusKeyDto(@SerialName("status_id") val statusId: String = "", val envelope: String = "")
-@Serializable
 data class CallKeysEnvelope(val keys: List<CallKeyDto> = emptyList())
 @Serializable
 data class CallKeyDto(@SerialName("sender_id") val senderId: String = "", val envelope: String = "")
-@Serializable
-data class E2eeStatusPayloadDto(@SerialName("e2ee_payload") val e2eePayload: String? = null, @SerialName("e2ee_key_id") val e2eeKeyId: String? = null)

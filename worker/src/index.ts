@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import type { Env, Variables } from './types';
 import { verifyAccessJWT } from './lib/jwt';
 import { runBackup } from './lib/backup';
-import { runExpiredStatusCleanup, runMediaCleanup } from './lib/media-cleanup';
+import { runMediaCleanup } from './lib/media-cleanup';
 import { sweepStaleCalls } from './lib/call-cleanup';
 import { sweepStaleUploads } from './lib/chunked-media';
 
@@ -15,7 +15,6 @@ import messageRoutes from './routes/messages';
 import keyRoutes from './routes/keys';
 import callRoutes from './routes/calls';
 import groupCallRoutes from './routes/groupCalls';
-import statusRoutes from './routes/status';
 import mediaRoutes from './routes/media';
 import privacyRoutes from './routes/privacy';
 import adminRoutes from './routes/admin';
@@ -28,9 +27,7 @@ export { RealtimeRoom } from './durable-objects/RealtimeRoom';
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 
 // Bound input before JSON/multipart parsing. The supported Android app limits
-// status media to 48 MiB and chat attachments to 24 MiB; allow multipart
-// overhead while keeping Worker memory use bounded. Signed release APKs
-// uploaded by CI to /updates/release/apk/* may be up to 64 MiB.
+// chat attachments to 24 MiB; Signed release APKs uploaded by CI to /updates/release/apk/* may be up to 64 MiB.
 const jsonBodyLimit = bodyLimit({ maxSize: 256 * 1024 });
 const uploadBodyLimit = bodyLimit({ maxSize: 50 * 1024 * 1024 });
 // Chunked-upload parts are 1 MiB raw bodies (lib/chunked-media): they need more
@@ -58,7 +55,6 @@ app.route('/messages', messageRoutes);
 app.route('/keys', keyRoutes);
 app.route('/calls', callRoutes);
 app.route('/group-calls', groupCallRoutes);
-app.route('/status', statusRoutes);
 app.route('/media', mediaRoutes);
 app.route('/privacy', privacyRoutes);
 app.route('/admin', adminRoutes);
@@ -90,9 +86,7 @@ app.get('/realtime/connect', async (c) => {
   return stub.fetch(c.req.raw);
 });
 
-// Status media is purged within five minutes of its 24-hour expiry; the broader
-// orphan/retention sweep and encrypted database backup remain daily at 03:17 UTC.
-// Cron triggers: \"*/5 * * * *\" (status/media expiry sweep every 5 minutes) + \"17 3 * * *\" (daily backup)
+// Orphan/retention sweep and encrypted database backup remain daily at 03:17 UTC.
 (app as unknown as {
   scheduled: (event: ScheduledController, env: Env) => Promise<unknown>;
 }).scheduled = async (event, cronEnv) => {
@@ -100,7 +94,6 @@ app.get('/realtime/connect', async (c) => {
     await runMediaCleanup(cronEnv).catch((err) => console.error('[cron] media cleanup threw:', err));
     return runBackup(cronEnv);
   }
-  await runExpiredStatusCleanup(cronEnv).catch((err) => console.error('[cron] status cleanup threw:', err));
   await sweepStaleCalls(cronEnv).catch((err) => console.error('[cron] stale-call sweep threw:', err));
   await sweepStaleUploads(cronEnv).catch((err) => console.error('[cron] stale-upload sweep threw:', err));
   return undefined;
