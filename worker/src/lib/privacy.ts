@@ -65,7 +65,7 @@ export async function upsertPrivacySettings(
   // first and writing the snapshot back can undo another device's privacy change.
   const allowed: (keyof Omit<PrivacySettingsRow, 'user_id'>)[] = [
     'last_seen_visibility', 'profile_photo_visibility', 'about_visibility',
-    'read_receipts', 'online_status_enabled',
+    'status_visibility', 'read_receipts', 'online_status_enabled',
   ];
   const keys = allowed.filter(key => updates[key] !== undefined);
   if (keys.length === 0) return getPrivacySettings(env, userId);

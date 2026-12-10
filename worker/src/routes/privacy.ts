@@ -22,6 +22,7 @@ privacy.patch('/', async (c) => {
   if (isOption(body.last_seen_visibility)) updates.last_seen_visibility = body.last_seen_visibility;
   if (isOption(body.profile_photo_visibility)) updates.profile_photo_visibility = body.profile_photo_visibility;
   if (isOption(body.about_visibility)) updates.about_visibility = body.about_visibility;
+  if (isOption(body.status_visibility)) updates.status_visibility = body.status_visibility;
   if (typeof body.read_receipts === 'boolean') updates.read_receipts = body.read_receipts ? 1 : 0;
   if (typeof body.online_status_enabled === 'boolean') updates.online_status_enabled = body.online_status_enabled ? 1 : 0;
 
