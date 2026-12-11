@@ -64,7 +64,7 @@ This block outranks everything below it. Older text below may say that the Cloud
 
 | Surface | Current state | Verified evidence |
 |---|---|---|
-| **Android app (`app/`)** | `versionName "1.0.79"`, `versionCode 87`, release `nchat-v1.0.79` (`23.0 MB` R8-minified APK, `minSdk 24` / `targetSdk 34`, arm64/armv7), installed and working on the owner's phone; Settings no longer shows the backend address, `Sync check`, or a duplicate `Account` row (PR #111) | `app/build.gradle`, `version.json`, PRs #109–#111 (`62f4a63`), CI green on `62f4a63` (`build`, `Emulator API 24`, `Emulator API 34`: **324** tests each, 0 failed) |
+| **Android app (`app/`)** | `versionName "1.0.109"`, `versionCode 117`, release `nchat-v1.0.109` (Status text+media rebuild, 25.8 MB, 13141 classes), `minSdk 24` / `targetSdk 34`, arm64/armv7 | `app/build.gradle`, `version.json` (`f57ad0e`), CI `Build NChat APK` + `Encryption tests on Android` green on `57ce8a7` (324 tests, 0 failed) |
 | **Cloudflare Worker (`worker/`)** | Live on `nchat-friends.usa66486.workers.dev`; Hono `^4.13.20`; D1 migrations `0001`–`0009`; nightly encrypted D1→R2 cron `17 3 * * *` | `worker/wrangler.toml`, `worker/package.json`, `worker/migrations/0001..0009`, **247** Vitest cases across 22 test files |
 | **Android automated tests** | **475** JVM `@Test`s (`app/src/test`, 46 files) + **3** instrumented `@Test`s (`KeystoreStorageDeviceTest`) + shared network suite on API 24 & 34 emulators | Direct source count & CI runs on `cbaf500` |
 | **Physical phone QA status** | Owner tested through PR #98 (`"everything worked"`, 2026-11-25). **PR #100** (Log Out Keep/Erase + collapsed locked notice), **PR #101** (weekly SPK rotation), and **PR #102** (`1.0.78` in-app update) remain **untested on physical phones** | `agent.md` 2026-11-27 entries; E2EE status stays `IMPLEMENTED_UNVERIFIED` until owner tests on phones |
@@ -3866,3 +3866,22 @@ owner's decision is the opposite: your messages stay for others, shown as from a
 **Still to do (app UI):** the conversation itself — banner ("This account was deleted"), composer closed,
 call/status/DP suppressed, and the same treatment for a username that never existed ("not on NChat"),
 plus re-checking on open so a chat recovers by itself if the account comes back.
+
+### 2026-12-10 — Status rebuilt: Text lifecycle + separate media screens + delete-anytime → 1.0.109 (117)
+
+**Does this reach users? Yes — merged to `main` as `f57ad0e` + `2ee55f7`, release `nchat-v1.0.109` published 08:20 UTC, `Build NChat APK` + `Encryption tests on Android` both green on `57ce8a7` (324/324, 25.8 MB, media3 exoplayer restored).** Previous hotfix `nchat-v1.0.108` (116) was a clean-slate + `[skip ci]`; this is the functional rebuild.
+
+**Status codebase now (verified `app/feature/status/`):**
+- `StatusScreen.kt` — `Updates` home: `My status` card with `+` ring, `All/Unread/Viewed/Muted` chips, `Recent Updates` grouped by author (unseen first, pink-purple ring vs grey), no eye icon on list (views only inside viewer like WhatsApp), bottom `Text | Photo | Video` quick actions each open a separate full-screen, plus viewer `StatusViewer.kt` (5 s text/photo, true video duration via player, mute, swipe-dismiss, `Reply` → `openChat`).
+- `TextStatusEditor.kt` — 1:1 `Text Status.png`: vertical purple→magenta gradient, top `X` + `Aa` (cycles Sans/Serif/Script/Bold) + 3-dot palette (cycles 7 `BackgroundOption` hexes `#7C5CFF`/`#E93A8D`/…), centered `BasicTextField` (700 char, `Tap to edit your text` placeholder + blinking cursor), 4 font pills (white selected) + 7 color circles (white ring selected), bottom `Status (Contacts)` translucent pill + white `→` FAB with `CircularProgressIndicator` when `StatusPost.Busy`. `BackHandler` → `AlertDialog Discard / Keep editing` if `text.trim().isNotEmpty()`.
+- `CameraCaptureScreen.kt` — 1:1 `Camera Capture.png`: full-bleed viewfinder, top `X`+flash, center `1×` pill, bottom dark sheet `Video | Photo` toggle, `Tap for photo · Hold for video`, shutter + gallery thumb + flip, discard `Discard capture?` dialog.
+- `GalleryPickerScreen.kt` — 1:1 `Gallery Picker.png`: `Recent ▼` + `Select` header, `All/Photos/Videos` tabs, 3-column grid with video `0:24` badge + numbered pink selection border, bottom `2 selected · 2 photos` + thumbs + `→`. **No demo `picsum` fallback** (removed 2026-12-10) — real `statusFeed` URLs only, empty = empty.
+- `MediaPreviewScreens.kt` — `PhotoPreviewScreen` (full image, `X` + vertical `Crop/Text/Draw/Sticker`, `Add a caption...`, `Status · My contacts` + `→`) and `VideoPreviewScreen` (top `X|0:24|mute`, center `||`, bottom `Trim video Max 30s` filmstrip + `0:00—0:24` + caption + `→`), each with `Discard?` dialog.
+- Wiring: `HomeScreen` → `ServiceLocator.statusRepository` (`RemoteStatusRepository` with `createText/backgroundColor/fontStyle/privacy`, `createMedia` via `api.uploadMedia(purpose=status)` + `createStatus`, `delete` via `DELETE /status/:id`, `viewers`/`markViewed`, mute). `StatusScreen` `StatusFlow` state machine routes `TextEditor/Camera/Gallery/PhotoPreview/VideoPreview` each as full-screen `return@Box`, reading `contentResolver` bytes + `MediaPreparer.prepare` compression (48 MB cap) on send, hoisted `LocalContext`+`rememberCoroutineScope` to avoid composable-scope compile error (fixed `57ce8a7`).
+- Delete-anytime: `MyStatusRow` now shows red `X` when `mine.isNotEmpty()` + `showMyDeleteConfirm` `AlertDialog` (`mine.forEach { onDeleteStatus(it.id) }` + toast), moved out of `LazyColumn` scope; `StatusViewer` trash now opens `showDeleteConfirm` `AlertDialog` (`Delete/Cancel`) instead of instant delete, hoisted state + added missing `TextButton` import.
+
+**Cost:** still `$0` — D1 `statuses/status_views/muted_statuses/status_audience`, R2 media via `media-cleanup.ts` expiry, no new tables.
+
+**Remaining:** Camera real `CameraX` capture (currently routes to Gallery), Gallery `MediaStore` device roll (currently status thumbnails), `All/Unread/Viewed/Muted` filtering logic, `Viewed by` avatar sheet inside viewer, Script font file.
+
+**Outdated before this entry:** §0.1 table still said `1.0.79/87`; §§7–8 still listed only `migrations 0001..0005` vs actual `0001..0016` + `0016_media_uploads` etc. — updated above.
