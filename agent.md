@@ -64,7 +64,7 @@ This block outranks everything below it. Older text below may say that the Cloud
 
 | Surface | Current state | Verified evidence |
 |---|---|---|
-| **Android app (`app/`)** | `versionName "1.0.109"`, `versionCode 117`, release `nchat-v1.0.109` (Status text+media rebuild, 25.8 MB, 13141 classes), `minSdk 24` / `targetSdk 34`, arm64/armv7 | `app/build.gradle`, `version.json` (`f57ad0e`), CI `Build NChat APK` + `Encryption tests on Android` green on `57ce8a7` (324 tests, 0 failed) |
+| **Android app (`app/`)** | This branch: `1.0.91` / `99` (`nchat-v1.0.91`); `main` is `1.0.111` / `119` (restored 1.0.107 baseline, `nchat-v1.0.111`) — prior `1.0.109` rebuild was superseded | `app/build.gradle`+`version.json` on this branch (99/1.0.91); `origin/main:version.json` is 119/1.0.111 |
 | **Cloudflare Worker (`worker/`)** | Live on `nchat-friends.usa66486.workers.dev`; Hono `^4.13.20`; D1 migrations `0001`–`0009`; nightly encrypted D1→R2 cron `17 3 * * *` | `worker/wrangler.toml`, `worker/package.json`, `worker/migrations/0001..0009`, **247** Vitest cases across 22 test files |
 | **Android automated tests** | **475** JVM `@Test`s (`app/src/test`, 46 files) + **3** instrumented `@Test`s (`KeystoreStorageDeviceTest`) + shared network suite on API 24 & 34 emulators | Direct source count & CI runs on `cbaf500` |
 | **Physical phone QA status** | Owner tested through PR #98 (`"everything worked"`, 2026-11-25). **PR #100** (Log Out Keep/Erase + collapsed locked notice), **PR #101** (weekly SPK rotation), and **PR #102** (`1.0.78` in-app update) remain **untested on physical phones** | `agent.md` 2026-11-27 entries; E2EE status stays `IMPLEMENTED_UNVERIFIED` until owner tests on phones |
@@ -3869,7 +3869,7 @@ plus re-checking on open so a chat recovers by itself if the account comes back.
 
 ### 2026-12-10 — Status rebuilt: Text lifecycle + separate media screens + delete-anytime → 1.0.109 (117)
 
-**Does this reach users? Yes — merged to `main` as `f57ad0e` + `2ee55f7`, release `nchat-v1.0.109` published 08:20 UTC, `Build NChat APK` + `Encryption tests on Android` both green on `57ce8a7` (324/324, 25.8 MB, media3 exoplayer restored).** Previous hotfix `nchat-v1.0.108` (116) was a clean-slate + `[skip ci]`; this is the functional rebuild.
+**Does this reach users? No — `1.0.109` / `f57ad0e` was superseded by `1.0.111` / `119` (`nchat-v1.0.111`, restored 1.0.107 baseline) which is now on `main`.** The 1.0.109 rebuild (Status text+media separate screens, delete-anytime) existed as `f57ad0e`/`6796557` but was reverted when `main` was reset to the 1.0.107 baseline. This branch also remains at `1.0.91`. The description below is kept for history — it does NOT describe current source. Previous hotfix `nchat-v1.0.108` (116) was a clean-slate + `[skip ci]`.
 
 **Status codebase now (verified `app/feature/status/`):**
 - `StatusScreen.kt` — `Updates` home: `My status` card with `+` ring, `All/Unread/Viewed/Muted` chips, `Recent Updates` grouped by author (unseen first, pink-purple ring vs grey), no eye icon on list (views only inside viewer like WhatsApp), bottom `Text | Photo | Video` quick actions each open a separate full-screen, plus viewer `StatusViewer.kt` (5 s text/photo, true video duration via player, mute, swipe-dismiss, `Reply` → `openChat`).
@@ -3879,6 +3879,8 @@ plus re-checking on open so a chat recovers by itself if the account comes back.
 - `MediaPreviewScreens.kt` — `PhotoPreviewScreen` (full image, `X` + vertical `Crop/Text/Draw/Sticker`, `Add a caption...`, `Status · My contacts` + `→`) and `VideoPreviewScreen` (top `X|0:24|mute`, center `||`, bottom `Trim video Max 30s` filmstrip + `0:00—0:24` + caption + `→`), each with `Discard?` dialog.
 - Wiring: `HomeScreen` → `ServiceLocator.statusRepository` (`RemoteStatusRepository` with `createText/backgroundColor/fontStyle/privacy`, `createMedia` via `api.uploadMedia(purpose=status)` + `createStatus`, `delete` via `DELETE /status/:id`, `viewers`/`markViewed`, mute). `StatusScreen` `StatusFlow` state machine routes `TextEditor/Camera/Gallery/PhotoPreview/VideoPreview` each as full-screen `return@Box`, reading `contentResolver` bytes + `MediaPreparer.prepare` compression (48 MB cap) on send, hoisted `LocalContext`+`rememberCoroutineScope` to avoid composable-scope compile error (fixed `57ce8a7`).
 - Delete-anytime: `MyStatusRow` now shows red `X` when `mine.isNotEmpty()` + `showMyDeleteConfirm` `AlertDialog` (`mine.forEach { onDeleteStatus(it.id) }` + toast), moved out of `LazyColumn` scope; `StatusViewer` trash now opens `showDeleteConfirm` `AlertDialog` (`Delete/Cancel`) instead of instant delete, hoisted state + added missing `TextButton` import.
+
+> **Correction 2026-12-11 audit:** this `agent.md` previously claimed §0.1 was `1.0.109`/`117` live — actual source on this branch is `1.0.91`/`99`, on `main` is `1.0.111`/`119`. The 1.0.109 6-file Status rebuild no longer exists in either branch (only `StatusScreen.kt`+`StatusViewer.kt` now, 1.0.107 baseline). This section is historical.
 
 **Cost:** still `$0` — D1 `statuses/status_views/muted_statuses/status_audience`, R2 media via `media-cleanup.ts` expiry, no new tables.
 
