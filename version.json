@@ -1,9 +1,9 @@
 {
-  "versionCode": 119,
-  "versionName": "1.0.111",
-  "releaseTag": "nchat-v1.0.111",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.111/nchat-ui-lab.apk",
+  "versionCode": 120,
+  "versionName": "1.0.112",
+  "releaseTag": "nchat-v1.0.112",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.112/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.111 — restored 1.0.107 application baseline (build 119).\n\n- Restores the complete 1.0.107 source tree, including its Status implementation and the app/backend files from that release.\n- Preserves the 1.0.107 Status experience: Text/Photo/Video quick actions, 12 text backgrounds, 5 fonts, media picker and native camera, viewer controls, privacy picker, and realtime status events.\n- Android versionCode 119 is higher than build 118, so eligible existing installs can receive this update. The package ID and signing certificate remain unchanged."
+  "releaseNotes": "NChat 1.0.112 — the Status rebuild (build 120).\n\n- Separate screens: a text editor, a media editor and a full-screen preview open one after another — no more mixed composer.\n- End-to-end encrypted statuses: text, photos and videos are sealed before upload; viewers open them with the per-status key.\n- Retry can never double-post: every status carries a stable client id the server deduplicates.\n- Fixes: everyone-visible privacy rule, deleted statuses vanish for viewers, failures no longer empty the list, sealed per-account offline cache, permission asks for the capture that was requested, multi-pick videos are compressed, viewer counts surface errors.\n- WhatsApp-grade lifecycle: capture, pick, trim, caption, preview, post, view, delete — each step reliable.\n- Android versionCode 120 is higher than build 119, so eligible existing installs can receive this update. The package ID and signing certificate remain unchanged."
 }

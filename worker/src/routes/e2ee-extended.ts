@@ -125,30 +125,38 @@ e2eeExt.post('/status-keys', limitSend, async (c) => {
   } catch (e) {
     return c.json({ error: (e as Error).message || 'Invalid key list' }, 400);
   }
-  // Each recipient must be allowed to see this status (friend + privacy)
-  // We don't fully re-evaluate custom audience here to keep it cheap, but we check friendship
+  // Each recipient must be allowed to see this status (friend + privacy).
+  // We don't fully re-evaluate custom audience here to keep it cheap, but we
+  // check friendship. One bad recipient (unfriended since the post, a rotated
+  // identity) is skipped rather than failing the whole hand-off: the others
+  // still get their keys, and that recipient cannot read the status anyway.
+  const valid: typeof keys = [];
+  let skipped = 0;
   for (const k of keys) {
     const isFriend = await areFriends(c.env, ownerId, k.recipient_id);
-    if (!isFriend) return c.json({ error: `Recipient ${k.recipient_id} cannot see this status` }, 403);
+    if (!isFriend) { skipped++; continue; }
     const current = await registeredIdentityKey(c.env, k.recipient_id);
-    if (current !== k.recipient_identity_key) return c.json({ error: 'Recipient keys changed', code: 'identity_changed' }, 409);
+    if (current !== k.recipient_identity_key) { skipped++; continue; }
+    valid.push(k);
   }
-  try {
-    await c.env.DB.batch(
-      keys.map((k) =>
-        c.env.DB.prepare(
-          `INSERT INTO status_key_envelopes (status_id, owner_id, recipient_id, envelope, recipient_identity_key)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(status_id, recipient_id) DO UPDATE SET envelope = excluded.envelope, recipient_identity_key = excluded.recipient_identity_key`
-        ).bind(statusId, ownerId, k.recipient_id, k.envelope, k.recipient_identity_key)
-      )
-    );
-  } catch (e) {
-    const msg = String(e).toLowerCase();
-    if (msg.includes('no such table')) return e2eeUnavailableResponse(c);
-    throw e;
+  if (valid.length > 0) {
+    try {
+      await c.env.DB.batch(
+        valid.map((k) =>
+          c.env.DB.prepare(
+            `INSERT INTO status_key_envelopes (status_id, owner_id, recipient_id, envelope, recipient_identity_key)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(status_id, recipient_id) DO UPDATE SET envelope = excluded.envelope, recipient_identity_key = excluded.recipient_identity_key`
+          ).bind(statusId, ownerId, k.recipient_id, k.envelope, k.recipient_identity_key)
+        )
+      );
+    } catch (e) {
+      const msg = String(e).toLowerCase();
+      if (msg.includes('no such table')) return e2eeUnavailableResponse(c);
+      throw e;
+    }
   }
-  return c.json({ success: true });
+  return c.json({ success: true, skipped });
 });
 
 e2eeExt.get('/status-keys/:statusId', async (c) => {

@@ -212,7 +212,11 @@ export async function statusVisibleTo(
   const settingAllows = settings.status_visibility === 'everyone' ||
     (settings.status_visibility === 'contacts' && friends);
   if (blocked || !settingAllows) return false;
-  if (privacy === 'everyone') return settings.status_visibility === 'everyone';
+  // The account-wide setting above is the stricter-of-two gate (everyone = anyone,
+  // contacts = accepted friends, nobody = no one). A per-post 'everyone' therefore
+  // still shows to whoever that gate allowed — never to nobody, which is what the
+  // old `settings.status_visibility === 'everyone'` check did to default accounts.
+  if (privacy === 'everyone') return true;
   if (privacy === 'contacts') return friends;
   if (!friends || (privacy !== 'contacts_except' && privacy !== 'only_share_with') || !statusId) return false;
   const audience = await env.DB.prepare(

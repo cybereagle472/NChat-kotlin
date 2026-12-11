@@ -1,0 +1,90 @@
+package com.nchat.app.feature.status
+
+import com.nchat.app.network.E2eeResourceKeys
+import com.nchat.app.network.E2eeStatus
+import com.nchat.app.network.MediaFiles
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.security.MessageDigest
+
+/**
+ * Reads status media for the viewer: what lands on the server for a new status
+ * is ciphertext, so the bytes are fetched with the session and opened with the
+ * per-status key before anything is shown. A status whose key this device does
+ * not hold (an older, plaintext status) comes back exactly as it was sent.
+ *
+ * Opened results live in the short-lived `status` cache folder, which the app
+ * sweeps after a process restart — a status lives 24 hours anyway.
+ */
+object StatusMediaStore {
+
+    /**
+     * The bytes at [url] for [statusId] — decrypted when this device holds the
+     * status key, as-is otherwise — disk-cached so a second look is instant.
+     */
+    suspend fun bytes(
+        context: android.content.Context,
+        rawUrl: String,
+        statusId: String,
+        ownerId: String
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val url = resolveStatusMediaUrl(rawUrl)
+        val file = cacheFile(context, url)
+        if (file.isFile && file.length() > 0) return@withContext file.readBytes()
+        val raw = MediaFiles.bytes(url).getOrElse { throw it }
+        val key = E2eeResourceKeys.getStatus(statusId)
+            ?: runCatching { E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        val opened = (key?.let { E2eeStatus.decryptMedia(it, raw) } ?: raw)
+        runCatching { file.writeBytes(opened) }
+        opened
+    }
+
+    /** The bytes at [url], or null when they cannot be fetched right now. */
+    suspend fun bytesOrNull(
+        context: android.content.Context,
+        rawUrl: String,
+        statusId: String,
+        ownerId: String
+    ): ByteArray? = runCatching { bytes(context, rawUrl, statusId, ownerId) }.getOrNull()
+
+    /**
+     * A playable local file for the video at [url] (plaintext on disk — the
+     * ciphertext never reaches the player). Null when the fetch fails; the
+     * caller then falls back to streaming the address, which is also how an
+     * older, plaintext status plays.
+     */
+    suspend fun fileOrNull(
+        context: android.content.Context,
+        rawUrl: String,
+        statusId: String,
+        ownerId: String
+    ): File? = withContext(Dispatchers.IO) {
+        val url = resolveStatusMediaUrl(rawUrl)
+        val file = cacheFile(context, url)
+        if (file.isFile && file.length() > 0) return@withContext file
+        runCatching {
+            bytes(context, url, statusId, ownerId)
+            file.takeIf { it.isFile && it.length() > 0 }
+        }.getOrNull()
+    }
+
+    private fun cacheDir(context: android.content.Context): File =
+        File(context.cacheDir, "status").apply { mkdirs() }
+
+    private fun cacheFile(context: android.content.Context, url: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
+        val name = digest.joinToString("") { "%02x".format(it) }
+        return File(cacheDir(context), name)
+    }
+
+    /** Resolve a status media URL that may be relative ("/media/file/...") to an absolute one. */
+    private fun resolveStatusMediaUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return trimmed
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) return trimmed
+        val root = runCatching { com.nchat.app.data.ServiceLocator.serverUrl }.getOrNull()?.trim()?.trimEnd('/') ?: return trimmed
+        if (root.isEmpty()) return trimmed
+        return if (trimmed.startsWith("/")) root + trimmed else "$root/$trimmed"
+    }
+}

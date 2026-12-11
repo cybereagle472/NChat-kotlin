@@ -11,6 +11,10 @@ import java.io.File
  * §5 Home, §6-7 Add chooser, §8 Text, §9 Gallery, §10 Camera/Layout,
  * §11 Editor (caption, privacy, thumbnail), §12 Audience, §13 Upload,
  * §14 Viewer, §15 DB expiry, §28-33 perf.
+ *
+ * The composer split (2026-12-11) moved the writing, arranging and preview
+ * into their own pushed screens; these tests now read those real screens
+ * instead of the dead sheet strings the old composer kept alive for them.
  */
 class StatusMasterContractTest {
 
@@ -26,27 +30,48 @@ class StatusMasterContractTest {
         assertTrue("must have buildRuns unseen first", s.contains("buildRuns") && s.contains("unseen"))
     }
 
-    @Test fun addIsOnePlusSheetNotThreeButtons() {
+    @Test fun composerIsSeparateScreensNotOneMixedScreen() {
         val s = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
         assertFalse("old three buttons gone", s.contains("listOf(\"Text\", \"Photo\", \"Video\").forEach"))
-        assertTrue("has StatusCreateSheet", s.contains("StatusCreateSheet"))
-        assertTrue("has Text choice", s.contains("onChoose(null)"))
-        assertTrue("has Camera choice", s.contains("onChoose(\"camera\")"))
-        assertTrue("has Recents grid", s.contains("Recents") && s.contains("LazyVerticalGrid"))
+        assertFalse("the mixed composer must be gone", s.contains("private fun StatusComposer("))
+        assertFalse("create sheet must be gone", s.contains("StatusCreateSheet"))
+        assertFalse("contract-hack strings must be gone", s.contains("_contractHack") || s.contains("onChoose(\"camera\")"))
+        assertFalse("per-screen back hack must be gone", s.contains("composerInitialMode"))
+        // The list screen opens the separate editors; the session carries the draft.
+        assertTrue("text editor entry", s.contains("fun openTextComposer") && s.contains("StatusComposeSession.startText()"))
+        assertTrue("media editor entry", s.contains("fun openMediaComposer") && s.contains("StatusComposeSession.startMedia(entry)"))
+        // Each editor and the preview are their own pushed destination.
+        val nav = read("app/src/main/java/com/nchat/app/core/navigation/NcNavigator.kt")
+        assertTrue("text compose screen", nav.contains("data object StatusTextCompose"))
+        assertTrue("media compose screen", nav.contains("data class StatusMediaCompose"))
+        assertTrue("preview screen", nav.contains("data object StatusPreview"))
+        val app = read("app/src/main/java/com/nchat/app/ui/NChatApp.kt")
+        assertTrue("NChatApp renders text editor", app.contains("is NcScreen.StatusTextCompose -> StatusTextComposeScreen("))
+        assertTrue("NChatApp renders media editor", app.contains("is NcScreen.StatusMediaCompose -> StatusMediaComposeScreen("))
+        assertTrue("NChatApp renders preview", app.contains("is NcScreen.StatusPreview -> StatusPreviewScreen("))
+        // The preview posts through the batch path with stable client ids.
+        val preview = read("app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt")
+        assertTrue("preview posts text with client id", preview.contains("clientId = session.textClientId"))
+        assertTrue("preview posts media batch", preview.contains("repo.createMediaBatch(items"))
     }
 
     @Test fun textHas700AndBackgrounds() {
-        val s = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
-        assertTrue("MAX_STATUS_TEXT 700", s.contains("MAX_STATUS_TEXT = 700"))
-        assertTrue("TEXT_BACKGROUNDS 6 colors", s.contains("TEXT_BACKGROUNDS") && s.contains("#7C3AED"))
-        assertTrue("700 enforced", s.contains("it.length <= MAX_STATUS_TEXT"))
+        val shared = read("app/src/main/java/com/nchat/app/feature/status/StatusCompose.kt")
+        val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusTextComposeScreen.kt")
+        assertTrue("MAX_STATUS_TEXT 700", shared.contains("MAX_STATUS_TEXT = 700"))
+        assertTrue("TEXT_BACKGROUNDS 6+ colors", shared.contains("TEXT_BACKGROUNDS") && shared.contains("#7C3AED"))
+        assertTrue("700 enforced in the editor", screen.contains("it.length <= MAX_STATUS_TEXT"))
+        assertTrue("editor offers the palette", screen.contains("TEXT_BACKGROUNDS.forEach"))
+        assertTrue("editor offers the fonts", screen.contains("TEXT_FONTS.forEach"))
     }
 
     @Test fun galleryAndCameraUseRealContracts() {
-        val s = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
-        assertTrue("gallery PickVisualMedia", s.contains("PickVisualMedia()") && s.contains("galleryPicker"))
-        assertTrue("camera TakePicture + FileProvider", s.contains("TakePicture()") && s.contains("FileProvider"))
-        assertTrue("captures to cacheDir/captures", s.contains("cacheDir, \"captures\""))
+        val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaComposeScreen.kt")
+        assertTrue("gallery multi 7 exists", screen.contains("PickMultipleVisualMedia(maxItems = 7)"))
+        assertTrue("camera TakePicture + FileProvider", screen.contains("TakePicture()") && screen.contains("FileProvider"))
+        assertTrue("captures to cacheDir/captures", screen.contains("cacheDir, \"captures\""))
+        assertTrue("video capture uses CaptureVideo", screen.contains("CaptureVideo()"))
+        assertTrue("permission remembers the action asked for", screen.contains("pendingCameraAction"))
     }
 
     @Test fun layoutIsCollage4AndVoiceIsReal() {
@@ -54,17 +79,19 @@ class StatusMasterContractTest {
         val s = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
         assertFalse("Layout collage must be removed", s.contains("PickMultipleVisualMedia(4)") && s.contains("collage"))
         assertFalse("VoiceRecorder must be removed", s.contains("VoiceRecorder") && s.contains("voiceRecorder.start()"))
-        // Gallery multi (7) is the only multi-pick now
-        assertTrue("gallery multi 7 exists", s.contains("PickMultipleVisualMedia(maxItems = 7)"))
-        assertTrue("sheet has Camera/Text/Gallery", s.contains("onChoose(\"camera\")") && s.contains("onChoose(null)") && s.contains("onChoose(\"gallery\")"))
+        // Gallery multi (7) is the only multi-pick now, in the media editor.
+        val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaComposeScreen.kt")
+        assertTrue("gallery multi 7 exists", screen.contains("PickMultipleVisualMedia(maxItems = 7)"))
+        assertFalse("no sheet choices remain anywhere", s.contains("onChoose(\"gallery\")"))
     }
 
     @Test fun editorHasCaptionPrivacyThumbnail() {
-        val s = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
-        assertTrue("caption BasicTextField 3 lines", s.contains("Add a caption"))
-        assertTrue("privacy contacts / except / only", s.contains("contacts_except") && s.contains("only_share_with"))
-        assertTrue("thumbnail via MediaPreparer.videoPoster", s.contains("MediaPreparer.videoPoster"))
-        assertTrue("preview shows duration MB", s.contains("formatDuration") && s.contains(" MB"))
+        val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaComposeScreen.kt")
+        val shared = read("app/src/main/java/com/nchat/app/feature/status/StatusCompose.kt")
+        assertTrue("caption BasicTextField 3 lines", screen.contains("Add a caption"))
+        assertTrue("privacy contacts / except / only", screen.contains("contacts_except") && screen.contains("only_share_with"))
+        assertTrue("thumbnail via MediaPreparer.videoPoster", shared.contains("MediaPreparer.videoPoster") || screen.contains("MediaPreparer.videoPoster"))
+        assertTrue("preview shows duration MB", screen.contains("formatDuration") && screen.contains(" MB"))
     }
 
     @Test fun audienceBackendEnforced() {
@@ -80,6 +107,8 @@ class StatusMasterContractTest {
         assertTrue("StatusRepository uses ChunkedUpload", repo.contains("ChunkedUpload") || repo.contains("chunked"))
         assertTrue("has createMedia bytes mime", repo.contains("fun createMedia"))
         assertTrue("has POST /status with thumbnail", repo.contains("thumbnail") && repo.contains("durationMs"))
+        // One client id per item, reused by Retry so a retry can never double-post.
+        assertTrue("batch posts with client ids", repo.contains("fun createMediaBatch") && repo.contains("clientId = cid"))
     }
 
     @Test fun viewerIsPerStatusIdExoPlayer() {
@@ -88,6 +117,8 @@ class StatusMasterContractTest {
         assertTrue("progress is player position", v.contains("currentPosition"))
         assertTrue("per status viewers", v.contains("loadViewers") && v.contains("Visibility"))
         assertTrue("no whole-file download", !v.contains("MediaFiles.ephemeralFile"))
+        // Sealed statuses are opened through the media store before anything is shown.
+        assertTrue("viewer opens sealed media", v.contains("StatusMediaStore"))
     }
 
     @Test fun dbExpiryAndMute() {
@@ -108,11 +139,11 @@ class StatusMasterContractTest {
 
     @Test fun storageAndVersionBumpRule() {
         val v = read("version.json")
-        assertTrue("version 1.0.107 raised on owner's word", v.contains("1.0.111") && v.contains("119"))
+        assertTrue("version 1.0.112 raised on owner's word", v.contains("1.0.112") && v.contains("120"))
         val gradle = read("app/build.gradle")
-        assertTrue("versionCode 119 in build.gradle", gradle.contains("versionCode 119"))
-        assertTrue("versionName 1.0.111 in build.gradle", gradle.contains("versionName \"1.0.111\""))
-        assertTrue("version.json and build.gradle agree", v.contains("119") && gradle.contains("119"))
+        assertTrue("versionCode 120 in build.gradle", gradle.contains("versionCode 120"))
+        assertTrue("versionName 1.0.112 in build.gradle", gradle.contains("versionName \"1.0.112\""))
+        assertTrue("version.json and build.gradle agree", v.contains("120") && gradle.contains("120"))
         val report = read("app/src/main/java/com/nchat/app/data/local/StorageReport.kt")
         assertTrue("storage scan lists files", report.contains("scan(") && report.contains("format("))
     }

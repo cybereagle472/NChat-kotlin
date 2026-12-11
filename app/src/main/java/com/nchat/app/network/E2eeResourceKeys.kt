@@ -153,7 +153,21 @@ object E2eeResourceKeys {
         if (recipientIds.isEmpty()) return
         val envelopes = sealForRecipients(recipientIds, E2eePayload.STATUS_KEY, key, "status", statusId)
         if (envelopes.isNotEmpty()) {
-            try { ServiceLocator.api.distributeStatusKeys(statusId, envelopes) } catch (_: Exception) {}
+            // Recipients read their key from these envelopes — a dropped request
+            // would leave their viewer with an unreadable status, so the hand-off
+            // is retried before it is given up on. The author's own copy is saved
+            // either way, below.
+            var delivered = false
+            for (attempt in 0 until 3) {
+                try {
+                    ServiceLocator.api.distributeStatusKeys(statusId, envelopes)
+                    delivered = true
+                    break
+                } catch (_: Exception) {
+                    if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
+                }
+            }
+            if (!delivered) android.util.Log.w("E2eeResourceKeys", "status key hand-off failed after retries: $statusId")
         }
         putStatus(statusId, key)
     }
@@ -164,21 +178,6 @@ object E2eeResourceKeys {
         val key = revealEnvelope(ownerId, statusId, dto.envelope) ?: return null
         putStatus(statusId, key)
         return key
-    }
-
-    suspend fun fetchStatusKeysBatch(statusIds: List<String>): Map<String, ByteArray> {
-        if (statusIds.isEmpty()) return emptyMap()
-        val missing = statusIds.filter { getStatus(it) == null }
-        if (missing.isNotEmpty()) {
-            val envelopeMap = try { ServiceLocator.api.fetchStatusKeys(missing) } catch (_: Exception) { null }
-            val keys = envelopeMap?.keys ?: emptyList()
-            for (k in keys) {
-                // Need ownerId to reveal — but batch doesn't return owner. We need to fetch per-status owner from status feed.
-                // For now, try reveal with empty owner and rely on later per-item fetch that has owner.
-                // This batch is best-effort; individual fetch will fill gaps.
-            }
-        }
-        return statusIds.mapNotNull { id -> getStatus(id)?.let { id to it } }.toMap()
     }
 
     suspend fun distributePollKey(pollId: String, key: ByteArray, recipientIds: List<String>) {
