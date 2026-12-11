@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Env, Variables } from '../types';
 import { requireAuth } from '../middleware/auth';
-import { limitSend } from '../middleware/rate-limit';
+import { limitSend, limitContact, limitStatus } from '../middleware/rate-limit';
 import { attachmentProofs, attachmentProofGuard, writeWithMediaReferences } from '../lib/media-access';
 import { exceedsTextLimits } from '../lib/input';
 import { applyPrivacyToList, areFriends, statusVisibleTo } from '../lib/privacy';
@@ -31,13 +31,29 @@ async function friendIdsOf(env: Env, userId: string): Promise<string[]> {
 status.post('/', limitSend, async (c) => {
   const userId = c.get('userId');
   const body = await c.req.json().catch(() => ({}));
+  // Idempotency: a retry of the same logical post (timeout after commit, the
+  // composer's Retry button) re-sends the same client_id and receives the row
+  // that already exists instead of creating a second status.
+  let hasClientIdColumn = false;
+  try { await c.env.DB.prepare('SELECT client_id FROM statuses LIMIT 1').first(); hasClientIdColumn = true; } catch { hasClientIdColumn = false; }
+  const clientId = hasClientIdColumn && typeof body.client_id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(body.client_id)
+    ? body.client_id : null;
+  if (clientId) {
+    const existing = await c.env.DB.prepare('SELECT * FROM statuses WHERE user_id = ? AND client_id = ?')
+      .bind(userId, clientId).first();
+    if (existing) return c.json({ status: existing, replayed: true }, 200);
+  }
   // E2EE fields: e2ee_payload is ciphertext (caption + media pointers) encrypted with per-status key
-  if (exceedsTextLimits(body, {text_content:4096, caption:4096, content_url:2048, thumbnail_url:65536, content_type:512, background_color:512, font_style:512, privacy:512, e2ee_payload:131072, e2ee_key_id:512})) return c.json({ error: 'Status field too long' }, 400);
+  if (exceedsTextLimits(body, {text_content:4096, caption:4096, content_url:2048, thumbnail_url:65536, content_type:512, background_color:512, font_style:512, privacy:512, e2ee_payload:131072, e2ee_key_id:512, client_id:64})) return c.json({ error: 'Status field too long' }, 400);
   const e2eePayload = typeof body.e2ee_payload === 'string' ? body.e2ee_payload : null;
   const e2eeKeyId = typeof body.e2ee_key_id === 'string' ? body.e2ee_key_id : null;
   if (e2eePayload && e2eePayload.length > 131072) return c.json({ error: 'e2ee_payload too large' }, 400);
   if (e2eeKeyId && !/^[A-Za-z0-9+/=_-]{1,512}$/.test(e2eeKeyId)) return c.json({ error: 'Invalid e2ee_key_id' }, 400);
   const privacy = body.privacy ?? 'contacts';
+  const contentType = String(body.content_type ?? 'text');
+  if (!['text', 'image', 'photo', 'video', 'audio'].includes(contentType)) {
+    return c.json({ error: 'Unsupported content type' }, 400);
+  }
   const audienceIds: string[] = Array.isArray(body.audience_ids)
     ? [...new Set((body.audience_ids as unknown[]).filter((id): id is string => typeof id === 'string' && id.length > 0))]
     : [];
@@ -55,17 +71,20 @@ status.post('/', limitSend, async (c) => {
   const proofs = await attachmentProofs(c.env, userId, [body.content_url, body.thumbnail_url]);
   if (!proofs) return c.json({ error: 'Cannot attach this file' }, 403);
   // Duration enforcement — client already gates, server is the source of truth.
+  // A video must state its length: skipping duration used to skip the 18s cap.
   const rawDuration = body.duration;
   const durationNum = rawDuration == null ? null : Number(rawDuration);
+  if (contentType === 'video' && durationNum == null) {
+    return c.json({ error: 'A video status must say how long it is' }, 400);
+  }
   if (durationNum != null) {
     if (!Number.isFinite(durationNum) || durationNum < 0 || durationNum > 180_000) {
       return c.json({ error: 'Invalid duration' }, 400);
     }
-    const ct = String(body.content_type ?? '');
-    if (ct === 'video' && durationNum > 18_000) {
+    if (contentType === 'video' && durationNum > 18_000) {
       return c.json({ error: 'Video status must be 18 seconds or less' }, 400);
     }
-    if (ct === 'audio' && durationNum > 30_000) {
+    if (contentType === 'audio' && durationNum > 30_000) {
       return c.json({ error: 'Voice status must be 30 seconds or less' }, 400);
     }
   }
@@ -84,7 +103,7 @@ status.post('/', limitSend, async (c) => {
   const baseBind = [
       id,
       userId,
-      body.content_type ?? 'text',
+      contentType,
       body.content_url ?? null,
       body.text_content ?? null,
       body.background_color ?? null,
@@ -104,13 +123,32 @@ status.post('/', limitSend, async (c) => {
   } else {
     write = c.env.DB.prepare(legacyInsert).bind(...baseBind, JSON.stringify(proofs));
   }
-  const inserted = await writeWithMediaReferences(c.env, write, 'status', id, userId, [body.content_url, body.thumbnail_url]);
-  if (!inserted.meta.changes) return c.json({ error: 'Cannot attach this file' }, 403);
-  if (audienceIds.length > 0) {
-    await c.env.DB.batch(audienceIds.map((friendId: string) => c.env.DB.prepare(
-      'INSERT INTO status_audience (status_id, user_id) VALUES (?, ?)'
-    ).bind(id, friendId)));
+  // The status row, its custom-audience rows and the idempotency key commit in
+  // ONE transaction: a failure after the insert can no longer leave a posted
+  // status nobody can see (and a retry no longer duplicates it).
+  const audienceWrites = audienceIds.map((friendId: string) => c.env.DB.prepare(
+    'INSERT INTO status_audience (status_id, user_id) VALUES (?, ?)'
+  ).bind(id, friendId));
+  const clientWrite = clientId
+    ? c.env.DB.prepare('UPDATE statuses SET client_id = ? WHERE id = ?').bind(clientId, id)
+    : null;
+  let inserted: D1Result;
+  try {
+    inserted = await writeWithMediaReferences(
+      c.env, write, 'status', id, userId, [body.content_url, body.thumbnail_url],
+      false, [...audienceWrites, ...(clientWrite ? [clientWrite] : [])]
+    );
+  } catch (error) {
+    // The unique (user_id, client_id) index rejected a concurrent duplicate:
+    // that batch rolled back entirely, so the winner's row is the only one.
+    if (clientId) {
+      const existing = await c.env.DB.prepare('SELECT * FROM statuses WHERE user_id = ? AND client_id = ?')
+        .bind(userId, clientId).first();
+      if (existing) return c.json({ status: existing, replayed: true }, 200);
+    }
+    throw error;
   }
+  if (!inserted.meta.changes) return c.json({ error: 'Cannot attach this file' }, 403);
 
   const row = await c.env.DB.prepare('SELECT * FROM statuses WHERE id = ?').bind(id).first();
 
@@ -186,7 +224,7 @@ status.get('/feed', async (c) => {
   return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })) });
 });
 
-status.post('/:id/view', async (c) => {
+status.post('/:id/view', limitStatus, async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
 
@@ -212,7 +250,7 @@ status.post('/:id/view', async (c) => {
     WHERE s.id = ?2 AND datetime(s.expires_at) > datetime('now')
       AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE
         (b.user_id = s.user_id AND b.blocked_user_id = ?3) OR (b.user_id = ?3 AND b.blocked_user_id = s.user_id))
-      AND ((s.privacy = 'everyone' AND coalesce(ps.status_visibility, 'contacts') = 'everyone') OR
+      AND ((s.privacy = 'everyone') OR
         (s.privacy = 'contacts' AND ${friendship}) OR
         (s.privacy = 'contacts_except' AND ${friendship} AND NOT EXISTS
           (SELECT 1 FROM status_audience sa WHERE sa.status_id = s.id AND sa.user_id = ?3)) OR
@@ -277,24 +315,41 @@ status.delete('/:id', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
   const row = await c.env.DB.prepare(
-    'SELECT content_url, thumbnail_url FROM statuses WHERE id = ? AND user_id = ?'
-  ).bind(id, userId).first<{ content_url: string | null; thumbnail_url: string | null }>();
+    'SELECT content_url, thumbnail_url, privacy FROM statuses WHERE id = ? AND user_id = ?'
+  ).bind(id, userId).first<{ content_url: string | null; thumbnail_url: string | null; privacy: string }>();
   const keys = row ? [row.content_url, row.thumbnail_url].map((address) => localMediaKey(c.env, address))
     .filter((parsed) => parsed.local && parsed.key).map((parsed) => parsed.key!) : [];
   const markLifecycle = keys.map((key) => c.env.DB.prepare(
     `UPDATE media_attachments SET media_type = 'status' WHERE file_path = ?1
      AND EXISTS (SELECT 1 FROM statuses WHERE id = ?2 AND user_id = ?3)`
   ).bind(key, id, userId));
+  // Compute the audience while the audience rows still exist, so every device
+  // that could see this status learns it is gone instead of keeping a ghost.
+  const friendIds = row ? await friendIdsOf(c.env, userId) : [];
+  const visibility = row
+    ? await Promise.all(friendIds.map((friendId) => statusVisibleTo(c.env, userId, friendId, row.privacy, id)))
+    : [];
   await c.env.DB.batch([
     ...markLifecycle,
     c.env.DB.prepare('DELETE FROM statuses WHERE id = ? AND user_id = ?').bind(id, userId),
+    c.env.DB.prepare('DELETE FROM status_audience WHERE status_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM status_views WHERE status_id = ?').bind(id),
   ]);
   if (keys.length) await deleteUnreferencedMediaKeys(c.env, keys);
+  if (row) {
+    await Promise.all([
+      // The author's other devices drop it too.
+      broadcastToUser(c.env, userId, { type: 'status:deleted', status_id: id }),
+      ...friendIds
+        .filter((_, index) => visibility[index])
+        .map((friendId) => broadcastToUser(c.env, friendId, { type: 'status:deleted', status_id: id })),
+    ]);
+  }
   return c.json({ success: true });
 });
 
 // Mute/unmute a contact's status updates (hides them from /feed).
-status.post('/mute', async (c) => {
+status.post('/mute', limitContact, async (c) => {
   const userId = c.get('userId');
   const { muted_user_id } = await c.req.json().catch(() => ({}));
   if (!muted_user_id) return c.json({ error: 'muted_user_id is required' }, 400);
@@ -304,7 +359,7 @@ status.post('/mute', async (c) => {
   return c.json({ success: true });
 });
 
-status.delete('/mute/:mutedUserId', async (c) => {
+status.delete('/mute/:mutedUserId', limitContact, async (c) => {
   const userId = c.get('userId');
   const mutedUserId = c.req.param('mutedUserId');
   await c.env.DB.prepare('DELETE FROM muted_statuses WHERE user_id = ? AND muted_user_id = ?')

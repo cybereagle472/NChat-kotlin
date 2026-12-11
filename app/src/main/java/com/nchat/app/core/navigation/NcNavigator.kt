@@ -49,6 +49,15 @@ sealed interface NcScreen {
      * Back returns to wherever it was opened from.
      */
     data object Backup : NcScreen
+
+    /** The text editor for a new status — its own screen, pushed from the Status tab. */
+    data object StatusTextCompose : NcScreen
+
+    /** The media editor for a new status: "camera" for capture, "gallery" for picks. */
+    data class StatusMediaCompose(val entry: String) : NcScreen
+
+    /** The look-before-post preview of the status being composed. */
+    data object StatusPreview : NcScreen
 }
 
 @Stable

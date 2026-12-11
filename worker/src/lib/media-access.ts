@@ -262,8 +262,10 @@ export function guardedGroupAvatarReferences(env: Env, groupId: string, actorId:
   return statements;
 }
 
-export async function writeWithMediaReferences(env: Env, write: D1PreparedStatement, kind: MediaReferenceKind, referenceId: string, actorId: string, addresses: unknown[], viewOnce = false): Promise<D1Result> {
+export async function writeWithMediaReferences(env: Env, write: D1PreparedStatement, kind: MediaReferenceKind, referenceId: string, actorId: string, addresses: unknown[], viewOnce = false, extra: D1PreparedStatement[] = []): Promise<D1Result> {
   const references = mediaReferenceStatements(env, kind, referenceId, actorId, addresses, viewOnce);
-  if (references.length) return (await env.DB.batch([write, ...references]))[0];
+  // `extra` joins the same transaction so sibling rows (status audience, the
+  // idempotency key) commit or roll back with the write itself.
+  if (references.length || extra.length) return (await env.DB.batch([write, ...references, ...extra]))[0];
   return write.run();
 }

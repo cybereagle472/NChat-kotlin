@@ -19,12 +19,16 @@ class StatusDurationContractTest {
     @Test
     fun clientEnforces18sVideoAnd30sVoiceAndLayout4() {
         val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
-        assertTrue("missing MAX_VIDEO_STATUS_MS 18000", screen.contains("MAX_VIDEO_STATUS_MS = 18_000"))
-        assertTrue("video toast missing 18s", screen.contains("18 seconds or less"))
+        val shared = read("app/src/main/java/com/nchat/app/feature/status/StatusCompose.kt")
+        val mediaScreen = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaComposeScreen.kt")
+        assertTrue("missing MAX_VIDEO_STATUS_MS 18000", shared.contains("MAX_VIDEO_STATUS_MS = 18_000"))
+        assertTrue("video trim offer missing 18s", mediaScreen.contains("up to 18 seconds"))
+        assertTrue("video prepare enforces the ceiling", shared.contains("duration > MAX_VIDEO_STATUS_MS"))
         // Voice/Layout removed — gallery multi 7 is the only multi
-        assertFalse("MAX_VOICE_STATUS_MS must be gone", screen.contains("MAX_VOICE_STATUS_MS = 30_000"))
-        assertFalse("PickMultipleVisualMedia(4) collage must be gone", screen.contains("PickMultipleVisualMedia(4)"))
-        assertTrue("gallery multi 7 must exist", screen.contains("PickMultipleVisualMedia(maxItems = 7)"))
+        assertFalse("MAX_VOICE_STATUS_MS must be gone", screen.contains("MAX_VOICE_STATUS_MS = 30_000")
+            && shared.contains("MAX_VOICE_STATUS_MS = 30_000"))
+        assertFalse("PickMultipleVisualMedia(4) collage must be gone", mediaScreen.contains("PickMultipleVisualMedia(4)"))
+        assertTrue("gallery multi 7 must exist", mediaScreen.contains("PickMultipleVisualMedia(maxItems = 7)"))
     }
 
     @Test

@@ -90,7 +90,6 @@ fun HomeScreen(
     val groups by ServiceLocator.chatRepository.groups.collectAsStateWithLifecycle()
     val groupEncryptedSince by ServiceLocator.chatRepository.groupEncryptedSince.collectAsStateWithLifecycle()
     val statuses by ServiceLocator.statusRepository.statuses.collectAsStateWithLifecycle()
-    val postState by ServiceLocator.statusRepository.post.collectAsStateWithLifecycle()
     val calls by ServiceLocator.callRepository.history.collectAsStateWithLifecycle()
     val friendGraph by ServiceLocator.friendRepository.friends.collectAsStateWithLifecycle()
     val blockedIds by ServiceLocator.friendRepository.blockedIds.collectAsStateWithLifecycle()
@@ -124,7 +123,6 @@ fun HomeScreen(
      */
     var syncDiag by remember { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableStateOf(0) }
-    var statusComposing by remember { mutableStateOf(false) }
     // The realtime socket coming up means the account is reachable again: pull everything once
     // more instead of leaving the user on the empty state they were shown while it was down.
     val connection by ServiceLocator.connection.collectAsStateWithLifecycle()
@@ -225,25 +223,9 @@ fun HomeScreen(
                         listState = statusListState,
                         friends = friends,
                         myAvatarUrl = me.avatarUrl,
-                        postState = postState,
-                        onComposingChange = { statusComposing = it },
-                        onCreateText = { text, background, font, privacy, audienceIds ->
-                            ServiceLocator.statusRepository.createText(text, background, font, privacy, audienceIds)
-                        },
-                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy, audienceIds, thumbnailBytes ->
-                            ServiceLocator.statusRepository.createMedia(
-                                bytes = bytes,
-                                mimeType = mimeType,
-                                contentType = contentType,
-                                caption = caption,
-                                fileName = fileName,
-                                durationMs = durationMs,
-                                privacy = privacy,
-                                audienceIds = audienceIds,
-                                thumbnailBytes = thumbnailBytes
-                            )
-                        },
-                        onClearPostError = { ServiceLocator.statusRepository.clearPostError() },
+                        // The composer is a set of separate screens, pushed one after another.
+                        onComposeText = { navigator.push(NcScreen.StatusTextCompose) },
+                        onComposeMedia = { entry -> navigator.push(NcScreen.StatusMediaCompose(entry)) },
                         onDeleteStatus = { id -> ServiceLocator.statusRepository.delete(id) },
                         mutedAuthorIds = mutedAuthors,
                         onMuteAuthor = { ServiceLocator.statusRepository.mute(it) },
@@ -366,12 +348,10 @@ fun HomeScreen(
                 }
             }
 
-            androidx.compose.animation.AnimatedVisibility(visible = !statusComposing, enter = fadeIn(), exit = fadeOut()) {
-                NcBottomBar(
-                    selected = navigator.tab,
-                    onSelect = navigator::selectTab
-                )
-            }
+            NcBottomBar(
+                selected = navigator.tab,
+                onSelect = navigator::selectTab
+            )
         }
         }
 

@@ -619,6 +619,8 @@ class NChatApi(private val client: ApiClient) {
         fontStyle: String? = null,
         durationMs: Long = 0L,
         audienceIds: List<String> = emptyList(),
+        /** Idempotency key: a retry with the same id returns the row that already exists. */
+        clientId: String? = null,
     ): StatusEnvelope = decode(
         client.post(
             "/status",
@@ -635,7 +637,9 @@ class NChatApi(private val client: ApiClient) {
                 // Both columns exist on the row; sending them is what makes a text status keep
                 // its colour and font for everybody who opens it, not just its author.
                 if (fontStyle != null) put("font_style", fontStyle)
-                if (durationMs > 0) put("duration", durationMs)
+                // A video always states its length — the server refuses one that does not.
+                if (durationMs > 0 || contentType == "video") put("duration", durationMs)
+                if (clientId != null) put("client_id", clientId)
             }
         )
     )
@@ -972,7 +976,8 @@ class NChatApi(private val client: ApiClient) {
     suspend fun fetchGroupCallKeys(groupCallId: String, kind: String): CallKeysEnvelope = decode(client.get("/e2ee/group-call-keys/$groupCallId/$kind"))
 
     suspend fun createE2eeStatus(
-        textContent: String,
+        /** Null when the text lives only in [e2eePayload] — the row keeps no plaintext copy. */
+        textContent: String? = null,
         contentType: String,
         e2eePayload: String,
         e2eeKeyId: String,
@@ -984,13 +989,18 @@ class NChatApi(private val client: ApiClient) {
         backgroundColor: String? = null,
         fontStyle: String? = null,
         caption: String? = null,
+        /** Idempotency key: a retry with the same id returns the row that already exists. */
+        clientId: String? = null,
     ): StatusEnvelope = decode(client.post("/status", body {
-        put("content_type", contentType); put("text_content", textContent); put("privacy", privacy); put("e2ee_payload", e2eePayload); put("e2ee_key_id", e2eeKeyId)
+        put("content_type", contentType); put("privacy", privacy); put("e2ee_payload", e2eePayload); put("e2ee_key_id", e2eeKeyId)
+        if (textContent != null) put("text_content", textContent)
         if (contentUrl != null) put("content_url", contentUrl); if (thumbnailUrl != null) put("thumbnail_url", thumbnailUrl)
-        if (durationMs > 0) put("duration", durationMs)
+        // A video always states its length — the server refuses one that does not.
+        if (durationMs > 0 || contentType == "video") put("duration", durationMs)
         if (backgroundColor != null) put("background_color", backgroundColor)
         if (fontStyle != null) put("font_style", fontStyle)
         if (caption != null) put("caption", caption)
+        if (clientId != null) put("client_id", clientId)
         if (audienceIds.isNotEmpty()) putJsonArray("audience_ids") { audienceIds.forEach { add(it) } }
     }))
 

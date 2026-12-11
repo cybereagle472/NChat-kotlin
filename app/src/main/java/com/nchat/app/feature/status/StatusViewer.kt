@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,6 +52,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -267,6 +270,7 @@ fun StatusViewer(
                 paused = paused,
                 muted = muted,
                 statusId = current.id,
+                ownerId = current.authorId,
                 // The clip's own length is the segment's clock. Both callbacks hold their
                 // latest value so a long clip's recomposition can never replay an old one.
                 onProgress = { fraction -> progressUpdate.value.invoke(fraction) },
@@ -278,6 +282,8 @@ fun StatusViewer(
                 StatusPhoto(
                     url = url.orEmpty(),
                     thumbnailUrl = current.thumbnailUrl,
+                    statusId = current.id,
+                    ownerId = current.authorId,
                     onReady = { markPhotoReady.value.invoke() }
                 )
             }
@@ -614,15 +620,19 @@ fun StatusViewer(
 }
 
 /**
- * A photo status through Coil (the app's authenticated, disk-cached loader).
+ * A photo status.
  *
- * While the full photo arrives, the poster's thumbnail (when one was sent) fills the screen,
- * so a slow connection shows a soft preview instead of black; [onReady] fires when the real
- * photo is on screen — that is what starts the segment's five-second clock — and also on
- * error, so a failed photo still advances instead of trapping the viewer.
+ * What the server holds for a new status is ciphertext: with the per-status key
+ * on this device the bytes are fetched, opened and drawn from memory — the
+ * screen never shows encrypted bytes. Without a key this is an older, plaintext
+ * status and the original Coil path (authenticated, disk-cached) runs
+ * unchanged. [onReady] fires when the real photo is on screen — that is what
+ * starts the segment's five-second clock — and also on error, so a failed photo
+ * still advances instead of trapping the viewer.
  */
 @Composable
-private fun StatusPhoto(url: String, thumbnailUrl: String?, onReady: () -> Unit) {
+private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ownerId: String, onReady: () -> Unit) {
+    val context = LocalContext.current
     // Loading can report several states; the clock starts once and the toast is said once.
     var settled by remember(url) { mutableStateOf(false) }
     var state by remember(url) { mutableStateOf<AsyncImagePainter.State?>(null) }
@@ -632,54 +642,117 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, onReady: () -> Unit)
         if (error) NcToaster.show("Couldn't load this status")
         onReady()
     }
-    // `onState` belongs to the slot-less overload, so the three situations are drawn from the
-    // one content slot: the thumbnail (or a spinner) while the full picture loads, the picture
-    // when it is here, and a sentence — over the thumbnail if there is one — if it failed.
-    SubcomposeAsyncImage(
-        model = url,
-        contentDescription = null,
-        contentScale = ContentScale.Fit,
-        modifier = Modifier.fillMaxSize(),
-        onState = { reported ->
-            state = reported
-            when (reported) {
-                is AsyncImagePainter.State.Success -> settle(error = false)
-                is AsyncImagePainter.State.Error -> settle(error = true)
-                else -> Unit
+
+    // Null: still finding out whether this status carries a key. True: it does —
+    // read it through the store. False: an older, plaintext status — Coil below.
+    var sealedStatus by remember(statusId) { mutableStateOf<Boolean?>(null) }
+    var localImage by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(statusId, ownerId, url) {
+        val key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+            ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        sealedStatus = key != null
+        if (key != null) {
+            thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
+                StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
+                    localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
+            }
+            val bytes = StatusMediaStore.bytesOrNull(context, url, statusId, ownerId)
+            val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+            if (bitmap != null) {
+                localImage = bitmap
+                settle(error = false)
+            } else {
+                settle(error = true)
             }
         }
-    ) {
-        when (val current = state) {
-            is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
-            is AsyncImagePainter.State.Error -> {
-                if (!thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = thumbnailUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+    }
+
+    when (sealedStatus) {
+        null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+        }
+        false -> {
+            // `onState` belongs to the slot-less overload, so the three situations are drawn
+            // from the one content slot: the thumbnail (or a spinner) while the full picture
+            // loads, the picture when it is here, and a sentence if it failed.
+            SubcomposeAsyncImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+                onState = { reported ->
+                    state = reported
+                    when (reported) {
+                        is AsyncImagePainter.State.Success -> settle(error = false)
+                        is AsyncImagePainter.State.Error -> settle(error = true)
+                        else -> Unit
+                    }
                 }
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            ) {
+                when (val current = state) {
+                    is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
+                    is AsyncImagePainter.State.Error -> {
+                        if (!thumbnailUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = thumbnailUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Couldn't load this status",
+                                color = Color.White.copy(alpha = 0.8f),
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                    else -> {
+                        if (!thumbnailUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = thumbnailUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else -> {
+            val bitmap = localImage
+            when {
+                bitmap != null -> Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                !settled -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (localThumb != null) {
+                        Image(
+                            bitmap = localThumb!!,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                }
+                else -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "Couldn't load this status",
                         color = Color.White.copy(alpha = 0.8f),
                         fontSize = 13.sp
                     )
-                }
-            }
-            else -> {
-                if (!thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = thumbnailUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
-                    }
                 }
             }
         }
@@ -702,6 +775,7 @@ private fun StatusVideo(
     paused: Boolean,
     muted: Boolean,
     statusId: String,
+    ownerId: String,
     onProgress: (Float) -> Unit,
     onFinished: () -> Unit,
     onFailed: () -> Unit
@@ -716,12 +790,38 @@ private fun StatusVideo(
     var ready by remember(statusId) { mutableStateOf(false) }
     var failed by remember(statusId) { mutableStateOf(false) }
 
+    // Resolve the source once: with the per-status key the clip is downloaded, opened
+    // and played from a local file — the bytes on the player are never ciphertext.
+    // Without a key this is an older, plaintext status and the original streaming path
+    // runs unchanged.
+    var resolved by remember(statusId) { mutableStateOf(false) }
+    var hasKey by remember(statusId) { mutableStateOf(false) }
+    var localFile by remember(statusId) { mutableStateOf<java.io.File?>(null) }
+    var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(statusId, ownerId, url) {
+        val key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+            ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        hasKey = key != null
+        if (key != null) {
+            thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
+                StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
+                    localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
+            }
+            localFile = StatusMediaStore.fileOrNull(context, url, statusId, ownerId)
+        }
+        resolved = true
+    }
+
     // The effect is keyed on the clip, and a clip is its address: a feed refresh that fills in
     // a better URL for the same update must reopen the source, not keep playing the old one.
-    DisposableEffect(statusId, url) {
-        val http = MediaFiles.httpClient()
-        val exo = http?.let { client ->
-            ExoPlayer.Builder(context.applicationContext).build().also { created ->
+    // It waits for the resolution above, so a sealed clip never starts down the streaming path.
+    DisposableEffect(statusId, url, resolved) {
+        if (!resolved) {
+            onDispose { }
+        } else {
+            val local = localFile
+            val exo = ExoPlayer.Builder(context.applicationContext).build().also { created ->
                 created.volume = if (muted) 0f else 1f
                 created.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
@@ -736,22 +836,25 @@ private fun StatusVideo(
                 })
                 // Source, then play: a player told to play before its source exists has
                 // nothing to start and needs another command.
-                created.setMediaSource(streamingSource(context, client, url))
+                if (local != null) {
+                    created.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(local)))
+                } else {
+                    val http = MediaFiles.httpClient()
+                    if (http != null) created.setMediaSource(streamingSource(context, http, url))
+                }
                 created.playWhenReady = !paused
             }
-        }
-        player = exo
-        onDispose {
-            exo?.release()
-            player = null
-        }
-    }
-
-    // No authenticated client means nowhere to stream from: same outcome as a load error.
-    LaunchedEffect(statusId) {
-        if (MediaFiles.httpClient() == null) {
-            failed = true
-            failedCallback.value.invoke()
+            // No file in hand and no authenticated client means nowhere to play from:
+            // same outcome as a load error.
+            if (local == null && MediaFiles.httpClient() == null) {
+                failed = true
+                failedCallback.value.invoke()
+            }
+            player = exo
+            onDispose {
+                exo.release()
+                player = null
+            }
         }
     }
 
@@ -781,14 +884,24 @@ private fun StatusVideo(
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        // The poster's thumbnail fills the screen until the first frames arrive.
-        if (!ready && !thumbnailUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = thumbnailUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
+        // The poster's thumbnail fills the screen until the first frames arrive — the opened
+        // one when this status is sealed, the remote one for an older plaintext status.
+        if (!ready) {
+            val thumb = localThumb
+            when {
+                thumb != null -> Image(
+                    bitmap = thumb,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                !hasKey && !thumbnailUrl.isNullOrBlank() -> AsyncImage(
+                    model = thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
         val active = player
         if (active != null && !failed) {
@@ -805,7 +918,7 @@ private fun StatusVideo(
                 update = { playerView -> playerView.player = active }
             )
         }
-        if (!ready && !failed && thumbnailUrl.isNullOrBlank()) {
+        if (!ready && !failed && (hasKey || thumbnailUrl.isNullOrBlank())) {
             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
         }
     }

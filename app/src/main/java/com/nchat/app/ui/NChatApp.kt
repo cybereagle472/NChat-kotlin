@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nchat.app.core.designsystem.NChatTheme
 import com.nchat.app.core.designsystem.NcToastHost
 import com.nchat.app.core.designsystem.NcToaster
+import com.nchat.app.core.navigation.HomeTab
 import com.nchat.app.core.navigation.NcNavigator
 import com.nchat.app.core.navigation.NcScreen
 import com.nchat.app.data.ServiceLocator
@@ -46,6 +47,9 @@ import com.nchat.app.feature.chats.CallOverlay
 import com.nchat.app.feature.chats.GroupCallInviteDialog
 import com.nchat.app.feature.chats.GroupCallOverlay
 import com.nchat.app.feature.chats.rememberCallPermissionGate
+import com.nchat.app.feature.status.StatusMediaComposeScreen
+import com.nchat.app.feature.status.StatusPreviewScreen
+import com.nchat.app.feature.status.StatusTextComposeScreen
 import kotlinx.coroutines.delay
 
 /** Where the app is in the reference's launch flow. */
@@ -235,6 +239,24 @@ private fun HomeRoot() {
                 )
 
                 is NcScreen.Backup -> BackupPane(onBack = { navigator.pop() })
+
+                // The status composer as its own screens: write, arrange, then look before
+                // posting — never one mixed composer.
+                is NcScreen.StatusTextCompose -> StatusTextComposeScreen(
+                    onBack = { navigator.pop() },
+                    onNext = { navigator.push(NcScreen.StatusPreview) }
+                )
+
+                is NcScreen.StatusMediaCompose -> StatusMediaComposeScreen(
+                    onBack = { navigator.pop() },
+                    onNext = { navigator.push(NcScreen.StatusPreview) }
+                )
+
+                is NcScreen.StatusPreview -> StatusPreviewScreen(
+                    onBack = { navigator.pop() },
+                    // Posting returns to the Status tab with its fresh list.
+                    onPosted = { navigator.selectTab(HomeTab.Status) }
+                )
             }
         }
 
