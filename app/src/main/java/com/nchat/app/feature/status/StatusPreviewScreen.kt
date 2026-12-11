@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.nchat.app.feature.status
 
 import androidx.compose.foundation.Image

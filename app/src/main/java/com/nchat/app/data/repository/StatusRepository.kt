@@ -220,10 +220,11 @@ class RemoteStatusRepository(
         val f = statusCacheFile()
         if (!f.exists()) null else {
             val raw = f.readBytes()
-            val bytes = if (com.nchat.app.network.LocalSeal.isSealed(raw)) {
-                cacheSeal()?.open("status_cache", raw) ?: return null
+            val bytes: ByteArray? = if (com.nchat.app.network.LocalSeal.isSealed(raw)) {
+                cacheSeal()?.open("status_cache", raw)
             } else raw
-            com.nchat.app.network.NcJson.format.decodeFromString(kotlinx.serialization.builtins.ListSerializer(StatusUpdate.serializer()), String(bytes, Charsets.UTF_8))
+            if (bytes == null) null
+            else com.nchat.app.network.NcJson.format.decodeFromString(kotlinx.serialization.builtins.ListSerializer(StatusUpdate.serializer()), String(bytes, Charsets.UTF_8))
         }
     } catch (_: Exception) { null }
 
