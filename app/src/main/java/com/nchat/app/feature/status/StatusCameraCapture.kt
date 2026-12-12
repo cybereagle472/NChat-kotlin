@@ -3,8 +3,6 @@ package com.nchat.app.feature.status
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -113,16 +111,8 @@ fun StatusCameraCapture(
     var holdConsumed by remember { mutableStateOf(false) }
     var recordProgress by remember { mutableFloatStateOf(0f) }
     var recordSeconds by remember { mutableStateOf(0) }
-    var micGranted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        micGranted = granted
-        if (!granted) NcToaster.show("The microphone is needed to record video")
-    }
+    /** Native ask the first time a recording wants the microphone (Settings recovery after). */
+    val permissionRequester = com.nchat.app.core.permission.rememberPermissionRequester()
 
     // ------------------------------------------------------------- viewfinder
     LaunchedEffect(lensFront, previewView) {
@@ -222,9 +212,14 @@ fun StatusCameraCapture(
     fun beginRecording(): Recording? {
         val video = videoCapture ?: return null
         if (saving || photoInFlight || recording != null) return null
-        if (!micGranted) {
-            NcToaster.show("The microphone is needed to record video")
-            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        val micHeld = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!micHeld) {
+            permissionRequester(
+                Manifest.permission.RECORD_AUDIO,
+                "Microphone",
+                "record video with sound"
+            ) { /* Granted: the press that asked has ended — hold the shutter again. */ }
             return null
         }
         val file = File(captureDir(), "status_${System.currentTimeMillis()}.mp4")

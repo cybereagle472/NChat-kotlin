@@ -564,15 +564,9 @@ fun ConversationScreen(
             NcToaster.show("The camera is not available on this device")
         }
     }
-    val cameraPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            takePhoto()
-        } else {
-            NcToaster.show("Camera permission is needed to take a photo")
-        }
-    }
+    // Native asks on first use of each feature, with the Settings recovery when a
+    // permission was refused for good (core/permission/NcPermissions.kt).
+    val permissionRequester = com.nchat.app.core.permission.rememberPermissionRequester()
 
     // Its own scope: `scope` below is declared after the pickers, and this needs one now.
     val locationScope = rememberCoroutineScope()
@@ -587,15 +581,6 @@ fun ConversationScreen(
                 viewModel.onSendLocation(point.first, point.second)
                 NcToaster.show("Location shared")
             }
-        }
-    }
-    val locationPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            shareLocation()
-        } else {
-            NcToaster.show("Location permission is needed to share your position")
         }
     }
     val firstUnreadId by viewModel.firstUnreadId.collectAsStateWithLifecycle()
@@ -987,32 +972,24 @@ fun ConversationScreen(
                 },
                 mentionNames = mentionNames,
                 onTakePhoto = {
-                    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
-                        context,
-                        android.Manifest.permission.CAMERA
-                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    if (granted) takePhoto() else cameraPermission.launch(android.Manifest.permission.CAMERA)
+                    permissionRequester(
+                        android.Manifest.permission.CAMERA,
+                        "Camera",
+                        "take a photo"
+                    ) { takePhoto() }
                 },
                 onCreatePoll = {
                     keyboard?.hide()
                     createPollOpen = true
                 },
                 onShareLocation = {
-                    val fine = androidx.core.content.ContextCompat.checkSelfPermission(
-                        context,
-                        android.Manifest.permission.ACCESS_FINE_LOCATION
-                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    val coarse = androidx.core.content.ContextCompat.checkSelfPermission(
-                        context,
-                        android.Manifest.permission.ACCESS_COARSE_LOCATION
-                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    if (fine || coarse) {
-                        shareLocation()
-                    } else {
-                        // Ask for the accurate one; the manifest also declares coarse, so a
-                        // "approximate only" answer still allows a fix.
-                        locationPermission.launch(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                    }
+                    // The manifest also declares coarse, so an "approximate only" answer
+                    // from the gate still allows a fix.
+                    permissionRequester(
+                        android.Manifest.permission.ACCESS_FINE_LOCATION,
+                        "Location",
+                        "share your position"
+                    ) { shareLocation() }
                 },
                 onSendVoice = viewModel::onSendVoice,
                 onRecordingChange = { recording ->
@@ -2619,15 +2596,8 @@ private fun ComposerBar(
     val text by textFlow.collectAsStateWithLifecycle()
     val appContext = LocalContext.current.applicationContext
     val recorder = remember { VoiceRecorder(appContext) }
-    var recordDenied by remember { mutableStateOf(false) }
-    val micPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        // Recording only ever starts from the gesture, so a grant arriving mid-gesture is
-        // treated as "hold the mic again" rather than silently capturing nothing.
-        recordDenied = !granted
-        if (!granted) NcToaster.show("Microphone access is needed for voice messages")
-    }
+    // ComposerBar is its own composable: it asks for the microphone through the shared gate.
+    val permissionRequester = com.nchat.app.core.permission.rememberPermissionRequester()
     DisposableEffect(Unit) {
         onDispose {
             recorder.cancel()
@@ -2932,7 +2902,13 @@ private fun ComposerBar(
                                                 Manifest.permission.RECORD_AUDIO
                                             ) == PackageManager.PERMISSION_GRANTED
                                             if (!granted) {
-                                                micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                                // First hold asks the system; a refusal-for-good
+                                                // gets the Settings dialog. Either way: hold again.
+                                                permissionRequester(
+                                                    Manifest.permission.RECORD_AUDIO,
+                                                    "Microphone",
+                                                    "record voice messages"
+                                                ) { }
                                                 return@awaitEachGesture
                                             }
                                             if (!recorder.start()) {

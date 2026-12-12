@@ -74,7 +74,12 @@ class StatusMasterContractTest {
         assertTrue("captures to cacheDir/captures", camera.contains("cacheDir, \"captures\""))
         assertTrue("camera hands files to FileProvider", camera.contains("FileProvider"))
         assertTrue("one Camera entry on the compose screen", screen.contains("Camera\") { withCameraPermission { showCamera = true } }"))
-        assertTrue("permission remembers the action asked for", screen.contains("pendingCameraAction"))
+        // First-tap asks flow through the shared gate: native dialog, then Settings recovery.
+        assertTrue("permission asks use the shared native gate", screen.contains("rememberPermissionRequester"))
+        assertTrue("gallery never stacks pickers", screen.contains("if (galleryLaunching || galleryPicking) return"))
+        val permissions = read("app/src/main/java/com/nchat/app/core/permission/NcPermissions.kt")
+        assertTrue("a refused-for-good permission opens Settings", permissions.contains("ACTION_APPLICATION_DETAILS_SETTINGS"))
+        assertTrue("asks are recorded to tell first-ask from refused", permissions.contains("nc_permission_state"))
     }
 
     @Test fun layoutIsCollage4AndVoiceIsReal() {
