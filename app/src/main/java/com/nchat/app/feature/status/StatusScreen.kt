@@ -6,7 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsValue
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -326,7 +326,7 @@ fun StatusScreen(
             }
 
             // The FAB itself: a plus that turns into an × while the dial is open.
-            val rotation = animateFloatAsValue(
+            val rotation = animateFloatAsState(
                 targetValue = if (fabOpen) 45f else 0f,
                 animationSpec = tween(200),
                 label = "statusFabRotation"
