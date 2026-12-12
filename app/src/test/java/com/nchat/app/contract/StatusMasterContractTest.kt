@@ -67,10 +67,13 @@ class StatusMasterContractTest {
 
     @Test fun galleryAndCameraUseRealContracts() {
         val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaComposeScreen.kt")
+        val camera = read("app/src/main/java/com/nchat/app/feature/status/StatusCameraCapture.kt")
         assertTrue("gallery multi 7 exists", screen.contains("PickMultipleVisualMedia(maxItems = 7)"))
-        assertTrue("camera TakePicture + FileProvider", screen.contains("TakePicture()") && screen.contains("FileProvider"))
-        assertTrue("captures to cacheDir/captures", screen.contains("cacheDir, \"captures\""))
-        assertTrue("video capture uses CaptureVideo", screen.contains("CaptureVideo()"))
+        // One in-app camera shoots both ways — no TakePicture/CaptureVideo hand-off anymore.
+        assertTrue("camera is in-app ImageCapture + Recorder", camera.contains("ImageCapture") && camera.contains("Recorder"))
+        assertTrue("captures to cacheDir/captures", camera.contains("cacheDir, \"captures\""))
+        assertTrue("camera hands files to FileProvider", camera.contains("FileProvider"))
+        assertTrue("one Camera entry on the compose screen", screen.contains("Camera\") { withCameraPermission { showCamera = true } }"))
         assertTrue("permission remembers the action asked for", screen.contains("pendingCameraAction"))
     }
 

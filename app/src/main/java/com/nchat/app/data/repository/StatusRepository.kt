@@ -19,6 +19,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.decodeFromJsonElement
 
+/** How long a viewers list answers from memory before it revalidates. */
+private const val VIEWERS_CACHE_MS = 60_000L
+
 /**
  * Statuses (the 24-hour stories): my own, plus the feed of friends who haven't been muted.
  *
@@ -218,6 +221,8 @@ class RemoteStatusRepository(
             // Retry budgets belong to ids that are still on screen.
             keyRetryCounts.keys.retainAll(merged.map { it.id }.toSet())
             scheduleKeyRetry((decryptedMine + decryptedFeed).filter { it.keyMissing }.map { it.update.id })
+            // Warm the viewers dialog for my own updates — the eye opens instantly.
+            prefetchViewers()
         }
     }
 
@@ -600,10 +605,21 @@ class RemoteStatusRepository(
         }
     }
 
-    override suspend fun viewers(statusId: String): List<StatusViewer> {
+    /**
+     * The viewers dialog answers instantly from here: a hit is returned without a
+     * round trip (so the dialog opens with names, not a spinner or a fallback
+     * sentence), and refreshed behind the scenes for the next open. Cold entries
+     * come from [prefetchViewers] after every refresh, so the first tap is warm too.
+     */
+    private class ViewerCacheEntry(val at: Long, val viewers: List<StatusViewer>)
+    private val viewerCache = java.util.concurrent.ConcurrentHashMap<String, ViewerCacheEntry>()
+
+    private suspend fun fetchViewers(statusId: String, silent: Boolean): List<StatusViewer>? {
         val result = runCatching { api.statusViews(statusId).views }
-        if (result.isFailure) com.nchat.app.core.designsystem.NcToaster.show("Couldn't load who saw this status")
-        return result.getOrDefault(emptyList()).map { view ->
+        if (result.isFailure && !silent) {
+            com.nchat.app.core.designsystem.NcToaster.show("Couldn't load who saw this status")
+        }
+        return result.getOrNull()?.map { view ->
             StatusViewer(
                 id = view.viewerId,
                 name = view.fullName?.takeIf { it.isNotBlank() }
@@ -613,6 +629,41 @@ class RemoteStatusRepository(
                 viewedAt = isoMillis(view.viewedAt)
             )
         }
+    }
+
+    override suspend fun viewers(statusId: String): List<StatusViewer> {
+        val cached = viewerCache[statusId]
+        val now = System.currentTimeMillis()
+        if (cached != null && now - cached.at < VIEWERS_CACHE_MS) {
+            // Warm: answer at once, then quietly revalidate behind the open dialog.
+            scope.launch { fetchViewers(statusId, silent = true)?.let { fresh ->
+                viewerCache[statusId] = ViewerCacheEntry(System.currentTimeMillis(), fresh)
+            } }
+            return cached.viewers
+        }
+        val fresh = fetchViewers(statusId, silent = false)
+        if (fresh != null) {
+            viewerCache[statusId] = ViewerCacheEntry(System.currentTimeMillis(), fresh)
+            return fresh
+        }
+        // Offline: the last known names beat an empty dialog.
+        return cached?.viewers ?: emptyList()
+    }
+
+    /** Fills the cache for my own updates after every refresh, silently. */
+    private fun prefetchViewers() {
+        val now = System.currentTimeMillis()
+        _statuses.value
+            .filter { it.isMine && it.viewCount > 0 }
+            .take(8)
+            .forEach { update ->
+                scope.launch {
+                    if (viewerCache[update.id]?.let { now - it.at < VIEWERS_CACHE_MS } == true) return@launch
+                    fetchViewers(update.id, silent = true)?.let { fresh ->
+                        viewerCache[update.id] = ViewerCacheEntry(System.currentTimeMillis(), fresh)
+                    }
+                }
+            }
     }
 
     override fun mute(authorId: String) {

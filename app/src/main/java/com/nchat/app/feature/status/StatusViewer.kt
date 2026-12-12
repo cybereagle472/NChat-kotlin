@@ -137,9 +137,17 @@ fun StatusViewer(
 
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var viewers by remember { mutableStateOf<List<com.nchat.app.data.model.StatusViewer>>(emptyList()) }
+    var viewersLoading by remember { mutableStateOf(false) }
     LaunchedEffect(viewersFor) {
         val target = viewersFor ?: return@LaunchedEffect
+        // Never another segment's names, and never the empty-list-with-count
+        // fallback while the real list is still on its way: show a spinner for
+        // the wait, the names the instant they exist (the repository answers
+        // from its warm cache without a round trip).
+        viewers = emptyList()
+        viewersLoading = true
         viewers = loadViewers(target.id)
+        viewersLoading = false
     }
 
     val url = current.contentUrl
@@ -531,6 +539,7 @@ fun StatusViewer(
         StatusViewersDialog(
             count = viewers.size.takeIf { it > 0 } ?: target.viewCount,
             viewers = viewers,
+            loading = viewersLoading,
             onDismiss = {
                 viewersFor = null
                 paused = false

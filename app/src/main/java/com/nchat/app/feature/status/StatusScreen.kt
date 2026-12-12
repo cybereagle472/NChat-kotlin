@@ -624,16 +624,27 @@ private fun EmptyUpdates() {
 internal fun StatusViewersDialog(
     count: Int,
     viewers: List<StatusViewer>,
+    /** True while the names are still being fetched — never the empty-state copy. */
+    loading: Boolean = false,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (count > 0) "Viewed by $count" else "No views yet") },
         text = {
-            if (viewers.isEmpty()) {
+            if (loading) {
+                // The wait is a spinner, not a scary sentence: names replace it
+                // the moment they exist (warm cache answers on the spot).
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = NcSpace.md),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = Color(0xFF7C3AED), strokeWidth = 2.5.dp)
+                }
+            } else if (viewers.isEmpty()) {
                 Text(
                     text = if (count > 0) {
-                        "The server counted views but returned no names."
+                        "No names to show for these views."
                     } else {
                         "Nobody has opened this status yet."
                     },
