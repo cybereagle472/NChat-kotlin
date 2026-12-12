@@ -48,6 +48,7 @@ import kotlinx.coroutines.delay
 import com.nchat.app.data.model.Chat
 import com.nchat.app.data.model.Friend
 import com.nchat.app.data.model.FriendRelation
+import com.nchat.app.data.model.StatusQuote
 import com.nchat.app.feature.chats.ChatsScreen
 import com.nchat.app.feature.chats.ChatsViewModel
 import com.nchat.app.feature.discover.DiscoverScreen
@@ -82,6 +83,8 @@ private fun ReconnectPill(label: String, modifier: Modifier = Modifier) {
 fun HomeScreen(
     navigator: NcNavigator,
     onOpenChat: (Chat) -> Unit,
+    /** Replying to a status: opens that person's chat with the update quoted. */
+    onReplyToStatus: (Chat, StatusQuote) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -92,6 +95,8 @@ fun HomeScreen(
     val groups by ServiceLocator.chatRepository.groups.collectAsStateWithLifecycle()
     val groupEncryptedSince by ServiceLocator.chatRepository.groupEncryptedSince.collectAsStateWithLifecycle()
     val statuses by ServiceLocator.statusRepository.statuses.collectAsStateWithLifecycle()
+    // A chat asked for one specific update to open (its quote was tapped in a message).
+    val pendingStatusId by ServiceLocator.statusRepository.pendingOpenStatusId.collectAsStateWithLifecycle()
     val calls by ServiceLocator.callRepository.history.collectAsStateWithLifecycle()
     val friendGraph by ServiceLocator.friendRepository.friends.collectAsStateWithLifecycle()
     val blockedIds by ServiceLocator.friendRepository.blockedIds.collectAsStateWithLifecycle()
@@ -239,15 +244,24 @@ fun HomeScreen(
                         onMarkViewed = { id -> ServiceLocator.statusRepository.markViewed(id) },
                         onViewingChange = { statusViewerOpen = it },
                         onReplyToAuthor = { status ->
-                            // A status reply is a normal direct message: open that person's chat.
-                            onOpenChat(
-                                ServiceLocator.chatRepository.openChat(
-                                    personId = status.authorId,
-                                    title = status.authorName,
-                                    isOnline = false
+                            // A status reply is a normal direct message with the update
+                            // quoted above the composer — WhatsApp's status reply.
+                            val chat = ServiceLocator.chatRepository.openChat(
+                                personId = status.authorId,
+                                title = status.authorName,
+                                isOnline = false
+                            )
+                            onReplyToStatus(
+                                chat,
+                                StatusQuote(
+                                    statusId = status.id,
+                                    type = status.contentType,
+                                    authorName = status.authorName
                                 )
                             )
-                        }
+                        },
+                        pendingStatusId = pendingStatusId,
+                        onPendingStatusOpened = { ServiceLocator.statusRepository.clearPendingOpenStatus() }
                     )
 
                     HomeTab.Groups -> GroupsScreen(

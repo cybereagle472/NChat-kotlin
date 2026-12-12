@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -137,8 +138,14 @@ data class PickedStatusMedia(
     val preview: ImageBitmap?,
     /** Small JPEG sent as `thumbnail_url`, so viewers see the picture or a video frame at once. */
     val thumbnailBytes: ByteArray? = null,
-    /** Original content uri for video playback/mute/trim without re-encoding bytes. */
-    val sourceUri: Uri? = null
+    /** Original content uri for video playback/trim without re-encoding bytes. */
+    val sourceUri: Uri? = null,
+    /**
+     * The author's mute choice for this clip. The preview's speaker sets it; the upload
+     * then carries no audio track at all — only the person posting can mute, and it
+     * happens before anything leaves the phone (WhatsApp's rule).
+     */
+    val muted: Boolean = false
 )
 
 /**
@@ -461,19 +468,28 @@ fun StatusAudiencePicker(
 /**
  * The composer/preview player for one local clip: play/pause, seek, mute and
  * the Trim entry — a local uri, so no network is involved.
+ *
+ * The mute choice is [muted]/[onMutedChange]: it belongs to the pick in
+ * [StatusComposeSession], so the same flag the author taps here travels to the
+ * upload, which then carries no audio at all.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun StatusPreviewVideo(uri: Uri, durationMs: Long, onTrim: (() -> Unit)? = null) {
+fun StatusPreviewVideo(
+    uri: Uri,
+    durationMs: Long,
+    onTrim: (() -> Unit)? = null,
+    muted: Boolean,
+    onMutedChange: (Boolean) -> Unit
+) {
     val context = LocalContext.current
     var isPlaying by androidx.compose.runtime.remember(uri) { mutableStateOf(false) }
-    var isMuted by androidx.compose.runtime.remember(uri) { mutableStateOf(false) }
     var progress by androidx.compose.runtime.remember(uri) { mutableStateOf(0f) }
     var player by androidx.compose.runtime.remember(uri) { mutableStateOf<ExoPlayer?>(null) }
     androidx.compose.runtime.DisposableEffect(uri) {
         val exo = ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(uri))
-            volume = if (isMuted) 0f else 1f
+            volume = if (muted) 0f else 1f
             prepare()
             addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
@@ -494,7 +510,7 @@ fun StatusPreviewVideo(uri: Uri, durationMs: Long, onTrim: (() -> Unit)? = null)
             kotlinx.coroutines.delay(100)
         }
     }
-    androidx.compose.runtime.LaunchedEffect(isMuted) { player?.volume = if (isMuted) 0f else 1f }
+    androidx.compose.runtime.LaunchedEffect(muted) { player?.volume = if (muted) 0f else 1f }
     Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         val active = player
         if (active != null) {
@@ -536,12 +552,12 @@ fun StatusPreviewVideo(uri: Uri, durationMs: Long, onTrim: (() -> Unit)? = null)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    Icons.Rounded.VolumeOff,
-                    contentDescription = "Mute",
-                    tint = if (isMuted) Color(0xFFF59E0B) else Color.White,
+                    if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                    contentDescription = if (muted) "Unmute video" else "Mute video",
+                    tint = if (muted) Color(0xFFF59E0B) else Color.White,
                     modifier = Modifier
                         .size(18.dp)
-                        .clickable { isMuted = !isMuted }
+                        .clickable { onMutedChange(!muted) }
                 )
                 Slider(
                     value = progress,

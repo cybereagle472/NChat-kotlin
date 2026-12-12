@@ -30,8 +30,6 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -102,8 +100,9 @@ private const val STATUS_DURATION_MS = 5_000
  * advances while the clip is playing, like WhatsApp. (It used to download the whole clip
  * first, which on a slow connection meant a long spinner before anything played.)
  *
- * Sound is on by default and can be muted with the speaker button; muting is remembered for the
- * whole session, because a status is watched in a row and nobody wants to mute five clips.
+ * The clip's own audio plays as it arrives; there is no mute control here. An author who wants
+ * a silent status mutes it while composing, and that upload carries no audio at all — muting
+ * belongs to the person posting (WhatsApp's rule), not to whoever watches.
  *
  * Watching your **own** status shows an eye with that segment's view count (bottom-left,
  * WhatsApp-style): each update — text, photo or video — lists who saw *it*, via [loadViewers].
@@ -129,7 +128,6 @@ fun StatusViewer(
     val progress = remember { Animatable(0f) }
     var paused by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
-    var muted by remember { mutableStateOf(false) }
     val dismissThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.toPx() }
     val current = statuses.getOrNull(index) ?: return
     /** Video segments take their progress from the player, not from the timer. */
@@ -265,7 +263,6 @@ fun StatusViewer(
                 url = url.orEmpty(),
                 thumbnailUrl = current.thumbnailUrl,
                 paused = paused,
-                muted = muted,
                 statusId = current.id,
                 ownerId = current.authorId,
                 expectKey = current.e2ee,
@@ -320,40 +317,6 @@ fun StatusViewer(
                         modifier = Modifier.size(36.dp)
                     )
                 }
-            }
-        }
-
-        // WhatsApp-like video HUD: bottom bar with mute + time (like WhatsApp status)
-        if (isVideo) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 86.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color.Black.copy(alpha = 0.35f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                    contentDescription = if (muted) "Unmute" else "Mute",
-                    tint = Color.White,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clickable { muted = !muted }
-                )
-                Text(
-                    text = if (current.durationMs > 0) {
-                        val pos = (videoProgress * current.durationMs).toLong()
-                        "${formatVideoTime(pos)} / ${formatVideoTime(current.durationMs)}"
-                    } else {
-                        if (muted) "Muted" else "Sound on"
-                    },
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
             }
         }
 
@@ -540,24 +503,6 @@ fun StatusViewer(
                 )
             }
 
-            if (isVideo) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .clickable { muted = !muted },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                        contentDescription = if (muted) "Unmute" else "Mute",
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-            }
-
             if (current.isMine) {
                 Box(
                     modifier = Modifier
@@ -683,7 +628,9 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                             AsyncImage(
                                 model = thumbnailUrl,
                                 contentDescription = null,
-                                contentScale = ContentScale.Crop,
+                                // The poster keeps its own ratio, letterboxed like WhatsApp —
+                                // never cropped and zoomed past the screen.
+                                contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -700,7 +647,9 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                             AsyncImage(
                                 model = thumbnailUrl,
                                 contentDescription = null,
-                                contentScale = ContentScale.Crop,
+                                // While the picture arrives, the poster shows at its true
+                                // ratio (letterboxed), not cropped to fill the screen.
+                                contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -726,7 +675,8 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                         Image(
                             bitmap = localThumb!!,
                             contentDescription = null,
-                            contentScale = ContentScale.Crop,
+                            // Letterboxed at the photo's own ratio while it decrypts.
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -758,7 +708,6 @@ private fun StatusVideo(
     url: String,
     thumbnailUrl: String?,
     paused: Boolean,
-    muted: Boolean,
     statusId: String,
     ownerId: String,
     expectKey: Boolean,
@@ -817,7 +766,6 @@ private fun StatusVideo(
         } else {
             val local = localFile
             val exo = ExoPlayer.Builder(context.applicationContext).build().also { created ->
-                created.volume = if (muted) 0f else 1f
                 created.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         if (state == Player.STATE_READY) ready = true
@@ -853,14 +801,10 @@ private fun StatusVideo(
         }
     }
 
-    // Pause/play and mute, applied to the player that is already up.
+    // Pause/play, applied to the player that is already up.
     LaunchedEffect(paused) {
         val view = player ?: return@LaunchedEffect
         if (paused) view.pause() else view.play()
-    }
-
-    LaunchedEffect(muted) {
-        runCatching { player?.volume = if (muted) 0f else 1f }
     }
 
     // Progress from the player's own position: it holds still while buffering or paused,
@@ -996,11 +940,4 @@ private fun relativeTime(timestamp: Long): String {
         minutes < 1_440L -> "${minutes / 60L} h ago"
         else -> "${minutes / 1_440L} d ago"
     }
-}
-
-private fun formatVideoTime(ms: Long): String {
-    val totalSec = (ms / 1000).coerceAtLeast(0)
-    val m = totalSec / 60
-    val s = totalSec % 60
-    return "%d:%02d".format(m, s)
 }

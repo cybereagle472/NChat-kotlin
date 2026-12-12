@@ -81,7 +81,10 @@ interface ChatRepository {
         replyAuthor: String? = null,
         replyText: String? = null,
         /** The id of the message being quoted — sent as `reply_to`, so the other side sees it. */
-        replyToId: String? = null
+        replyToId: String? = null,
+        /** A quoted status: its id (`status_ref`) and kind (`status_type`), for the quote card. */
+        statusRef: String? = null,
+        statusType: String? = null
     )
 
     /**

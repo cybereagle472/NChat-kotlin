@@ -106,7 +106,8 @@ fun StatusPreviewScreen(
                     fileName = media.fileName,
                     durationMs = media.durationMs,
                     thumbnailBytes = media.thumbnailBytes,
-                    clientId = session.mediaClientIds.getOrElse(index) { "" }
+                    clientId = session.mediaClientIds.getOrElse(index) { "" },
+                    muted = media.muted
                 )
             }
             repo.createMediaBatch(items, session.privacy, session.audienceIds.toList())
@@ -308,7 +309,14 @@ private fun MediaStory(session: StatusComposeSession, modifier: Modifier = Modif
             val item = media[page]
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 when {
-                    item.isVideo && item.sourceUri != null -> StatusPreviewVideo(uri = item.sourceUri!!, durationMs = item.durationMs, onTrim = null)
+                    item.isVideo && item.sourceUri != null -> StatusPreviewVideo(
+                        uri = item.sourceUri!!,
+                        durationMs = item.durationMs,
+                        onTrim = null,
+                        muted = item.muted,
+                        // The choice lives on the pick, so the upload can carry it.
+                        onMutedChange = { mutedNow -> media[page] = item.copy(muted = mutedNow) }
+                    )
                     item.preview != null -> Image(
                         bitmap = item.preview!!,
                         contentDescription = null,

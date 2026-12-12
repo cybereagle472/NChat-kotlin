@@ -168,6 +168,7 @@ import com.nchat.app.data.model.DisappearingTimer
 import com.nchat.app.data.model.FriendRelation
 import com.nchat.app.data.model.Message
 import com.nchat.app.data.model.MessageKind
+import com.nchat.app.data.model.StatusQuote
 import com.nchat.app.data.model.hasUnconfirmedDelivery
 import com.nchat.app.data.model.parsePollSummary
 import com.nchat.app.feature.groups.GroupInfoScreen
@@ -193,6 +194,13 @@ fun ConversationScreen(
     autoCallVideo: Boolean? = null,
     /** A message to land on, when this screen was opened from a notification. */
     focusMessageId: String? = null,
+    /**
+     * A status being answered (from the viewer's Reply): its quote sits above the
+     * composer and the next text out carries it back as `status_ref`.
+     */
+    statusQuote: StatusQuote? = null,
+    /** Tapping a status quote in a bubble opens that update in the Status tab. */
+    onOpenStatus: (String) -> Unit = {},
     /** Opens Settings ▸ Chat backup: what the notice for messages this phone has no key for offers. */
     onOpenBackup: () -> Unit = {},
     viewModel: ConversationViewModel = viewModel(
@@ -310,6 +318,10 @@ fun ConversationScreen(
     }
     val activeMessageId by viewModel.activeMessageId.collectAsStateWithLifecycle()
     val replyTo by viewModel.replyTo.collectAsStateWithLifecycle()
+    // The status this chat was opened to answer: hand it to the view model once, so it
+    // survives recomposition but is spent by the next send (or a message quote).
+    val pendingStatusQuote by viewModel.statusQuote.collectAsStateWithLifecycle()
+    LaunchedEffect(statusQuote) { statusQuote?.let(viewModel::setStatusQuote) }
     val clipboard = LocalClipboardManager.current
     // Plain HashMap on purpose: bubble bounds are only read when a menu opens, and a
     // snapshot-backed map would invalidate readers on every layout pass while scrolling.
@@ -858,6 +870,7 @@ fun ConversationScreen(
                                     showName = item.showSender,
                                     notEncrypted = message.id in unsealedIds,
                                     onOpenViewOnce = onOpenViewOnce,
+                                    onOpenStatus = onOpenStatus,
                                     livePoll = pollId?.let { polls[it] },
                                     myUserId = myUserId,
                                     onLoadPoll = { id -> viewModel.onLoadPoll(id) },
@@ -2785,6 +2798,18 @@ private fun ComposerBar(
             replyTo?.let { quoted -> ReplyComposerStrip(quoted = quoted, onCancel = onCancelReply) }
         }
 
+        // The pending status quote — its own strip, never stacked with a message quote
+        // (quoting a message clears it in the view model).
+        AnimatedVisibility(
+            visible = pendingStatusQuote != null && replyTo == null,
+            enter = fadeIn(tween(120)) + slideInVertically(tween(200)) { it / 3 },
+            exit = fadeOut(tween(120))
+        ) {
+            pendingStatusQuote?.let { quote ->
+                StatusComposerStrip(quote = quote, onCancel = viewModel::onCancelStatusQuote)
+            }
+        }
+
         Box(modifier = Modifier.fillMaxWidth()) {
         // The input row stays composed even while recording: the mic button owns the
         // drag gesture, and a node that leaves composition would drop the pointer.
@@ -2993,6 +3018,69 @@ private fun ComposerBar(
                     onSend = { sendVoice() }
                 )
             }
+        }
+    }
+}
+
+/**
+ * The strip above the composer while a status is being answered: who posted it and
+ * what kind of update it is. The message keeps only the reference — the card in the
+ * chat (and this one) name the kind, never the content itself.
+ */
+@Composable
+private fun StatusComposerStrip(quote: StatusQuote, onCancel: () -> Unit) {
+    val extra = NcTheme.extra
+    val kind = when (quote.type) {
+        "image", "photo" -> "Photo status"
+        "video" -> "Video status"
+        else -> "Text status"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(extra.surfaceElevated)
+            .border(1.dp, extra.glassBorder, RoundedCornerShape(16.dp))
+            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(30.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Brush.verticalGradient(NcTheme.extra.brandGradient))
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Replying to ${quote.authorName}'s status",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = NcTheme.extra.typing
+            )
+            Text(
+                text = kind,
+                fontSize = 12.sp,
+                color = extra.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 1.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onCancel),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Cancel status reply",
+                tint = extra.textMuted,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }

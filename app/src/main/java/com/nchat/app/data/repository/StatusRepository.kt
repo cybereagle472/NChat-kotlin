@@ -10,11 +10,13 @@ import com.nchat.app.network.NChatSocket
 import com.nchat.app.network.StatusDto
 import com.nchat.app.network.TokenStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /**
@@ -91,6 +93,14 @@ interface StatusRepository {
     fun markViewed(id: String)
     fun delete(id: String)
 
+    /**
+     * A chat asked for one specific status to open — its quote was tapped in a
+     * message. The Status tab opens that update and clears it.
+     */
+    val pendingOpenStatusId: StateFlow<String?>
+    fun requestOpenStatus(statusId: String)
+    fun clearPendingOpenStatus()
+
     /** Who watched my status — `GET /status/:id/views`. Empty for anyone else's. */
     suspend fun viewers(statusId: String): List<StatusViewer>
 
@@ -108,7 +118,9 @@ data class StatusMediaItem(
     val durationMs: Long = 0L,
     val thumbnailBytes: ByteArray? = null,
     /** Stable per-item idempotency key, generated when the batch is composed. */
-    val clientId: String
+    val clientId: String,
+    /** The author muted this clip: its audio track is stripped before the upload. */
+    val muted: Boolean = false
 )
 
 class RemoteStatusRepository(
@@ -121,6 +133,11 @@ class RemoteStatusRepository(
 
     private val _statuses = MutableStateFlow<List<StatusUpdate>>(emptyList())
     override val statuses: StateFlow<List<StatusUpdate>> = _statuses.asStateFlow()
+
+    private val _pendingOpenStatusId = MutableStateFlow<String?>(null)
+    override val pendingOpenStatusId: StateFlow<String?> = _pendingOpenStatusId.asStateFlow()
+    override fun requestOpenStatus(statusId: String) { _pendingOpenStatusId.value = statusId }
+    override fun clearPendingOpenStatus() { _pendingOpenStatusId.value = null }
 
     /** This account, so an event about my own status is not treated as somebody else's. */
     private val myId: String get() = tokens.userId.orEmpty()
@@ -455,6 +472,67 @@ class RemoteStatusRepository(
      * the status key *before* upload — what lands on the server is ciphertext it
      * cannot read — and the row carries only pointers, never the caption itself.
      */
+    /**
+     * The same MP4 without its audio track: the video sample stream remuxed
+     * byte-for-byte (no re-encode, so it is fast), or null when the clip cannot
+     * be opened — the caller then uploads the original.
+     */
+    private suspend fun stripAudioTrack(bytes: ByteArray): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching {
+            val input = java.io.File.createTempFile("nchat-mute", ".mp4", context.cacheDir)
+            val output = java.io.File.createTempFile("nchat-mute-out", ".mp4", context.cacheDir)
+            try {
+                input.writeBytes(bytes)
+                val extractor = android.media.MediaExtractor()
+                try {
+                    extractor.setDataSource(input.absolutePath)
+                    var videoTrack = -1
+                    var videoFormat: android.media.MediaFormat? = null
+                    for (index in 0 until extractor.trackCount) {
+                        val trackFormat = extractor.getTrackFormat(index)
+                        val mime = trackFormat.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                        if (mime.startsWith("video/")) {
+                            videoTrack = index
+                            videoFormat = trackFormat
+                            break
+                        }
+                    }
+                    val format = videoFormat
+                    if (videoTrack < 0 || format == null) return@runCatching null
+                    extractor.selectTrack(videoTrack)
+                    val muxer = android.media.MediaMuxer(
+                        output.absolutePath,
+                        android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                    )
+                    val outTrack = muxer.addTrack(format)
+                    muxer.start()
+                    val buffer = java.nio.ByteBuffer.allocate(1024 * 1024)
+                    val info = android.media.MediaCodec.BufferInfo()
+                    var wrote = false
+                    while (true) {
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) break
+                        info.offset = 0
+                        info.size = size
+                        info.presentationTimeUs = extractor.sampleTime
+                        info.flags = extractor.sampleFlags
+                        muxer.writeSampleData(outTrack, buffer, info)
+                        wrote = true
+                        if (!extractor.advance()) break
+                    }
+                    muxer.stop()
+                    muxer.release()
+                    if (wrote) output.readBytes() else null
+                } finally {
+                    extractor.release()
+                }
+            } finally {
+                input.delete()
+                output.delete()
+            }
+        }.getOrNull()
+    }
+
     private suspend fun postOneMedia(
         item: StatusMediaItem,
         privacy: String,
@@ -470,7 +548,13 @@ class RemoteStatusRepository(
         // Probe the payload cipher first: if it cannot produce ciphertext, upload
         // plaintext — never a sealed blob that no status row will ever unlock.
         val e2eeReady = com.nchat.app.network.E2eeStatus.encrypt(e2eeKey, com.nchat.app.network.E2eeStatus.Payload()) != null
-        val uploadBytes = if (e2eeReady) com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, item.bytes) ?: item.bytes else item.bytes
+        // The author muted this clip: its audio track comes off the original bytes
+        // before sealing, so every viewer gets a silent video. A strip that cannot
+        // run keeps the file as it is — a mute never fails the post.
+        val sourceBytes = if (item.muted && item.contentType == "video") {
+            stripAudioTrack(item.bytes) ?: item.bytes
+        } else item.bytes
+        val uploadBytes = if (e2eeReady) com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, sourceBytes) ?: sourceBytes else sourceBytes
         val uploadThumb = item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
             if (e2eeReady) com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, thumb) ?: thumb else thumb
         }

@@ -387,7 +387,9 @@ fun StatusMediaComposeScreen(
                                 showVideoEditor = true
                                 pendingTrimDuration = picked.durationMs
                                 mediaSourceUri = picked.sourceUri
-                            }
+                            },
+                            muted = picked.muted,
+                            onMutedChange = { mutedNow -> replaceCurrent(picked.copy(muted = mutedNow)) }
                         )
                     } else if (picked.preview != null) {
                         Image(

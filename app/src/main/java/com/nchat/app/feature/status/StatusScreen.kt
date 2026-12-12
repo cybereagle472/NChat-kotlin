@@ -138,6 +138,10 @@ fun StatusScreen(
     onMarkViewed: (String) -> Unit = {},
     /** Tells home whether a status is being viewed, so the tab bar can get out of the way. */
     onViewingChange: (Boolean) -> Unit = {},
+    /** A specific update to open — its quote was tapped in a chat. */
+    pendingStatusId: String? = null,
+    /** Reports the pending open consumed (opened, or gone from the list). */
+    onPendingStatusOpened: () -> Unit = {},
     friends: List<Friend> = emptyList(),
     modifier: Modifier = Modifier
 ) {
@@ -178,6 +182,16 @@ fun StatusScreen(
         // Always start at the first update this device has not seen, the way WhatsApp does.
         startIndex = ordered.indexOfFirst { !it.viewed }.takeIf { it >= 0 } ?: 0
         viewing = ordered
+    }
+
+    // A quote tapped in a chat opens that exact update: find its run and start it.
+    // While the list is still empty (first load) the request waits for the next pass
+    // instead of being spent on an empty feed.
+    LaunchedEffect(pendingStatusId, statuses) {
+        val target = pendingStatusId ?: return@LaunchedEffect
+        val run = runs.firstOrNull { candidate -> candidate.items.any { it.id == target } }
+        if (run != null) openRun(run.items)
+        if (run != null || statuses.isNotEmpty()) onPendingStatusOpened()
     }
 
     /** The separate text editor: its draft lives in the session, not in this screen. */

@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.nchat.app.data.model.StatusQuote
 
 /** The five bottom-bar destinations, in the same order as the reference app. */
 enum class HomeTab(val label: String, val icon: ImageVector) {
@@ -38,7 +39,12 @@ sealed interface NcScreen {
          * the user can see *which* message the alert was about, instead of being dropped at the
          * bottom of the conversation to hunt for it.
          */
-        val focusMessageId: String? = null
+        val focusMessageId: String? = null,
+        /**
+         * A status being answered: the chat opens with its quote above the composer,
+         * and the next text out carries `status_ref` back to that update.
+         */
+        val statusQuote: StatusQuote? = null
     ) : NcScreen
 
     data object Settings : NcScreen
