@@ -1,4 +1,4 @@
-run: 48828613377
+run: 48978879287
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -9,7 +9,7 @@ Warning: SDK processing. This version only understands SDK XML versions up to 3 
 > Task :app:checkKotlinGradlePluginConfigurationErrors
 > Task :app:preBuild UP-TO-DATE
 > Task :app:preDebugBuild UP-TO-DATE
-> Task :app:generateDebugBuildConfig
+> Task :app:generateDebugBuildConfig FROM-CACHE
 > Task :app:generateDebugResValues FROM-CACHE
 > Task :app:checkDebugAarMetadata
 > Task :app:mapDebugSourceSetPaths
@@ -19,36 +19,19 @@ Warning: SDK processing. This version only understands SDK XML versions up to 3 
 > Task :app:parseDebugLocalResources FROM-CACHE
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug FROM-CACHE
-> Task :app:processDebugMainManifest
-> Task :app:processDebugManifest
+> Task :app:processDebugMainManifest FROM-CACHE
+> Task :app:processDebugManifest FROM-CACHE
+> Task :app:processDebugManifestForPackage FROM-CACHE
+> Task :app:processDebugResources FROM-CACHE
 > Task :app:javaPreCompileDebug FROM-CACHE
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:javaPreCompileDebugUnitTest FROM-CACHE
-> Task :app:processDebugManifestForPackage
-> Task :app:processDebugResources
 > Task :app:compileDebugKotlin
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt:224:59 Returns are not allowed for functions with expression body. Use block body in '{...}'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusCompose.kt:394:101 Unresolved reference: Arrangement
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:285:22 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:289:20 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:289:31 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:290:36 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:290:47 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:292:13 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:292:24 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:293:13 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:293:24 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:293:44 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:293:55 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:298:9 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:298:33 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:327:50 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:327:61 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:344:25 This foundation API is experimental and is likely to change or be removed in the future.
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt:344:36 This foundation API is experimental and is likely to change or be removed in the future.
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:9:40 Unresolved reference: animateFloatAsValue
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:329:28 Unresolved reference: animateFloatAsValue
 
 > Task :app:compileDebugKotlin FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1797007660049.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1797081603334.json
 
 FAILURE: Build failed with an exception.
 
@@ -254,5 +237,5 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 1m 34s
-17 actionable tasks: 10 executed, 7 from cache
+BUILD FAILED in 1m 55s
+17 actionable tasks: 5 executed, 12 from cache
