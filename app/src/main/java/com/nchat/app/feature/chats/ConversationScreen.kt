@@ -949,6 +949,8 @@ fun ConversationScreen(
             ComposerBar(
                 textFlow = viewModel.composerText,
                 replyTo = replyTo,
+                statusQuote = pendingStatusQuote,
+                onCancelStatusQuote = viewModel::onCancelStatusQuote,
                 onTextChange = viewModel::onComposerChange,
                 onSend = {
                     // No sound here: it plays when the server accepts the message, so the whoosh
@@ -2578,6 +2580,9 @@ private fun BlockedComposerBar(name: String, onUnblock: () -> Unit) {
 private fun ComposerBar(
     textFlow: StateFlow<String>,
     replyTo: Message?,
+    /** A status being answered: its quote strip sits above the input. */
+    statusQuote: StatusQuote? = null,
+    onCancelStatusQuote: () -> Unit = {},
     onTextChange: (String) -> Unit,
     onSend: () -> Unit,
     onCancelReply: () -> Unit,
@@ -2801,12 +2806,12 @@ private fun ComposerBar(
         // The pending status quote — its own strip, never stacked with a message quote
         // (quoting a message clears it in the view model).
         AnimatedVisibility(
-            visible = pendingStatusQuote != null && replyTo == null,
+            visible = statusQuote != null && replyTo == null,
             enter = fadeIn(tween(120)) + slideInVertically(tween(200)) { it / 3 },
             exit = fadeOut(tween(120))
         ) {
-            pendingStatusQuote?.let { quote ->
-                StatusComposerStrip(quote = quote, onCancel = viewModel::onCancelStatusQuote)
+            statusQuote?.let { quote ->
+                StatusComposerStrip(quote = quote, onCancel = onCancelStatusQuote)
             }
         }
 
