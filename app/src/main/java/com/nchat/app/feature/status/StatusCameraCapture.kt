@@ -103,6 +103,10 @@ fun StatusCameraCapture(
     var lensFront by remember { mutableStateOf(false) }
     var flashOn by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf<Recording?>(null) }
+    /** Set when the clip must be thrown away (X/back while rolling). */
+    var discardRecording by remember { mutableStateOf(false) }
+    /** Own monotonic clock for the progress ring — no CameraX stats needed. */
+    var recordStartMs by remember { mutableStateOf(0L) }
     var saving by remember { mutableStateOf(false) }
     var photoInFlight by remember { mutableStateOf(false) }
     /** Held long enough to mean video — that press must never also fire a photo. */
@@ -123,9 +127,11 @@ fun StatusCameraCapture(
     // ------------------------------------------------------------- viewfinder
     LaunchedEffect(lensFront, previewView) {
         val view = previewView ?: return@LaunchedEffect
+        val providerFuture = ProcessCameraProvider.getInstance(context)
         val cameraProvider = suspendCancellableCoroutine<ProcessCameraProvider> { continuation ->
-            ProcessCameraProvider.getInstance(context).addListener(
-                { continuation.resume(it) },
+            // The listener is a plain Runnable — the future itself hands over the provider.
+            providerFuture.addListener(
+                { continuation.resume(providerFuture.get()) },
                 ContextCompat.getMainExecutor(context)
             )
         }
@@ -160,20 +166,21 @@ fun StatusCameraCapture(
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { recording?.cancel() }
+            discardRecording = true
+            runCatching { recording?.stop() }
             runCatching { provider?.unbindAll() }
         }
     }
 
     // Recording progress: polled lightly while the shutter is held.
     LaunchedEffect(recording) {
-        val active = recording ?: return@LaunchedEffect
+        if (recording == null) return@LaunchedEffect
         recordProgress = 0f
         recordSeconds = 0
         while (recording != null) {
-            val nanos = runCatching { active.stats.recordedDurationNanos }.getOrDefault(0L)
-            recordProgress = (nanos.toFloat() / (MAX_VIDEO_STATUS_MS * 1_000_000f)).coerceIn(0f, 1f)
-            recordSeconds = (nanos / 1_000_000_000L).toInt()
+            val elapsed = android.os.SystemClock.elapsedRealtime() - recordStartMs
+            recordProgress = (elapsed.toFloat() / MAX_VIDEO_STATUS_MS).coerceIn(0f, 1f)
+            recordSeconds = (elapsed / 1000).toInt()
             kotlinx.coroutines.delay(100)
         }
         recordProgress = 0f
@@ -222,16 +229,20 @@ fun StatusCameraCapture(
         }
         val file = File(captureDir(), "status_${System.currentTimeMillis()}.mp4")
         return try {
+            discardRecording = false
             video.output
                 .prepareRecording(context, FileOutputOptions.Builder(file).build())
                 .withAudioEnabled()
                 .start(ContextCompat.getMainExecutor(context)) { event ->
                     if (event is VideoRecordEvent.Finalize) {
-                        val cancelled = event.cause is CancellationException
+                        // A discarded clip (X/back while rolling) is deleted, never handed on.
+                        val discarded = discardRecording
+                        discardRecording = false
                         recording = null
                         saving = false
                         when {
-                            event.hasError() && !cancelled ->
+                            discarded -> runCatching { file.delete() }
+                            event.hasError() && event.cause !is CancellationException ->
                                 NcToaster.show("Couldn't record that video")
                             !event.hasError() -> {
                                 val uri = fileUri(file)
@@ -241,7 +252,11 @@ fun StatusCameraCapture(
                         }
                     }
                 }
-                .also { started -> recording = started; saving = true }
+                .also { started ->
+                    recording = started
+                    saving = true
+                    recordStartMs = android.os.SystemClock.elapsedRealtime()
+                }
         } catch (t: Throwable) {
             NcToaster.show("Couldn't start recording — try again")
             null
@@ -289,7 +304,8 @@ fun StatusCameraCapture(
                     .clip(CircleShape)
                     .background(Color(0x33000000))
                     .clickable {
-                        runCatching { recording?.cancel() }
+                        discardRecording = true
+                        runCatching { recording?.stop() }
                         onClose()
                     },
                 contentAlignment = Alignment.Center
