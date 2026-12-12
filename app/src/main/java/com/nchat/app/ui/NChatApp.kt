@@ -219,6 +219,11 @@ private fun HomeRoot() {
                     onOpenChat = { chat ->
                         navigator.push(NcScreen.Conversation(chat.id, chat.title))
                     },
+                    // A status reply opens that person's chat with the update quoted
+                    // above the composer — the WhatsApp way to answer a status.
+                    onReplyToStatus = { chat, quote ->
+                        navigator.push(NcScreen.Conversation(chat.id, chat.title, statusQuote = quote))
+                    },
                     onOpenSettings = { navigator.push(NcScreen.Settings) },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -230,6 +235,12 @@ private fun HomeRoot() {
                     modifier = Modifier.fillMaxSize(),
                     autoCallVideo = screen.autoCallVideo,
                     focusMessageId = screen.focusMessageId,
+                    statusQuote = screen.statusQuote,
+                    // Tapping a status quote in a message: home with that update opened.
+                    onOpenStatus = { statusId ->
+                        ServiceLocator.statusRepository.requestOpenStatus(statusId)
+                        navigator.selectTab(HomeTab.Status)
+                    },
                     onOpenBackup = { navigator.push(NcScreen.Backup) }
                 )
 

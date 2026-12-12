@@ -25,13 +25,26 @@ import kotlinx.serialization.json.put
  * a later build can add fields without breaking this one. The size of an
  * encoded payload is its content plus a few bytes, whatever the content is.
  */
-class E2eePayload(val type: Int, val body: String, replyTo: String? = null, attachment: String? = null) {
+class E2eePayload(
+    val type: Int,
+    val body: String,
+    replyTo: String? = null,
+    attachment: String? = null,
+    statusRef: String? = null,
+    statusType: String? = null
+) {
 
     /** The id of the message this one replies to. */
     val replyTo: String? = replyTo?.takeIf { it.isNotEmpty() }
 
     /** Where the file of this message is and the key to it: an encoded [E2eeAttachment.Pointer]. */
     val attachment: String? = attachment?.takeIf { it.isNotEmpty() }
+
+    /** The status this message quotes — its id, and [statusType] its kind (`text`/`image`/`video`). */
+    val statusRef: String? = statusRef?.takeIf { it.isNotEmpty() }
+
+    /** What the quote card says: `text`, `image` or `video`. */
+    val statusType: String? = statusType?.takeIf { it.isNotEmpty() }
 
     /** A message whose content is a file; [body] is then its caption. */
     val isAttachment: Boolean get() = type == PHOTO || type == VIDEO || type == VOICE || type == DOCUMENT
@@ -42,6 +55,8 @@ class E2eePayload(val type: Int, val body: String, replyTo: String? = null, atta
         if (body.isNotEmpty()) out.writeField(BODY, body)
         replyTo?.let { out.writeField(REPLY_TO, it) }
         attachment?.let { out.writeField(ATTACHMENT, it) }
+        statusRef?.let { out.writeField(STATUS_REF, it) }
+        statusType?.let { out.writeField(STATUS_TYPE, it) }
         return out.toByteArray()
     }
 
@@ -83,9 +98,12 @@ class E2eePayload(val type: Int, val body: String, replyTo: String? = null, atta
         private const val BODY = 1
         private const val REPLY_TO = 2
         private const val ATTACHMENT = 3
+        private const val STATUS_REF = 4
+        private const val STATUS_TYPE = 5
         private const val FIELD_HEADER_BYTES = 5
 
-        fun text(body: String, replyTo: String? = null) = E2eePayload(TEXT, body, replyTo)
+        fun text(body: String, replyTo: String? = null, statusRef: String? = null, statusType: String? = null) =
+            E2eePayload(TEXT, body, replyTo, statusRef = statusRef, statusType = statusType)
 
         /** Total: an authenticated plaintext always decodes; an unknown [type] is the reader's to handle. */
         fun decode(bytes: ByteArray): E2eePayload {
@@ -93,6 +111,8 @@ class E2eePayload(val type: Int, val body: String, replyTo: String? = null, atta
             var body = ""
             var replyTo: String? = null
             var attachment: String? = null
+            var statusRef: String? = null
+            var statusType: String? = null
             var at = 1
             while (at < bytes.size) {
                 if (bytes.size - at < FIELD_HEADER_BYTES) return E2eePayload(UNREADABLE, "")
@@ -105,10 +125,12 @@ class E2eePayload(val type: Int, val body: String, replyTo: String? = null, atta
                     BODY -> body = String(bytes, at, length, Charsets.UTF_8)
                     REPLY_TO -> replyTo = String(bytes, at, length, Charsets.UTF_8)
                     ATTACHMENT -> attachment = String(bytes, at, length, Charsets.UTF_8)
+                    STATUS_REF -> statusRef = String(bytes, at, length, Charsets.UTF_8)
+                    STATUS_TYPE -> statusType = String(bytes, at, length, Charsets.UTF_8)
                 }
                 at += length
             }
-            return E2eePayload(bytes[0].toInt() and 0xff, body, replyTo, attachment)
+            return E2eePayload(bytes[0].toInt() and 0xff, body, replyTo, attachment, statusRef, statusType)
         }
     }
 }
@@ -394,7 +416,14 @@ class E2eeArchive internal constructor(
             val key = (entry["k"] as? JsonPrimitive)?.content ?: return null
             val type = (entry["y"] as? JsonPrimitive)?.content?.toIntOrNull() ?: return null
             val body = (entry["t"] as? JsonPrimitive)?.content ?: return null
-            key to E2eePayload(type, body, (entry["r"] as? JsonPrimitive)?.content, (entry["a"] as? JsonPrimitive)?.content)
+            key to E2eePayload(
+                type,
+                body,
+                (entry["r"] as? JsonPrimitive)?.content,
+                (entry["a"] as? JsonPrimitive)?.content,
+                (entry["s"] as? JsonPrimitive)?.content,
+                (entry["st"] as? JsonPrimitive)?.content
+            )
         } catch (_: Exception) {
             // A torn or damaged line costs exactly one entry.
             null
@@ -409,6 +438,8 @@ class E2eeArchive internal constructor(
             put("t", payload.body)
             payload.replyTo?.let { put("r", it) }
             payload.attachment?.let { put("a", it) }
+            payload.statusRef?.let { put("s", it) }
+            payload.statusType?.let { put("st", it) }
         }.toString()
         return encodeBase64(box.seal(CONTEXT + chatId, entry.toByteArray(Charsets.UTF_8)))
     }

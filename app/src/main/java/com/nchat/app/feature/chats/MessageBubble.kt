@@ -147,6 +147,8 @@ fun MessageBubble(
     onSwipeReply: () -> Unit = {},
     /** Double tap drops the default quick reaction on the bubble. */
     onQuickReact: () -> Unit = {},
+    /** Tapping a status quote opens that status in the Status tab. */
+    onOpenStatus: (String) -> Unit = {},
     /** The message is in Starred messages; a small star rides next to the timestamp. */
     starred: Boolean = false,
     /** Selection mode is on: taps tick the bubble instead of opening the menu. */
@@ -351,9 +353,17 @@ fun MessageBubble(
                 )
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            // A reply whose target is outside the loaded page still says *that* it is a reply
-            // instead of silently looking like an ordinary message.
-            if (message.replyAuthor != null || message.replyToId != null) {
+            // A status quote carries its own card — the reference to the update itself,
+            // not a message quote. It wins over a plain reply: only one can be attached.
+            if (message.statusRef != null) {
+                StatusReplyQuote(
+                    type = message.statusType ?: "text",
+                    mine = mine,
+                    onClick = { onOpenStatus(message.statusRef) }
+                )
+            } else if (message.replyAuthor != null || message.replyToId != null) {
+                // A reply whose target is outside the loaded page still says *that* it is a reply
+                // instead of silently looking like an ordinary message.
                 ReplyQuote(
                     author = message.replyAuthor ?: "Replied message",
                     text = message.replyText.orEmpty(),
@@ -708,6 +718,54 @@ private fun ReplyQuote(author: String, text: String, mine: Boolean) {
             )
             Text(
                 text = text,
+                fontSize = 12.sp,
+                color = if (mine) Color(0xCCFFFFFF) else NcTheme.extra.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * The quote card for a reply to somebody's status: it names the kind of update
+ * ("Photo status") and carries its id, so a tap opens that exact update again —
+ * WhatsApp's status reply, with only the reference travelling through the message.
+ */
+@Composable
+private fun StatusReplyQuote(type: String, mine: Boolean, onClick: () -> Unit) {
+    val label = when (type) {
+        "image", "photo" -> "Photo status"
+        "video" -> "Video status"
+        else -> "Text status"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (mine) Color(0x33FFFFFF) else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
+            )
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(28.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(if (mine) Color.White else MaterialTheme.colorScheme.primary)
+        )
+        Column(modifier = Modifier.padding(start = 8.dp)) {
+            Text(
+                text = "Status",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (mine) Color.White else MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = label,
                 fontSize = 12.sp,
                 color = if (mine) Color(0xCCFFFFFF) else NcTheme.extra.textTertiary,
                 maxLines = 1,

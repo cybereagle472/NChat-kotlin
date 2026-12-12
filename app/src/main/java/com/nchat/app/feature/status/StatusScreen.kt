@@ -1,9 +1,18 @@
 package com.nchat.app.feature.status
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.nchat.app.core.util.UserMessages // sanitizes toasts — see NoServerUrlLeakTest
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -18,7 +27,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -41,12 +49,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -57,6 +62,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,10 +72,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -78,7 +86,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.designsystem.NcGlassRow
 import com.nchat.app.core.designsystem.NcSpace
@@ -102,15 +109,15 @@ import kotlinx.coroutines.withContext
  *
  * A status is a person, not a post: WhatsApp draws one ring per contact and steps through that
  * contact's updates in the viewer. The rows are runs — newest first, unseen before seen, each one
- * saying how many updates it holds and how long they have left.
+ * saying how many updates it holds.
  *
  * Composing is its own set of screens — a text editor, a media editor and a preview, each pushed
- * separately, never one mixed composer.
+ * separately, never one mixed composer — reached from the floating action button: one plus that
+ * opens a small speed dial of Text, Camera and Gallery, and closes again on a tap outside.
  *
  * A viewer list belongs to one update — “who saw my text” and “who saw my photo” are different
- * answers — so the eye on your own row opens “Status views”: every update of yours with its own
- * count, and each line opens that update's own list (`GET /status/:id/views`). The viewer shows
- * the same eye on each update while you watch your own run.
+ * answers — so the eye lives inside the viewer, on each update as it plays
+ * (`GET /status/:id/views`), not on the list row.
  */
 @Composable
 fun StatusScreen(
@@ -129,6 +136,12 @@ fun StatusScreen(
     /** Opens a chat with the author so the reply is a real message. */
     onReplyToAuthor: (StatusUpdate) -> Unit = {},
     onMarkViewed: (String) -> Unit = {},
+    /** Tells home whether a status is being viewed, so the tab bar can get out of the way. */
+    onViewingChange: (Boolean) -> Unit = {},
+    /** A specific update to open — its quote was tapped in a chat. */
+    pendingStatusId: String? = null,
+    /** Reports the pending open consumed (opened, or gone from the list). */
+    onPendingStatusOpened: () -> Unit = {},
     friends: List<Friend> = emptyList(),
     modifier: Modifier = Modifier
 ) {
@@ -138,23 +151,47 @@ fun StatusScreen(
 
     var viewing by remember { mutableStateOf<List<StatusUpdate>?>(null) }
     var startIndex by remember { mutableStateOf(0) }
-    /** The “Status views” sheet: one line per update of mine, each with its own viewers. */
-    var showMyViews by remember { mutableStateOf(false) }
-    var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
-    var viewers by remember { mutableStateOf<List<StatusViewer>>(emptyList()) }
+    val isViewing = viewing != null
+    // A viewing status is a full-screen state: the system back closes it (never
+    // the app), and home hides the tab bar for as long as it is open.
+    BackHandler(enabled = isViewing) { viewing = null }
+    LaunchedEffect(isViewing) { onViewingChange(isViewing) }
+    DisposableEffect(Unit) { onDispose { onViewingChange(false) } }
+    // The compose speed-dial FAB — the one entry point for posting, now that
+    // the button row is gone. Its handler composes after the viewer's, so back
+    // closes the open dial first and only then the viewer.
+    var fabOpen by remember { mutableStateOf(false) }
+    BackHandler(enabled = fabOpen) { fabOpen = false }
     var menuFor by remember { mutableStateOf<StatusRun?>(null) }
 
-    LaunchedEffect(viewersFor) {
-        val target = viewersFor ?: return@LaunchedEffect
-        viewers = loadViewers(target.id)
+    // A key can land while this run is on screen — the author's hand-off
+    // finishes just after the row arrives. Fold the freshest decrypted copy of
+    // each update into the open run, so a status posted seconds ago fills in
+    // live instead of staying blank until it is reopened. If any update of the
+    // run is gone from the list (deleted), the run is over.
+    LaunchedEffect(statuses) {
+        val snapshot = viewing ?: return@LaunchedEffect
+        val fresh = snapshot.map { item -> statuses.firstOrNull { it.id == item.id } }
+        viewing = if (fresh.any { it == null }) null else fresh.filterNotNull()
     }
 
     fun openRun(items: List<StatusUpdate>) {
         val ordered = items.sortedBy { it.timestamp }
         if (ordered.isEmpty()) return
+        fabOpen = false
         // Always start at the first update this device has not seen, the way WhatsApp does.
         startIndex = ordered.indexOfFirst { !it.viewed }.takeIf { it >= 0 } ?: 0
         viewing = ordered
+    }
+
+    // A quote tapped in a chat opens that exact update: find its run and start it.
+    // While the list is still empty (first load) the request waits for the next pass
+    // instead of being spent on an empty feed.
+    LaunchedEffect(pendingStatusId, statuses) {
+        val target = pendingStatusId ?: return@LaunchedEffect
+        val run = runs.firstOrNull { candidate -> candidate.items.any { it.id == target } }
+        if (run != null) openRun(run.items)
+        if (run != null || statuses.isNotEmpty()) onPendingStatusOpened()
     }
 
     /** The separate text editor: its draft lives in the session, not in this screen. */
@@ -188,25 +225,8 @@ fun StatusScreen(
                         items = mine,
                         avatarUrl = mine.lastOrNull()?.avatarUrl ?: myAvatarUrl,
                         onOpen = { if (mine.isEmpty()) openTextComposer() else openRun(mine) },
-                        onAdd = { openTextComposer() },
-                        // The eye opens “Status views”: one line per update, because a viewer
-                        // list belongs to one update — text, photo and video are separate.
-                        onViewers = { if (mine.isNotEmpty()) showMyViews = true }
+                        onAdd = { openTextComposer() }
                     )
-                }
-
-                // Reference nchat-friends: 3 quick create buttons below My Status (Text/Photo/Video)
-                item(key = "create-actions") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = NcSpace.xs),
-                        horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
-                    ) {
-                        StatusQuickAction(icon = Icons.Rounded.Edit, label = "Text", onClick = { openTextComposer() }, modifier = Modifier.weight(1f))
-                        StatusQuickAction(icon = Icons.Rounded.Image, label = "Photo", onClick = { openMediaComposer("camera") }, modifier = Modifier.weight(1f))
-                        StatusQuickAction(icon = Icons.Rounded.Videocam, label = "Video", onClick = { openMediaComposer("gallery") }, modifier = Modifier.weight(1f))
-                    }
                 }
 
                 item(key = "recent-header") {
@@ -245,6 +265,105 @@ fun StatusScreen(
             }
         }
 
+        // ------------------------------------------------------------ the FAB
+        // Tap-away scrim for the speed dial: tapping anywhere outside closes it.
+        if (fabOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { fabOpen = false }
+            )
+        }
+
+        // Speed dial: three small, aligned options stacked over the FAB — Text,
+        // Camera and Gallery — staggered in and out, each one tapping straight
+        // into its editor.
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = NcSpace.md, bottom = NcSpace.md),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val fabOptions = listOf(
+                Triple("Text", Icons.Rounded.Edit) { fabOpen = false; openTextComposer() },
+                Triple("Camera", Icons.Rounded.CameraAlt) { fabOpen = false; openMediaComposer("camera") },
+                Triple("Gallery", Icons.Rounded.Collections) { fabOpen = false; openMediaComposer("gallery") }
+            )
+            fabOptions.forEachIndexed { index, (label, icon, action) ->
+                val stagger = (fabOptions.size - 1 - index) * 40
+                AnimatedVisibility(
+                    visible = fabOpen,
+                    enter = slideInVertically(tween(180, delayMillis = stagger)) { it / 2 } +
+                        fadeIn(tween(150, delayMillis = stagger)),
+                    exit = slideOutVertically(tween(140, delayMillis = index * 30)) { it / 2 } +
+                        fadeOut(tween(120, delayMillis = index * 30))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = action)
+                            .padding(start = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xE6111827))
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(NcTheme.extra.brandGradient)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = label,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // The FAB itself: a plus that turns into an × while the dial is open.
+            val rotation = animateFloatAsState(
+                targetValue = if (fabOpen) 45f else 0f,
+                animationSpec = tween(200),
+                label = "statusFabRotation"
+            )
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .shadow(8.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(NcTheme.extra.brandGradient))
+                    .clickable { fabOpen = !fabOpen }
+                    .graphicsLayer { rotationZ = rotation.value },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = if (fabOpen) "Close" else "New status",
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+
         // One viewer for one person's run: closing it returns to the list, never to the next
         // person — matching the rows, which are per person.
         viewing?.let { items ->
@@ -260,10 +379,6 @@ fun StatusScreen(
                 onReply = { status ->
                     viewing = null
                     onReplyToAuthor(status)
-                },
-                onAddUpdate = {
-                    viewing = null
-                    openTextComposer()
                 },
                 // The viewer's eye button asks this per update — text, photo and video each
                 // get their own list, straight from `GET /status/:id/views`.
@@ -311,148 +426,6 @@ fun StatusScreen(
         )
     }
 
-    // “Status views”: my updates, newest first, each with its own count and viewer list.
-    if (showMyViews) {
-        MyStatusViewsSheet(
-            mine = mine,
-            onDismiss = { showMyViews = false },
-            onPick = { update ->
-                viewersFor = update
-                showMyViews = false
-            }
-        )
-    }
-
-    // Who saw the update picked above — the server keeps these per status id.
-    viewersFor?.let { status ->
-        StatusViewersDialog(
-            count = viewers.size.takeIf { it > 0 } ?: status.viewCount,
-            viewers = viewers,
-            onDismiss = { viewersFor = null }
-        )
-    }
-}
-
-/**
- * “Status views” — my updates, newest first, each with who saw that one.
- *
- * This is the answer to the question the old eye chip could not answer: with three updates up,
- * seeing “7” told you nothing about which update those seven people had watched. Every line
- * here is one update — its kind, its remaining time, its own count — and opens that update's
- * own viewer list (`GET /status/:id/views`).
- */
-@Composable
-private fun MyStatusViewsSheet(
-    mine: List<StatusUpdate>,
-    onDismiss: () -> Unit,
-    onPick: (StatusUpdate) -> Unit
-) {
-    val extra = NcTheme.extra
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(extra.surfaceElevated)
-                .padding(NcSpace.lg)
-        ) {
-            Text(
-                text = "Status views",
-                style = MaterialTheme.typography.titleMedium,
-                color = extra.textPrimary
-            )
-            Text(
-                text = "Tap an update to see who watched it.",
-                style = MaterialTheme.typography.bodySmall,
-                color = extra.textTertiary,
-                modifier = Modifier.padding(bottom = NcSpace.sm)
-            )
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 380.dp),
-                verticalArrangement = Arrangement.spacedBy(NcSpace.xxs)
-            ) {
-                items(items = mine.sortedByDescending { it.timestamp }, key = { it.id }) { update ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onPick(update) }
-                            .padding(vertical = NcSpace.sm, horizontal = NcSpace.xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(NcSpace.md)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = when (update.contentType) {
-                                    "video" -> Icons.Rounded.Videocam
-                                    "image", "photo" -> Icons.Rounded.Image
-                                    else -> Icons.Rounded.Edit
-                                },
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = when (update.contentType) {
-                                    "video" -> "Video"
-                                    "image", "photo" -> "Photo"
-                                    else -> update.caption.take(40).ifBlank { "Text" }
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = extra.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = buildString {
-                                    append(TimeFormat.shortAgo(update.timestamp))
-                                    remainingLabel(update.expiresAt)?.let { append(" · ").append(it) }
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = extra.textTertiary
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Visibility,
-                                contentDescription = null,
-                                tint = extra.textMuted,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = update.viewCount.toString(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = extra.textSecondary
-                            )
-                        }
-                    }
-                }
-            }
-            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                Text("Close", color = extra.textSecondary)
-            }
-        }
-    }
-}
-
-/** Reference nchat-friends quick action: Text/Photo/Video - violet-100 style */
-@Composable
-private fun StatusQuickAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier = modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
-        Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-        Text(text = label, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    }
 }
 
 // --------------------------------------------------------------------- rows
@@ -488,11 +461,9 @@ private fun MyStatusRow(
     items: List<StatusUpdate>,
     avatarUrl: String?,
     onOpen: () -> Unit,
-    onAdd: () -> Unit,
-    onViewers: (StatusUpdate) -> Unit
+    onAdd: () -> Unit
 ) {
     val extra = NcTheme.extra
-    val newest = items.lastOrNull()
     NcGlassRow(onClick = onOpen) {
         Box(contentAlignment = Alignment.Center) {
             NcAvatar(
@@ -538,9 +509,7 @@ private fun MyStatusRow(
                 text = if (items.isEmpty()) {
                     "Tap to add status update"
                 } else {
-                    val left = remainingLabel(newest?.expiresAt ?: 0L)
-                    "${items.size} update${if (items.size == 1) "" else "s"}" +
-                        if (left != null) " · $left" else ""
+                    "${items.size} update${if (items.size == 1) "" else "s"}"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = extra.textTertiary,
@@ -548,28 +517,8 @@ private fun MyStatusRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (newest != null) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onViewers(newest) }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Visibility,
-                    contentDescription = "Who saw each update",
-                    tint = extra.textMuted,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = newest.viewCount.toString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = extra.textMuted
-                )
-            }
-        }
+        // No eye/count chip here: who saw an update is answered per update, from
+        // inside the viewer — the same place WhatsApp answers it.
     }
 }
 
@@ -675,16 +624,27 @@ private fun EmptyUpdates() {
 internal fun StatusViewersDialog(
     count: Int,
     viewers: List<StatusViewer>,
+    /** True while the names are still being fetched — never the empty-state copy. */
+    loading: Boolean = false,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (count > 0) "Viewed by $count" else "No views yet") },
         text = {
-            if (viewers.isEmpty()) {
+            if (loading) {
+                // The wait is a spinner, not a scary sentence: names replace it
+                // the moment they exist (warm cache answers on the spot).
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = NcSpace.md),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = Color(0xFF7C3AED), strokeWidth = 2.5.dp)
+                }
+            } else if (viewers.isEmpty()) {
                 Text(
                     text = if (count > 0) {
-                        "The server counted views but returned no names."
+                        "No names to show for these views."
                     } else {
                         "Nobody has opened this status yet."
                     },

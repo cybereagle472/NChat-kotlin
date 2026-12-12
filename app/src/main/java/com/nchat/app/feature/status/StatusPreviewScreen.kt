@@ -106,7 +106,8 @@ fun StatusPreviewScreen(
                     fileName = media.fileName,
                     durationMs = media.durationMs,
                     thumbnailBytes = media.thumbnailBytes,
-                    clientId = session.mediaClientIds.getOrElse(index) { "" }
+                    clientId = session.mediaClientIds.getOrElse(index) { "" },
+                    muted = media.muted
                 )
             }
             repo.createMediaBatch(items, session.privacy, session.audienceIds.toList())
@@ -178,28 +179,35 @@ fun StatusPreviewScreen(
                 .padding(horizontal = com.nchat.app.core.designsystem.NcSpace.lg, vertical = com.nchat.app.core.designsystem.NcSpace.md)
         ) {
             if (isBusy) {
-                val progress = (postState as StatusPost.Busy).progress
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Posting your status…", color = Color(0xCCFFFFFF), fontSize = 12.sp)
-                    if (progress != null) Text("${(progress * 100).toInt()}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(modifier = Modifier.height(com.nchat.app.core.designsystem.NcSpace.xs))
-                if (progress != null) {
-                    LinearProgressIndicator(
-                        progress = { progress.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                        color = com.nchat.app.core.designsystem.NcTheme.extra.brandGradient[1],
-                        trackColor = Color(0x33FFFFFF)
-                    )
+                if (isMediaFlow) {
+                    // A real upload gets a real bar — its bytes are travelling.
+                    val progress = (postState as StatusPost.Busy).progress
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Posting your status…", color = Color(0xCCFFFFFF), fontSize = 12.sp)
+                        if (progress != null) Text("${(progress * 100).toInt()}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(modifier = Modifier.height(com.nchat.app.core.designsystem.NcSpace.xs))
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                            color = com.nchat.app.core.designsystem.NcTheme.extra.brandGradient[1],
+                            trackColor = Color(0x33FFFFFF)
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                            color = com.nchat.app.core.designsystem.NcTheme.extra.brandGradient[1],
+                            trackColor = Color(0x33FFFFFF)
+                        )
+                    }
                 } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                        color = com.nchat.app.core.designsystem.NcTheme.extra.brandGradient[1],
-                        trackColor = Color(0x33FFFFFF)
-                    )
+                    // Text is one request and lands in milliseconds: a quiet
+                    // "Posting…" is the whole ceremony — no progress bar.
+                    Text("Posting…", color = Color(0xCCFFFFFF), fontSize = 12.sp)
                 }
             }
             if (failure != null) {
@@ -301,7 +309,14 @@ private fun MediaStory(session: StatusComposeSession, modifier: Modifier = Modif
             val item = media[page]
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 when {
-                    item.isVideo && item.sourceUri != null -> StatusPreviewVideo(uri = item.sourceUri!!, durationMs = item.durationMs, onTrim = null)
+                    item.isVideo && item.sourceUri != null -> StatusPreviewVideo(
+                        uri = item.sourceUri!!,
+                        durationMs = item.durationMs,
+                        onTrim = null,
+                        muted = item.muted,
+                        // The choice lives on the pick, so the upload can carry it.
+                        onMutedChange = { mutedNow -> media[page] = item.copy(muted = mutedNow) }
+                    )
                     item.preview != null -> Image(
                         bitmap = item.preview!!,
                         contentDescription = null,

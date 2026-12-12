@@ -280,6 +280,9 @@ class NChatApi(private val client: ApiClient) {
         viewOnce: Boolean = false,
         /** For a sealed message (`type = "e2ee"`): the identity key its envelope was sealed for. */
         recipientIdentityKey: String? = null,
+        /** A quoted status: its id (`status_ref`) and kind (`status_type`) — see Message.statusRef. */
+        statusRef: String? = null,
+        statusType: String? = null,
     ): MessageEnvelope = decode(
         client.post(
             "/messages",
@@ -291,6 +294,8 @@ class NChatApi(private val client: ApiClient) {
                 if (recipientIdentityKey != null) put("recipient_identity_key", recipientIdentityKey)
                 if (clientMessageId != null) put("client_message_id", clientMessageId)
                 if (replyTo != null) put("reply_to", replyTo)
+                if (statusRef != null) put("status_ref", statusRef)
+                if (statusType != null) put("status_type", statusType)
                 if (mediaUrl != null) put("media_url", mediaUrl)
                 if (thumbnailUrl != null) put("thumbnail_url", thumbnailUrl)
                 if (duration != null) put("duration", duration)

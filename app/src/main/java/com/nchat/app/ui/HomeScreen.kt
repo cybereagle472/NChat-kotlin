@@ -6,7 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +48,7 @@ import kotlinx.coroutines.delay
 import com.nchat.app.data.model.Chat
 import com.nchat.app.data.model.Friend
 import com.nchat.app.data.model.FriendRelation
+import com.nchat.app.data.model.StatusQuote
 import com.nchat.app.feature.chats.ChatsScreen
 import com.nchat.app.feature.chats.ChatsViewModel
 import com.nchat.app.feature.discover.DiscoverScreen
@@ -80,6 +83,8 @@ private fun ReconnectPill(label: String, modifier: Modifier = Modifier) {
 fun HomeScreen(
     navigator: NcNavigator,
     onOpenChat: (Chat) -> Unit,
+    /** Replying to a status: opens that person's chat with the update quoted. */
+    onReplyToStatus: (Chat, StatusQuote) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -90,6 +95,8 @@ fun HomeScreen(
     val groups by ServiceLocator.chatRepository.groups.collectAsStateWithLifecycle()
     val groupEncryptedSince by ServiceLocator.chatRepository.groupEncryptedSince.collectAsStateWithLifecycle()
     val statuses by ServiceLocator.statusRepository.statuses.collectAsStateWithLifecycle()
+    // A chat asked for one specific update to open (its quote was tapped in a message).
+    val pendingStatusId by ServiceLocator.statusRepository.pendingOpenStatusId.collectAsStateWithLifecycle()
     val calls by ServiceLocator.callRepository.history.collectAsStateWithLifecycle()
     val friendGraph by ServiceLocator.friendRepository.friends.collectAsStateWithLifecycle()
     val blockedIds by ServiceLocator.friendRepository.blockedIds.collectAsStateWithLifecycle()
@@ -199,6 +206,9 @@ fun HomeScreen(
     val groupsListState = rememberLazyListState()
     val discoverListState = rememberLazyListState()
     val historyListState = rememberLazyListState()
+    // While a status is being viewed the screen is the status: the tab bar steps
+    // aside the way it does behind any pushed screen, and comes back on close.
+    var statusViewerOpen by remember { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
         NcBackdrop(modifier = Modifier.fillMaxSize()) {
@@ -232,16 +242,26 @@ fun HomeScreen(
                         onUnmuteAuthor = { ServiceLocator.statusRepository.unmute(it) },
                         loadViewers = { id -> ServiceLocator.statusRepository.viewers(id) },
                         onMarkViewed = { id -> ServiceLocator.statusRepository.markViewed(id) },
+                        onViewingChange = { statusViewerOpen = it },
                         onReplyToAuthor = { status ->
-                            // A status reply is a normal direct message: open that person's chat.
-                            onOpenChat(
-                                ServiceLocator.chatRepository.openChat(
-                                    personId = status.authorId,
-                                    title = status.authorName,
-                                    isOnline = false
+                            // A status reply is a normal direct message with the update
+                            // quoted above the composer — WhatsApp's status reply.
+                            val chat = ServiceLocator.chatRepository.openChat(
+                                personId = status.authorId,
+                                title = status.authorName,
+                                isOnline = false
+                            )
+                            onReplyToStatus(
+                                chat,
+                                StatusQuote(
+                                    statusId = status.id,
+                                    type = status.contentType,
+                                    authorName = status.authorName
                                 )
                             )
-                        }
+                        },
+                        pendingStatusId = pendingStatusId,
+                        onPendingStatusOpened = { ServiceLocator.statusRepository.clearPendingOpenStatus() }
                     )
 
                     HomeTab.Groups -> GroupsScreen(
@@ -348,10 +368,16 @@ fun HomeScreen(
                 }
             }
 
-            NcBottomBar(
-                selected = navigator.tab,
-                onSelect = navigator::selectTab
-            )
+            AnimatedVisibility(
+                visible = !statusViewerOpen,
+                enter = slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(150))
+            ) {
+                NcBottomBar(
+                    selected = navigator.tab,
+                    onSelect = navigator::selectTab
+                )
+            }
         }
         }
 

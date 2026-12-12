@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -63,7 +62,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.nchat.app.core.designsystem.NcSpace
 import com.nchat.app.core.designsystem.NcTheme
@@ -79,9 +77,10 @@ import kotlinx.coroutines.withContext
  * The picks live in [StatusComposeSession] so this editor and the preview are
  * separate screens: change the caption, swap an item, trim a video, then Next
  * for the full-screen preview. Close discards (with a confirm once there is
- * something to lose); the system back keeps the picks. Camera permission is
- * requested with the action that was actually asked for, videos are re-encoded
- * like single picks, and Retake returns to whichever recorder was last used.
+ * something to lose); the system back keeps the picks. Capture goes through the
+ * one in-app camera ([StatusCameraCapture]: tap for photo, hold to record video)
+ * after the camera permission is granted, videos are re-encoded like single
+ * picks, and Retake reopens that camera.
  */
 @Composable
 fun StatusMediaComposeScreen(
@@ -103,14 +102,10 @@ fun StatusMediaComposeScreen(
     var mediaSourceUri by remember { mutableStateOf<Uri?>(null) }
     var showAudiencePicker by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
-    var hasCameraPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-        )
-    }
-    /** The capture that is waiting on the permission answer (photo or video). */
-    var pendingCameraAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    /** The one in-app camera (photo tap / video hold) over this screen. */
+    var showCamera by remember { mutableStateOf(false) }
+    /** One picker at a time: rapid taps must not stack gallery activities. */
+    var galleryLaunching by remember { mutableStateOf(false) }
 
     val current = session.current
 
@@ -194,28 +189,14 @@ fun StatusMediaComposeScreen(
 
     // ----------------------------------------------------------------- launchers
 
-    var cameraTarget by remember { mutableStateOf<Uri?>(null) }
-    var videoTarget by remember { mutableStateOf<Uri?>(null) }
-
-    val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
-        val uri = cameraTarget
-        if (captured && uri != null) prepare(uri) else NcToaster.show("No photo taken")
-    }
-    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { captured ->
-        val uri = videoTarget
-        if (captured && uri != null) prepare(uri) else NcToaster.show("No video taken")
-    }
-    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        hasCameraPermission = granted
-        val action = pendingCameraAction
-        pendingCameraAction = null
-        if (granted && action != null) action()
-        else if (!granted) NcToaster.show("Camera permission is needed to take a photo or video")
-    }
+    // Native asks the first time each feature is tried — and the Settings recovery
+    // when a permission was refused for good (see core/permission/NcPermissions.kt).
+    val permissionRequester = com.nchat.app.core.permission.rememberPermissionRequester()
 
     val galleryMultiPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = 7)
     ) { uris ->
+        galleryLaunching = false
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         galleryPicking = true
         scope.launch {
@@ -237,38 +218,27 @@ fun StatusMediaComposeScreen(
         }
     }
 
-    fun takePhoto() {
-        val directory = java.io.File(context.cacheDir, "captures").apply { mkdirs() }
-        val target = java.io.File(directory, "status_${System.currentTimeMillis()}.jpg")
-        val uri = runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target) }.getOrNull()
-        if (uri == null) { NcToaster.show("The camera is not available on this device"); return }
-        cameraTarget = uri
-        session.lastCameraVideo = false
-        runCatching { cameraCapture.launch(uri) }.onFailure { NcToaster.show("The camera is not available on this device") }
-    }
-
-    fun takeVideo() {
-        val directory = java.io.File(context.cacheDir, "captures").apply { mkdirs() }
-        val target = java.io.File(directory, "status_${System.currentTimeMillis()}.mp4")
-        val uri = runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target) }.getOrNull()
-        if (uri == null) { NcToaster.show("Video capture not available"); return }
-        videoTarget = uri
-        session.lastCameraVideo = true
-        runCatching { videoCapture.launch(uri) }.onFailure { NcToaster.show("Video capture not available") }
-    }
-
-    /** Ask for the camera, remembering which capture was asked for (fix: not always photo). */
+    /**
+     * First tap on Camera asks the system for the camera (the capture waits for the
+     * answer); a camera switched off for good gets the Settings dialog instead of a
+     * prompt that would never appear again.
+     */
     fun withCameraPermission(action: () -> Unit) {
-        if (hasCameraPermission) { action(); return }
-        pendingCameraAction = action
-        cameraPermission.launch(android.Manifest.permission.CAMERA)
+        permissionRequester(android.Manifest.permission.CAMERA, "Camera", "take status photos and videos", action)
     }
 
     /** Ordered multi-pick — every item goes through the same prepare rules. */
     fun launchGalleryMulti() {
+        // Single-flight: while a picker is open (or its files are still preparing) further
+        // taps are ignored, so a double-tap can never stack two galleries.
+        if (galleryLaunching || galleryPicking) return
+        galleryLaunching = true
         runCatching {
             galleryMultiPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-        }.onFailure { NcToaster.show("Gallery not available") }
+        }.onFailure {
+            galleryLaunching = false
+            NcToaster.show("Gallery not available")
+        }
     }
 
     // Auto-open the picker when the gallery entry is used and nothing is picked yet.
@@ -283,6 +253,7 @@ fun StatusMediaComposeScreen(
 
     // ------------------------------------------------------------------- layout
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -354,27 +325,17 @@ fun StatusMediaComposeScreen(
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (!hasCameraPermission) {
-                            Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = Color(0x99FFFFFF), modifier = Modifier.size(48.dp))
-                            Text("Camera permission needed", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-                            Text("Tap Allow to capture photo or video", color = Color(0x99FFFFFF), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 14.dp)
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(Brush.linearGradient(NcTheme.extra.brandGradient))
-                                    .clickable { withCameraPermission { takePhoto() } }
-                                    .padding(horizontal = 18.dp, vertical = 10.dp)
-                            ) { Text("Allow camera", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-                        } else {
-                            Icon(Icons.Rounded.Collections, contentDescription = null, tint = Color(0x99FFFFFF), modifier = Modifier.size(48.dp))
-                            Text("Capture or choose your media", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-                            Text("Photos, videos or mixed — up to 7 in order · video 18s max", color = Color(0x99FFFFFF), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                            Row(modifier = Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                MediaEntryButton(Icons.Rounded.CameraAlt, "Photo") { withCameraPermission { takePhoto() } }
-                                MediaEntryButton(Icons.Rounded.Videocam, "Video") { withCameraPermission { takeVideo() } }
-                                MediaEntryButton(Icons.Rounded.Collections, "Gallery") { launchGalleryMulti() }
-                            }
+                        // Both entries are always here: the system camera prompt fires only
+                        // when Camera is actually tapped (WhatsApp's timing), and Gallery
+                        // never waits on a camera permission it does not need.
+                        Icon(Icons.Rounded.Collections, contentDescription = null, tint = Color(0x99FFFFFF), modifier = Modifier.size(48.dp))
+                        Text("Capture or choose your media", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+                        Text("Photos, videos or mixed — up to 7 in order · video 18s max", color = Color(0x99FFFFFF), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                        Row(modifier = Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // One camera for both shot types — tap for photo, hold to record
+                            // video in the same viewfinder, WhatsApp's way. No second entry.
+                            MediaEntryButton(Icons.Rounded.CameraAlt, "Camera") { withCameraPermission { showCamera = true } }
+                            MediaEntryButton(Icons.Rounded.Collections, "Gallery") { launchGalleryMulti() }
                         }
                     }
                 } else {
@@ -387,7 +348,9 @@ fun StatusMediaComposeScreen(
                                 showVideoEditor = true
                                 pendingTrimDuration = picked.durationMs
                                 mediaSourceUri = picked.sourceUri
-                            }
+                            },
+                            muted = picked.muted,
+                            onMutedChange = { mutedNow -> replaceCurrent(picked.copy(muted = mutedNow)) }
                         )
                     } else if (picked.preview != null) {
                         Image(
@@ -571,38 +534,29 @@ fun StatusMediaComposeScreen(
                 )
             }
 
-            // Action row: capture, gallery, retake, remove-all
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ComposerAction(icon = Icons.Rounded.CameraAlt, label = "Photo", enabled = !preparing && !galleryPicking, onClick = { withCameraPermission { takePhoto() } })
-                ComposerAction(icon = Icons.Rounded.Videocam, label = "Video ≤18s", enabled = !preparing && !galleryPicking, onClick = { withCameraPermission { takeVideo() } })
-                ComposerAction(
-                    icon = Icons.Rounded.Collections,
-                    label = if (session.media.isEmpty()) "Pick up to 7" else "Change",
-                    enabled = !preparing && !galleryPicking,
-                    onClick = { launchGalleryMulti() }
-                )
-                if (current != null && session.lastCameraVideo) {
-                    ComposerAction(icon = Icons.Rounded.Refresh, label = "Retake", enabled = !preparing, onClick = {
-                        session.removeMediaAt(session.currentIndex)
-                        // Retake goes back to whichever recorder was last used, not always photo.
-                        withCameraPermission { if (session.lastCameraVideo) takeVideo() else takePhoto() }
-                    })
-                }
-                if (session.media.isNotEmpty()) {
-                    ComposerAction(icon = Icons.Rounded.DeleteOutline, label = "Remove all", enabled = !preparing, onClick = { session.discardMedia() })
+            // Retake / Remove-all only. The capture entries (Camera, Gallery) live in the
+            // empty state above and are never duplicated down here — and the hint line is
+            // gone with them: the subtitle already says what the rules are.
+            val showRetake = current != null && session.lastCameraVideo
+            val showRemoveAll = session.media.isNotEmpty()
+            if (showRetake || showRemoveAll) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showRetake) {
+                        ComposerAction(icon = Icons.Rounded.Refresh, label = "Retake", enabled = !preparing, onClick = {
+                            session.removeMediaAt(session.currentIndex)
+                            // Retake reopens the one camera — it shoots photos and video alike.
+                            withCameraPermission { showCamera = true }
+                        })
+                    }
+                    if (showRemoveAll) {
+                        ComposerAction(icon = Icons.Rounded.DeleteOutline, label = "Remove all", enabled = !preparing, onClick = { session.discardMedia() })
+                    }
                 }
             }
-            Text(
-                "Photo · Video max 18s · retake before Next",
-                color = Color(0x66FFFFFF),
-                fontSize = 10.sp,
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                textAlign = TextAlign.Center
-            )
 
             if (preparing || galleryPicking) {
                 Row(
@@ -685,6 +639,21 @@ fun StatusMediaComposeScreen(
                 }
             )
         }
+    }
+
+    // The one camera — fullscreen over everything, closed by back or its X, handing
+    // each capture to the same prepare pipeline the system-intent shots used.
+    if (showCamera) {
+        androidx.activity.compose.BackHandler { showCamera = false }
+        StatusCameraCapture(
+            onClose = { showCamera = false },
+            onCaptured = { uri, isVideo ->
+                session.lastCameraVideo = isVideo
+                showCamera = false
+                prepare(uri)
+            }
+        )
+    }
     }
 }
 

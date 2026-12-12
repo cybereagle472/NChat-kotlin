@@ -25,14 +25,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -103,8 +100,9 @@ private const val STATUS_DURATION_MS = 5_000
  * advances while the clip is playing, like WhatsApp. (It used to download the whole clip
  * first, which on a slow connection meant a long spinner before anything played.)
  *
- * Sound is on by default and can be muted with the speaker button; muting is remembered for the
- * whole session, because a status is watched in a row and nobody wants to mute five clips.
+ * The clip's own audio plays as it arrives; there is no mute control here. An author who wants
+ * a silent status mutes it while composing, and that upload carries no audio at all — muting
+ * belongs to the person posting (WhatsApp's rule), not to whoever watches.
  *
  * Watching your **own** status shows an eye with that segment's view count (bottom-left,
  * WhatsApp-style): each update — text, photo or video — lists who saw *it*, via [loadViewers].
@@ -118,8 +116,6 @@ fun StatusViewer(
     onDelete: (StatusUpdate) -> Unit = {},
     /** Replying to somebody's status opens your chat with them — the message is a normal one. */
     onReply: (StatusUpdate) -> Unit = {},
-    /** Add another status from inside own viewer (spec C). */
-    onAddUpdate: () -> Unit = {},
     /** Who watched one of my updates, by its own id (`GET /status/:id/views`). */
     loadViewers: suspend (String) -> List<com.nchat.app.data.model.StatusViewer> = { emptyList() }
 ) {
@@ -132,7 +128,6 @@ fun StatusViewer(
     val progress = remember { Animatable(0f) }
     var paused by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
-    var muted by remember { mutableStateOf(false) }
     val dismissThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.toPx() }
     val current = statuses.getOrNull(index) ?: return
     /** Video segments take their progress from the player, not from the timer. */
@@ -142,9 +137,17 @@ fun StatusViewer(
 
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var viewers by remember { mutableStateOf<List<com.nchat.app.data.model.StatusViewer>>(emptyList()) }
+    var viewersLoading by remember { mutableStateOf(false) }
     LaunchedEffect(viewersFor) {
         val target = viewersFor ?: return@LaunchedEffect
+        // Never another segment's names, and never the empty-list-with-count
+        // fallback while the real list is still on its way: show a spinner for
+        // the wait, the names the instant they exist (the repository answers
+        // from its warm cache without a round trip).
+        viewers = emptyList()
+        viewersLoading = true
         viewers = loadViewers(target.id)
+        viewersLoading = false
     }
 
     val url = current.contentUrl
@@ -268,9 +271,9 @@ fun StatusViewer(
                 url = url.orEmpty(),
                 thumbnailUrl = current.thumbnailUrl,
                 paused = paused,
-                muted = muted,
                 statusId = current.id,
                 ownerId = current.authorId,
+                expectKey = current.e2ee,
                 // The clip's own length is the segment's clock. Both callbacks hold their
                 // latest value so a long clip's recomposition can never replay an old one.
                 onProgress = { fraction -> progressUpdate.value.invoke(fraction) },
@@ -284,6 +287,7 @@ fun StatusViewer(
                     thumbnailUrl = current.thumbnailUrl,
                     statusId = current.id,
                     ownerId = current.authorId,
+                    expectKey = current.e2ee,
                     onReady = { markPhotoReady.value.invoke() }
                 )
             }
@@ -321,40 +325,6 @@ fun StatusViewer(
                         modifier = Modifier.size(36.dp)
                     )
                 }
-            }
-        }
-
-        // WhatsApp-like video HUD: bottom bar with mute + time (like WhatsApp status)
-        if (isVideo) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 86.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color.Black.copy(alpha = 0.35f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                    contentDescription = if (muted) "Unmute" else "Mute",
-                    tint = Color.White,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clickable { muted = !muted }
-                )
-                Text(
-                    text = if (current.durationMs > 0) {
-                        val pos = (videoProgress * current.durationMs).toLong()
-                        "${formatVideoTime(pos)} / ${formatVideoTime(current.durationMs)}"
-                    } else {
-                        if (muted) "Muted" else "Sound on"
-                    },
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
             }
         }
 
@@ -418,31 +388,8 @@ fun StatusViewer(
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            // Add update from inside own viewer (spec C)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = NcSpace.md, bottom = 32.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0x993B82F6))
-                    .clickable { onAddUpdate() }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Add update",
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "Add update",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
+            // (No “Add update” button here — a viewing screen is for viewing;
+            // adding happens from the list, where the composer entry points live.)
         }
 
         // Reply: the same thing WhatsApp's bottom text field does, minus the field. A status is
@@ -555,32 +502,13 @@ fun StatusViewer(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+                // When it was posted — WhatsApp shows the time, never a countdown
+                // of the hours the status has left.
                 Text(
-                    text = buildString {
-                        append(relativeTime(current.timestamp))
-                        remainingLabel(current.expiresAt)?.let { append(" · ").append(it) }
-                    },
+                    text = relativeTime(current.timestamp),
                     color = Color.White.copy(alpha = 0.75f),
                     fontSize = 11.sp
                 )
-            }
-
-            if (isVideo) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .clickable { muted = !muted },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                        contentDescription = if (muted) "Unmute" else "Mute",
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
             }
 
             if (current.isMine) {
@@ -611,6 +539,7 @@ fun StatusViewer(
         StatusViewersDialog(
             count = viewers.size.takeIf { it > 0 } ?: target.viewCount,
             viewers = viewers,
+            loading = viewersLoading,
             onDismiss = {
                 viewersFor = null
                 paused = false
@@ -631,7 +560,7 @@ fun StatusViewer(
  * still advances instead of trapping the viewer.
  */
 @Composable
-private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ownerId: String, onReady: () -> Unit) {
+private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ownerId: String, expectKey: Boolean, onReady: () -> Unit) {
     val context = LocalContext.current
     // Loading can report several states; the clock starts once and the toast is said once.
     var settled by remember(url) { mutableStateOf(false) }
@@ -649,8 +578,18 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
     var localImage by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(statusId, ownerId, url) {
-        val key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+        var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        // The author's key hand-off lands just after the row does: a status that
+        // declares itself sealed waits for it, instead of treating the ciphertext
+        // as an old plaintext picture and failing on it.
+        var waited = 0
+        while (key == null && expectKey && waited < 4_800) {
+            delay(1_200)
+            waited += 1_200
+            key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        }
         sealedStatus = key != null
         if (key != null) {
             thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
@@ -698,7 +637,9 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                             AsyncImage(
                                 model = thumbnailUrl,
                                 contentDescription = null,
-                                contentScale = ContentScale.Crop,
+                                // The poster keeps its own ratio, letterboxed like WhatsApp —
+                                // never cropped and zoomed past the screen.
+                                contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -715,7 +656,9 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                             AsyncImage(
                                 model = thumbnailUrl,
                                 contentDescription = null,
-                                contentScale = ContentScale.Crop,
+                                // While the picture arrives, the poster shows at its true
+                                // ratio (letterboxed), not cropped to fill the screen.
+                                contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -741,7 +684,8 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                         Image(
                             bitmap = localThumb!!,
                             contentDescription = null,
-                            contentScale = ContentScale.Crop,
+                            // Letterboxed at the photo's own ratio while it decrypts.
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -773,9 +717,9 @@ private fun StatusVideo(
     url: String,
     thumbnailUrl: String?,
     paused: Boolean,
-    muted: Boolean,
     statusId: String,
     ownerId: String,
+    expectKey: Boolean,
     onProgress: (Float) -> Unit,
     onFinished: () -> Unit,
     onFailed: () -> Unit
@@ -799,8 +743,17 @@ private fun StatusVideo(
     var localFile by remember(statusId) { mutableStateOf<java.io.File?>(null) }
     var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(statusId, ownerId, url) {
-        val key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+        var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        // Same race as the photo: a sealed clip waits briefly for the key that is
+        // still being handed over before it would stream ciphertext as a movie.
+        var waited = 0
+        while (key == null && expectKey && waited < 4_800) {
+            delay(1_200)
+            waited += 1_200
+            key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        }
         hasKey = key != null
         if (key != null) {
             thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
@@ -822,7 +775,6 @@ private fun StatusVideo(
         } else {
             val local = localFile
             val exo = ExoPlayer.Builder(context.applicationContext).build().also { created ->
-                created.volume = if (muted) 0f else 1f
                 created.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         if (state == Player.STATE_READY) ready = true
@@ -858,14 +810,10 @@ private fun StatusVideo(
         }
     }
 
-    // Pause/play and mute, applied to the player that is already up.
+    // Pause/play, applied to the player that is already up.
     LaunchedEffect(paused) {
         val view = player ?: return@LaunchedEffect
         if (paused) view.pause() else view.play()
-    }
-
-    LaunchedEffect(muted) {
-        runCatching { player?.volume = if (muted) 0f else 1f }
     }
 
     // Progress from the player's own position: it holds still while buffering or paused,
@@ -918,7 +866,10 @@ private fun StatusVideo(
                 update = { playerView -> playerView.player = active }
             )
         }
-        if (!ready && !failed && (hasKey || thumbnailUrl.isNullOrBlank())) {
+        // Spinner while the source is unresolved (a sealed clip may be waiting
+        // out the key hand-off), or once it is playing but not yet ready with
+        // no poster to show.
+        if ((!ready && !failed && (hasKey || thumbnailUrl.isNullOrBlank())) || !resolved) {
             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
         }
     }
@@ -998,11 +949,4 @@ private fun relativeTime(timestamp: Long): String {
         minutes < 1_440L -> "${minutes / 60L} h ago"
         else -> "${minutes / 1_440L} d ago"
     }
-}
-
-private fun formatVideoTime(ms: Long): String {
-    val totalSec = (ms / 1000).coerceAtLeast(0)
-    val m = totalSec / 60
-    val s = totalSec % 60
-    return "%d:%02d".format(m, s)
 }

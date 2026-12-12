@@ -67,11 +67,19 @@ class StatusMasterContractTest {
 
     @Test fun galleryAndCameraUseRealContracts() {
         val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaComposeScreen.kt")
+        val camera = read("app/src/main/java/com/nchat/app/feature/status/StatusCameraCapture.kt")
         assertTrue("gallery multi 7 exists", screen.contains("PickMultipleVisualMedia(maxItems = 7)"))
-        assertTrue("camera TakePicture + FileProvider", screen.contains("TakePicture()") && screen.contains("FileProvider"))
-        assertTrue("captures to cacheDir/captures", screen.contains("cacheDir, \"captures\""))
-        assertTrue("video capture uses CaptureVideo", screen.contains("CaptureVideo()"))
-        assertTrue("permission remembers the action asked for", screen.contains("pendingCameraAction"))
+        // One in-app camera shoots both ways — no TakePicture/CaptureVideo hand-off anymore.
+        assertTrue("camera is in-app ImageCapture + Recorder", camera.contains("ImageCapture") && camera.contains("Recorder"))
+        assertTrue("captures to cacheDir/captures", camera.contains("cacheDir, \"captures\""))
+        assertTrue("camera hands files to FileProvider", camera.contains("FileProvider"))
+        assertTrue("one Camera entry on the compose screen", screen.contains("Camera\") { withCameraPermission { showCamera = true } }"))
+        // First-tap asks flow through the shared gate: native dialog, then Settings recovery.
+        assertTrue("permission asks use the shared native gate", screen.contains("rememberPermissionRequester"))
+        assertTrue("gallery never stacks pickers", screen.contains("if (galleryLaunching || galleryPicking) return"))
+        val permissions = read("app/src/main/java/com/nchat/app/core/permission/NcPermissions.kt")
+        assertTrue("a refused-for-good permission opens Settings", permissions.contains("ACTION_APPLICATION_DETAILS_SETTINGS"))
+        assertTrue("asks are recorded to tell first-ask from refused", permissions.contains("nc_permission_state"))
     }
 
     @Test fun layoutIsCollage4AndVoiceIsReal() {
@@ -137,13 +145,38 @@ class StatusMasterContractTest {
         assertTrue("contentType per kind", conv.contains("contentType"))
     }
 
+    @Test fun ownStatusIsReadableAndViewingIsImmersive() {
+        // The author's answer must carry the ciphertext payload — without it the
+        // own-viewer has nothing to decrypt and renders an empty backdrop.
+        val w = read("worker/src/routes/status.ts")
+        assertTrue("mine returns e2ee payload", w.contains("s.e2ee_payload"))
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        assertTrue("author's key saved at post time", repo.contains("E2eeResourceKeys.putStatus"))
+        assertTrue("feed keys fetched in one batch", repo.contains("fetchStatusKeysBatch"))
+        // A viewing status owns the whole screen: the tab bar steps aside and the
+        // system back closes the viewer, not the app.
+        val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
+        assertTrue("viewer reports its state", screen.contains("onViewingChange"))
+        assertTrue("system back closes the viewer", screen.contains("BackHandler(enabled = isViewing)"))
+        val home = read("app/src/main/java/com/nchat/app/ui/HomeScreen.kt")
+        assertTrue("tab bar hides while viewing", home.contains("statusViewerOpen") && home.contains("AnimatedVisibility"))
+        // WhatsApp shows when a status was posted, never how long it has left.
+        val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
+        val compose = read("app/src/main/java/com/nchat/app/feature/status/StatusCompose.kt")
+        assertFalse("no Add update button in the viewer", viewer.contains("\"Add update\""))
+        assertFalse("no remaining-life labels", viewer.contains("remainingLabel") || screen.contains("remainingLabel") || compose.contains("remainingLabel"))
+        // Text is one request: no progress bar, only a quiet Posting… hint.
+        val preview = read("app/src/main/java/com/nchat/app/feature/status/StatusPreviewScreen.kt")
+        assertTrue("progress bar only while real bytes upload", preview.contains("if (isBusy) {\n                if (isMediaFlow)"))
+    }
+
     @Test fun storageAndVersionBumpRule() {
         val v = read("version.json")
-        assertTrue("version 1.0.112 raised on owner's word", v.contains("1.0.112") && v.contains("120"))
+        assertTrue("version 1.0.113 raised on owner's word", v.contains("1.0.113") && v.contains("121"))
         val gradle = read("app/build.gradle")
-        assertTrue("versionCode 120 in build.gradle", gradle.contains("versionCode 120"))
-        assertTrue("versionName 1.0.112 in build.gradle", gradle.contains("versionName \"1.0.112\""))
-        assertTrue("version.json and build.gradle agree", v.contains("120") && gradle.contains("120"))
+        assertTrue("versionCode 121 in build.gradle", gradle.contains("versionCode 121"))
+        assertTrue("versionName 1.0.113 in build.gradle", gradle.contains("versionName \"1.0.113\""))
+        assertTrue("version.json and build.gradle agree", v.contains("121") && gradle.contains("121"))
         val report = read("app/src/main/java/com/nchat/app/data/local/StorageReport.kt")
         assertTrue("storage scan lists files", report.contains("scan(") && report.contains("format("))
     }

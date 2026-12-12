@@ -892,7 +892,9 @@ class RemoteChatRepository(
         text: String,
         replyAuthor: String?,
         replyText: String?,
-        replyToId: String?
+        replyToId: String?,
+        statusRef: String?,
+        statusType: String?
     ) {
         val body = text.trim()
         if (body.isEmpty()) return
@@ -900,7 +902,9 @@ class RemoteChatRepository(
         val local = baseMessage(chatId, localId, body).copy(
             replyToId = replyToId,
             replyAuthor = replyAuthor,
-            replyText = replyText
+            replyText = replyText,
+            statusRef = statusRef,
+            statusType = statusType
         )
         appendLocal(chatId, local)
         preview(chatId, local, DeliveryState.Sending)
@@ -911,14 +915,19 @@ class RemoteChatRepository(
                 isGroup = isGroup(chatId),
                 ownerId = myId,
                 text = body,
-                replyTo = replyToId
+                replyTo = replyToId,
+                statusRef = statusRef,
+                statusType = statusType
             )
         )) return
         dispatch(chatId, localId) { clientId ->
             if (isGroup(chatId)) {
                 sendGroup(chatId, clientId, type = "text", content = body, replyTo = replyToId)
             } else {
-                sendDirect(chatId, clientId, type = "text", content = body, replyTo = replyToId)
+                sendDirect(
+                    chatId, clientId, type = "text", content = body, replyTo = replyToId,
+                    statusRef = statusRef, statusType = statusType
+                )
             }
         }
     }
@@ -964,9 +973,14 @@ class RemoteChatRepository(
         clientId: String,
         type: String,
         content: String,
-        replyTo: String?
+        replyTo: String?,
+        statusRef: String? = null,
+        statusType: String? = null
     ): MessageEnvelope {
-        val payload = E2eePayload(if (type == "location") E2eePayload.LOCATION else E2eePayload.TEXT, content, replyTo)
+        val payload = E2eePayload(
+            if (type == "location") E2eePayload.LOCATION else E2eePayload.TEXT,
+            content, replyTo, statusRef = statusRef, statusType = statusType
+        )
         return encryption().sendSealed(peerId, clientId, payload, ::keysChanged) { message ->
             api.sendMessage(
                 peerId,
@@ -975,7 +989,10 @@ class RemoteChatRepository(
                 clientMessageId = clientId,
                 recipientIdentityKey = message.recipientIdentity
             )
-        } ?: api.sendMessage(peerId, content, type = type, clientMessageId = clientId, replyTo = replyTo)
+        } ?: api.sendMessage(
+            peerId, content, type = type, clientMessageId = clientId, replyTo = replyTo,
+            statusRef = statusRef, statusType = statusType
+        )
     }
 
     /** The server's answer to an envelope sealed for keys the recipient no longer has. */
@@ -1853,7 +1870,10 @@ class RemoteChatRepository(
                     )
                 } else if (row.isSealable()) {
                     // The queue keeps what was written; it is sealed on the way out.
-                    sendDirect(row.chatId, row.clientId, row.type, row.text, row.replyTo)
+                    sendDirect(
+                        row.chatId, row.clientId, row.type, row.text, row.replyTo,
+                        statusRef = row.statusRef, statusType = row.statusType
+                    )
                 } else {
                     api.sendMessage(
                         row.chatId,
@@ -1861,6 +1881,8 @@ class RemoteChatRepository(
                         type = row.type,
                         clientMessageId = row.clientId,
                         replyTo = row.replyTo,
+                        statusRef = row.statusRef,
+                        statusType = row.statusType,
                         mediaUrl = row.mediaUrl,
                         // A thumbnail written out as text travels inside sealed messages only.
                         thumbnailUrl = row.thumbnailUrl?.takeUnless { SealedMedia.inlineImageBytes(it) != null },
@@ -1977,6 +1999,8 @@ class RemoteChatRepository(
                 mediaUrl = entry.mediaUrl ?: entry.localFile?.let { "file://$it" },
                 // A queued reply keeps its quote across a restart; `linkQuotes` fills the text.
                 replyToId = entry.replyTo,
+                statusRef = entry.statusRef,
+                statusType = entry.statusType,
                 clientMessageId = entry.clientId
             )
         }
@@ -2089,6 +2113,8 @@ class RemoteChatRepository(
                 duration = message.durationLabel?.let { durationSeconds(it) },
                 fileName = message.fileName,
                 replyTo = message.replyToId,
+                statusRef = message.statusRef,
+                statusType = message.statusType,
                 localFile = localClip,
                 mimeType = localClip?.let { mimeTypeOf(it) },
                 createdAt = message.timestamp
@@ -2174,7 +2200,7 @@ class RemoteChatRepository(
         // client ids existed were never sealed, and the server's id stands in for them.
         val reference = original.clientMessageId?.takeIf { it.isNotBlank() } ?: original.id
         // What a message replies to is part of the sealed content, so it is sealed again.
-        val payload = E2eePayload.text(text, original.replyToId)
+        val payload = E2eePayload.text(text, original.replyToId, original.statusRef, original.statusType)
         return encryption().sendSealed(chatId, reference, payload, ::keysChanged, editOf = original.id) { message ->
             api.editMessage(original.id, message.envelope, recipientIdentityKey = message.recipientIdentity)
         } ?: api.editMessage(original.id, text)
@@ -3441,7 +3467,10 @@ class RemoteChatRepository(
         val replyTo: String?,
         val readable: Boolean,
         /** Where the file of a photo, video, voice message or document is, and the key to it. */
-        val file: E2eeAttachment.Pointer? = null
+        val file: E2eeAttachment.Pointer? = null,
+        /** A quoted status carried inside the envelope (see Message.statusRef). */
+        val statusRef: String? = null,
+        val statusType: String? = null
     )
 
     private fun MessageDto.isSealed(): Boolean = type.equals(SEALED_TYPE, ignoreCase = true)
@@ -3483,8 +3512,8 @@ class RemoteChatRepository(
     }
 
     private fun E2eePayload.asOpened(): Opened = when (type) {
-        E2eePayload.TEXT -> Opened(MessageKind.Text, body, replyTo, readable = true)
-        E2eePayload.LOCATION -> Opened(MessageKind.Location, body, replyTo, readable = true)
+        E2eePayload.TEXT -> Opened(MessageKind.Text, body, replyTo, readable = true, statusRef = statusRef, statusType = statusType)
+        E2eePayload.LOCATION -> Opened(MessageKind.Location, body, replyTo, readable = true, statusRef = statusRef, statusType = statusType)
         E2eePayload.PHOTO -> withFile(MessageKind.Photo)
         E2eePayload.VIDEO -> withFile(MessageKind.Video)
         E2eePayload.VOICE -> withFile(MessageKind.Voice)
@@ -3654,6 +3683,8 @@ class RemoteChatRepository(
             // conversation (`linkQuotes`), so the quote renders on every device.
             // For a sealed message the link is whatever the envelope says, never the row.
             replyToId = if (opened != null) opened.replyTo else replyTo,
+            statusRef = if (opened != null) opened.statusRef else statusRef,
+            statusType = if (opened != null) opened.statusType else statusType,
             replyText = null,
             isEdited = isEdited,
             clientMessageId = clientMessageId,

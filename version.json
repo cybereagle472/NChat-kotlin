@@ -1,9 +1,9 @@
 {
-  "versionCode": 120,
-  "versionName": "1.0.112",
-  "releaseTag": "nchat-v1.0.112",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.112/nchat-ui-lab.apk",
+  "versionCode": 121,
+  "versionName": "1.0.113",
+  "releaseTag": "nchat-v1.0.113",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.113/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.112 — the Status rebuild (build 120).\n\n- Separate screens: a text editor, a media editor and a full-screen preview open one after another — no more mixed composer.\n- End-to-end encrypted statuses: text, photos and videos are sealed before upload; viewers open them with the per-status key.\n- Retry can never double-post: every status carries a stable client id the server deduplicates.\n- Fixes: everyone-visible privacy rule, deleted statuses vanish for viewers, failures no longer empty the list, sealed per-account offline cache, permission asks for the capture that was requested, multi-pick videos are compressed, viewer counts surface errors.\n- WhatsApp-grade lifecycle: capture, pick, trim, caption, preview, post, view, delete — each step reliable.\n- Android versionCode 120 is higher than build 119, so eligible existing installs can receive this update. The package ID and signing certificate remain unchanged."
+  "releaseNotes": "NChat 1.0.113 — WhatsApp-grade permissions, one camera, and speed (build 121).\n\n- Native runtime permissions, WhatsApp-style: camera, microphone, calls, photos and location ask with the real system dialog the first time the feature is used — and a permission refused for good gets a clear dialog with a jump to the app's Settings page.\n- One status camera with both shots: tap the shutter for a photo, hold to record video (up to 18s), with flip and flash in the same viewfinder — no more handing off to two separate system camera apps.\n- Gallery behaves: rapid taps can no longer stack several pickers on top of each other, and the Gallery button never waits on a camera permission it does not need.\n- Viewers dialog opens instantly: names come from a warm cache prefetched after every refresh, with a spinner while they load — never the fallback sentence.\n- Reply to a status straight from the viewer, and reach every status action from quick entries on the list.\n- Android versionCode 121 is higher than build 120, so eligible existing installs can receive this update. The package ID and signing certificate remain unchanged."
 }

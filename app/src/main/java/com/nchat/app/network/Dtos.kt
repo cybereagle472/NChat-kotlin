@@ -132,6 +132,8 @@ data class MessageDto(
     @Serializable(with = LenientString::class) val duration: String? = null,
     @SerialName("client_message_id") val clientMessageId: String? = null,
     @SerialName("reply_to") val replyTo: String? = null,
+    @SerialName("status_ref") val statusRef: String? = null,
+    @SerialName("status_type") val statusType: String? = null,
     @SerialName("delivered_at") val deliveredAt: String? = null,
     @SerialName("expires_at") val expiresAt: String? = null,
     @SerialName("view_once") val viewOnce: Boolean = false,

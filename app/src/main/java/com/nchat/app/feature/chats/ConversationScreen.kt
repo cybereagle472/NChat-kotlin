@@ -168,6 +168,7 @@ import com.nchat.app.data.model.DisappearingTimer
 import com.nchat.app.data.model.FriendRelation
 import com.nchat.app.data.model.Message
 import com.nchat.app.data.model.MessageKind
+import com.nchat.app.data.model.StatusQuote
 import com.nchat.app.data.model.hasUnconfirmedDelivery
 import com.nchat.app.data.model.parsePollSummary
 import com.nchat.app.feature.groups.GroupInfoScreen
@@ -193,6 +194,13 @@ fun ConversationScreen(
     autoCallVideo: Boolean? = null,
     /** A message to land on, when this screen was opened from a notification. */
     focusMessageId: String? = null,
+    /**
+     * A status being answered (from the viewer's Reply): its quote sits above the
+     * composer and the next text out carries it back as `status_ref`.
+     */
+    statusQuote: StatusQuote? = null,
+    /** Tapping a status quote in a bubble opens that update in the Status tab. */
+    onOpenStatus: (String) -> Unit = {},
     /** Opens Settings ▸ Chat backup: what the notice for messages this phone has no key for offers. */
     onOpenBackup: () -> Unit = {},
     viewModel: ConversationViewModel = viewModel(
@@ -310,6 +318,10 @@ fun ConversationScreen(
     }
     val activeMessageId by viewModel.activeMessageId.collectAsStateWithLifecycle()
     val replyTo by viewModel.replyTo.collectAsStateWithLifecycle()
+    // The status this chat was opened to answer: hand it to the view model once, so it
+    // survives recomposition but is spent by the next send (or a message quote).
+    val pendingStatusQuote by viewModel.statusQuote.collectAsStateWithLifecycle()
+    LaunchedEffect(statusQuote) { statusQuote?.let(viewModel::setStatusQuote) }
     val clipboard = LocalClipboardManager.current
     // Plain HashMap on purpose: bubble bounds are only read when a menu opens, and a
     // snapshot-backed map would invalidate readers on every layout pass while scrolling.
@@ -552,15 +564,9 @@ fun ConversationScreen(
             NcToaster.show("The camera is not available on this device")
         }
     }
-    val cameraPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            takePhoto()
-        } else {
-            NcToaster.show("Camera permission is needed to take a photo")
-        }
-    }
+    // Native asks on first use of each feature, with the Settings recovery when a
+    // permission was refused for good (core/permission/NcPermissions.kt).
+    val permissionRequester = com.nchat.app.core.permission.rememberPermissionRequester()
 
     // Its own scope: `scope` below is declared after the pickers, and this needs one now.
     val locationScope = rememberCoroutineScope()
@@ -575,15 +581,6 @@ fun ConversationScreen(
                 viewModel.onSendLocation(point.first, point.second)
                 NcToaster.show("Location shared")
             }
-        }
-    }
-    val locationPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            shareLocation()
-        } else {
-            NcToaster.show("Location permission is needed to share your position")
         }
     }
     val firstUnreadId by viewModel.firstUnreadId.collectAsStateWithLifecycle()
@@ -858,6 +855,7 @@ fun ConversationScreen(
                                     showName = item.showSender,
                                     notEncrypted = message.id in unsealedIds,
                                     onOpenViewOnce = onOpenViewOnce,
+                                    onOpenStatus = onOpenStatus,
                                     livePoll = pollId?.let { polls[it] },
                                     myUserId = myUserId,
                                     onLoadPoll = { id -> viewModel.onLoadPoll(id) },
@@ -936,6 +934,8 @@ fun ConversationScreen(
             ComposerBar(
                 textFlow = viewModel.composerText,
                 replyTo = replyTo,
+                statusQuote = pendingStatusQuote,
+                onCancelStatusQuote = viewModel::onCancelStatusQuote,
                 onTextChange = viewModel::onComposerChange,
                 onSend = {
                     // No sound here: it plays when the server accepts the message, so the whoosh
@@ -972,32 +972,24 @@ fun ConversationScreen(
                 },
                 mentionNames = mentionNames,
                 onTakePhoto = {
-                    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
-                        context,
-                        android.Manifest.permission.CAMERA
-                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    if (granted) takePhoto() else cameraPermission.launch(android.Manifest.permission.CAMERA)
+                    permissionRequester(
+                        android.Manifest.permission.CAMERA,
+                        "Camera",
+                        "take a photo"
+                    ) { takePhoto() }
                 },
                 onCreatePoll = {
                     keyboard?.hide()
                     createPollOpen = true
                 },
                 onShareLocation = {
-                    val fine = androidx.core.content.ContextCompat.checkSelfPermission(
-                        context,
-                        android.Manifest.permission.ACCESS_FINE_LOCATION
-                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    val coarse = androidx.core.content.ContextCompat.checkSelfPermission(
-                        context,
-                        android.Manifest.permission.ACCESS_COARSE_LOCATION
-                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    if (fine || coarse) {
-                        shareLocation()
-                    } else {
-                        // Ask for the accurate one; the manifest also declares coarse, so a
-                        // "approximate only" answer still allows a fix.
-                        locationPermission.launch(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                    }
+                    // The manifest also declares coarse, so an "approximate only" answer
+                    // from the gate still allows a fix.
+                    permissionRequester(
+                        android.Manifest.permission.ACCESS_FINE_LOCATION,
+                        "Location",
+                        "share your position"
+                    ) { shareLocation() }
                 },
                 onSendVoice = viewModel::onSendVoice,
                 onRecordingChange = { recording ->
@@ -2565,6 +2557,9 @@ private fun BlockedComposerBar(name: String, onUnblock: () -> Unit) {
 private fun ComposerBar(
     textFlow: StateFlow<String>,
     replyTo: Message?,
+    /** A status being answered: its quote strip sits above the input. */
+    statusQuote: StatusQuote? = null,
+    onCancelStatusQuote: () -> Unit = {},
     onTextChange: (String) -> Unit,
     onSend: () -> Unit,
     onCancelReply: () -> Unit,
@@ -2601,15 +2596,8 @@ private fun ComposerBar(
     val text by textFlow.collectAsStateWithLifecycle()
     val appContext = LocalContext.current.applicationContext
     val recorder = remember { VoiceRecorder(appContext) }
-    var recordDenied by remember { mutableStateOf(false) }
-    val micPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        // Recording only ever starts from the gesture, so a grant arriving mid-gesture is
-        // treated as "hold the mic again" rather than silently capturing nothing.
-        recordDenied = !granted
-        if (!granted) NcToaster.show("Microphone access is needed for voice messages")
-    }
+    // ComposerBar is its own composable: it asks for the microphone through the shared gate.
+    val permissionRequester = com.nchat.app.core.permission.rememberPermissionRequester()
     DisposableEffect(Unit) {
         onDispose {
             recorder.cancel()
@@ -2785,6 +2773,18 @@ private fun ComposerBar(
             replyTo?.let { quoted -> ReplyComposerStrip(quoted = quoted, onCancel = onCancelReply) }
         }
 
+        // The pending status quote — its own strip, never stacked with a message quote
+        // (quoting a message clears it in the view model).
+        AnimatedVisibility(
+            visible = statusQuote != null && replyTo == null,
+            enter = fadeIn(tween(120)) + slideInVertically(tween(200)) { it / 3 },
+            exit = fadeOut(tween(120))
+        ) {
+            statusQuote?.let { quote ->
+                StatusComposerStrip(quote = quote, onCancel = onCancelStatusQuote)
+            }
+        }
+
         Box(modifier = Modifier.fillMaxWidth()) {
         // The input row stays composed even while recording: the mic button owns the
         // drag gesture, and a node that leaves composition would drop the pointer.
@@ -2902,7 +2902,13 @@ private fun ComposerBar(
                                                 Manifest.permission.RECORD_AUDIO
                                             ) == PackageManager.PERMISSION_GRANTED
                                             if (!granted) {
-                                                micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                                // First hold asks the system; a refusal-for-good
+                                                // gets the Settings dialog. Either way: hold again.
+                                                permissionRequester(
+                                                    Manifest.permission.RECORD_AUDIO,
+                                                    "Microphone",
+                                                    "record voice messages"
+                                                ) { }
                                                 return@awaitEachGesture
                                             }
                                             if (!recorder.start()) {
@@ -2993,6 +2999,69 @@ private fun ComposerBar(
                     onSend = { sendVoice() }
                 )
             }
+        }
+    }
+}
+
+/**
+ * The strip above the composer while a status is being answered: who posted it and
+ * what kind of update it is. The message keeps only the reference — the card in the
+ * chat (and this one) name the kind, never the content itself.
+ */
+@Composable
+private fun StatusComposerStrip(quote: StatusQuote, onCancel: () -> Unit) {
+    val extra = NcTheme.extra
+    val kind = when (quote.type) {
+        "image", "photo" -> "Photo status"
+        "video" -> "Video status"
+        else -> "Text status"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(extra.surfaceElevated)
+            .border(1.dp, extra.glassBorder, RoundedCornerShape(16.dp))
+            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NcSpace.sm)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(30.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Brush.verticalGradient(NcTheme.extra.brandGradient))
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Replying to ${quote.authorName}'s status",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = NcTheme.extra.typing
+            )
+            Text(
+                text = kind,
+                fontSize = 12.sp,
+                color = extra.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 1.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onCancel),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Cancel status reply",
+                tint = extra.textMuted,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }

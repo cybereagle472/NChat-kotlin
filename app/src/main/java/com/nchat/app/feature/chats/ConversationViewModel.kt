@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.nchat.app.data.model.Chat
 import com.nchat.app.data.model.Message
 import com.nchat.app.data.model.MessageKind
+import com.nchat.app.data.model.StatusQuote
 import com.nchat.app.core.util.PickedFile
 import com.nchat.app.data.local.DraftStore
 import com.nchat.app.data.repository.ChatRepository
@@ -97,6 +98,22 @@ class ConversationViewModel(
     val replyTo: StateFlow<Message?> = _replyTo.asStateFlow()
 
     /**
+     * The status this chat was opened to answer, if any: it sits above the composer
+     * and rides the next text out (`status_ref`). Set once when the screen arrives
+     * with it, cleared on send, on cancel, or when a message quote takes over.
+     */
+    private val _statusQuote = MutableStateFlow<StatusQuote?>(null)
+    val statusQuote: StateFlow<StatusQuote?> = _statusQuote.asStateFlow()
+
+    fun setStatusQuote(quote: StatusQuote) {
+        _statusQuote.value = quote
+    }
+
+    fun onCancelStatusQuote() {
+        _statusQuote.value = null
+    }
+
+    /**
      * Messages ticked for a bulk action (forward / delete / copy).
      *
      * Long-pressing a bubble opens the action menu, and **Select** from that menu puts the
@@ -165,15 +182,19 @@ class ConversationViewModel(
         val text = _composerText.value
         if (text.isBlank()) return
         val quoted = _replyTo.value
+        val status = _statusQuote.value
         repository.sendMessage(
             chatId = chatId,
             text = text,
             replyAuthor = quoted?.authorName,
             replyText = quoted?.snippet(),
-            replyToId = quoted?.id
+            replyToId = quoted?.id,
+            statusRef = status?.statusId,
+            statusType = status?.type
         )
         _composerText.value = ""
         _replyTo.value = null
+        _statusQuote.value = null
         repository.setTyping(chatId, false)
         draftJob?.cancel()
         drafts?.clear(chatId)
@@ -181,10 +202,13 @@ class ConversationViewModel(
 
     /** Quotes [messageId] straight from a swipe, without going through the menu. */
     fun quote(messageId: String) {
+        // A message quote replaces the pending status quote — only one strip at a time.
+        _statusQuote.value = null
         _replyTo.value = messages.value.firstOrNull { it.id == messageId }
     }
 
     fun onReply() {
+        _statusQuote.value = null
         _activeMessageId.value?.let { id ->
             _replyTo.value = messages.value.firstOrNull { it.id == id }
         }

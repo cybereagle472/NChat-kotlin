@@ -180,6 +180,29 @@ object E2eeResourceKeys {
         return key
     }
 
+    /**
+     * Opens every missing key of one feed in a single request, instead of one
+     * round trip per status — that per-status walk is what made a contact's
+     * list take seconds to show anything readable. [items] pairs each status id
+     * with its author's id (the peer the envelope was sealed on).
+     */
+    suspend fun fetchStatusKeysBatch(items: List<Pair<String, String>>): Int {
+        if (items.isEmpty()) return 0
+        return try {
+            val owners = items.toMap()
+            val dto = ServiceLocator.api.fetchStatusKeys(items.map { it.first })
+            var opened = 0
+            for (entry in dto.keys) {
+                val owner = owners[entry.statusId] ?: continue
+                revealEnvelope(owner, entry.statusId, entry.envelope)?.let {
+                    putStatus(entry.statusId, it)
+                    opened++
+                }
+            }
+            opened
+        } catch (_: Exception) { 0 }
+    }
+
     suspend fun distributePollKey(pollId: String, key: ByteArray, recipientIds: List<String>) {
         if (recipientIds.isEmpty()) return
         val envelopes = sealForRecipients(recipientIds, E2eePayload.POLL_KEY, key, "poll", pollId)
