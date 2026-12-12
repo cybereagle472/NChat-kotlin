@@ -6,7 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -199,6 +201,9 @@ fun HomeScreen(
     val groupsListState = rememberLazyListState()
     val discoverListState = rememberLazyListState()
     val historyListState = rememberLazyListState()
+    // While a status is being viewed the screen is the status: the tab bar steps
+    // aside the way it does behind any pushed screen, and comes back on close.
+    var statusViewerOpen by remember { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
         NcBackdrop(modifier = Modifier.fillMaxSize()) {
@@ -232,6 +237,7 @@ fun HomeScreen(
                         onUnmuteAuthor = { ServiceLocator.statusRepository.unmute(it) },
                         loadViewers = { id -> ServiceLocator.statusRepository.viewers(id) },
                         onMarkViewed = { id -> ServiceLocator.statusRepository.markViewed(id) },
+                        onViewingChange = { statusViewerOpen = it },
                         onReplyToAuthor = { status ->
                             // A status reply is a normal direct message: open that person's chat.
                             onOpenChat(
@@ -348,10 +354,16 @@ fun HomeScreen(
                 }
             }
 
-            NcBottomBar(
-                selected = navigator.tab,
-                onSelect = navigator::selectTab
-            )
+            AnimatedVisibility(
+                visible = !statusViewerOpen,
+                enter = slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(150))
+            ) {
+                NcBottomBar(
+                    selected = navigator.tab,
+                    onSelect = navigator::selectTab
+                )
+            }
         }
         }
 

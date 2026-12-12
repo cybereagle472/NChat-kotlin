@@ -1,6 +1,7 @@
 package com.nchat.app.feature.status
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,6 +58,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -129,6 +131,8 @@ fun StatusScreen(
     /** Opens a chat with the author so the reply is a real message. */
     onReplyToAuthor: (StatusUpdate) -> Unit = {},
     onMarkViewed: (String) -> Unit = {},
+    /** Tells home whether a status is being viewed, so the tab bar can get out of the way. */
+    onViewingChange: (Boolean) -> Unit = {},
     friends: List<Friend> = emptyList(),
     modifier: Modifier = Modifier
 ) {
@@ -138,6 +142,12 @@ fun StatusScreen(
 
     var viewing by remember { mutableStateOf<List<StatusUpdate>?>(null) }
     var startIndex by remember { mutableStateOf(0) }
+    val isViewing = viewing != null
+    // A viewing status is a full-screen state: the system back closes it (never
+    // the app), and home hides the tab bar for as long as it is open.
+    BackHandler(enabled = isViewing) { viewing = null }
+    LaunchedEffect(isViewing) { onViewingChange(isViewing) }
+    DisposableEffect(Unit) { onDispose { onViewingChange(false) } }
     /** The “Status views” sheet: one line per update of mine, each with its own viewers. */
     var showMyViews by remember { mutableStateOf(false) }
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
@@ -147,6 +157,17 @@ fun StatusScreen(
     LaunchedEffect(viewersFor) {
         val target = viewersFor ?: return@LaunchedEffect
         viewers = loadViewers(target.id)
+    }
+
+    // A key can land while this run is on screen — the author's hand-off
+    // finishes just after the row arrives. Fold the freshest decrypted copy of
+    // each update into the open run, so a status posted seconds ago fills in
+    // live instead of staying blank until it is reopened. If any update of the
+    // run is gone from the list (deleted), the run is over.
+    LaunchedEffect(statuses) {
+        val snapshot = viewing ?: return@LaunchedEffect
+        val fresh = snapshot.map { item -> statuses.firstOrNull { it.id == item.id } }
+        viewing = if (fresh.any { it == null }) null else fresh.filterNotNull()
     }
 
     fun openRun(items: List<StatusUpdate>) {
@@ -260,10 +281,6 @@ fun StatusScreen(
                 onReply = { status ->
                     viewing = null
                     onReplyToAuthor(status)
-                },
-                onAddUpdate = {
-                    viewing = null
-                    openTextComposer()
                 },
                 // The viewer's eye button asks this per update — text, photo and video each
                 // get their own list, straight from `GET /status/:id/views`.
@@ -412,10 +429,9 @@ private fun MyStatusViewsSheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = buildString {
-                                    append(TimeFormat.shortAgo(update.timestamp))
-                                    remainingLabel(update.expiresAt)?.let { append(" · ").append(it) }
-                                },
+                                // When it was posted, WhatsApp-style — never a
+                                // countdown of the hours it has left.
+                                text = TimeFormat.shortAgo(update.timestamp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = extra.textTertiary
                             )
@@ -538,9 +554,7 @@ private fun MyStatusRow(
                 text = if (items.isEmpty()) {
                     "Tap to add status update"
                 } else {
-                    val left = remainingLabel(newest?.expiresAt ?: 0L)
-                    "${items.size} update${if (items.size == 1) "" else "s"}" +
-                        if (left != null) " · $left" else ""
+                    "${items.size} update${if (items.size == 1) "" else "s"}"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = extra.textTertiary,

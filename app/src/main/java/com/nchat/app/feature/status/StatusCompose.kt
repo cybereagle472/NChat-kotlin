@@ -107,19 +107,6 @@ internal fun formatDuration(ms: Long): String {
     return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
 }
 
-/** "21h left" / "45m left", for the author's own rows. Null once it has expired. */
-internal fun remainingLabel(expiresAt: Long): String? {
-    if (expiresAt <= 0L) return null
-    val left = expiresAt - System.currentTimeMillis()
-    if (left <= 0L) return null
-    val minutes = left / 60_000L
-    return when {
-        minutes >= 60 -> "${minutes / 60}h left"
-        minutes >= 1 -> "${minutes}m left"
-        else -> "under a minute left"
-    }
-}
-
 fun videoDurationMs(context: android.content.Context, uri: Uri): Long = runCatching {
     val retriever = android.media.MediaMetadataRetriever()
     retriever.setDataSource(context, uri)

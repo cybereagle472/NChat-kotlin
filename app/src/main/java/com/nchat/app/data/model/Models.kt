@@ -412,7 +412,14 @@ data class StatusUpdate(
     /** Text status font: `sans`, `serif` or `mono` (`font_style`). */
     val fontStyle: String? = null,
     /** Length of a video status in milliseconds, when the author's device sent one. */
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    /**
+     * True when the row carries an `e2ee_payload` — its bytes and text are
+     * ciphertext that needs the per-status key. A viewer uses this to wait for
+     * a key that is still being handed over (the hand-off lands just after the
+     * row does) instead of treating a sealed status as an old plaintext one.
+     */
+    val e2ee: Boolean = false
 )
 
 /** One person who watched a status (`GET /status/:id/views`). */

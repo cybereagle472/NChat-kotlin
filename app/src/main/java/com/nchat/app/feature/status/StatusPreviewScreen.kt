@@ -178,28 +178,35 @@ fun StatusPreviewScreen(
                 .padding(horizontal = com.nchat.app.core.designsystem.NcSpace.lg, vertical = com.nchat.app.core.designsystem.NcSpace.md)
         ) {
             if (isBusy) {
-                val progress = (postState as StatusPost.Busy).progress
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Posting your status…", color = Color(0xCCFFFFFF), fontSize = 12.sp)
-                    if (progress != null) Text("${(progress * 100).toInt()}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(modifier = Modifier.height(com.nchat.app.core.designsystem.NcSpace.xs))
-                if (progress != null) {
-                    LinearProgressIndicator(
-                        progress = { progress.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                        color = com.nchat.app.core.designsystem.NcTheme.extra.brandGradient[1],
-                        trackColor = Color(0x33FFFFFF)
-                    )
+                if (isMediaFlow) {
+                    // A real upload gets a real bar — its bytes are travelling.
+                    val progress = (postState as StatusPost.Busy).progress
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Posting your status…", color = Color(0xCCFFFFFF), fontSize = 12.sp)
+                        if (progress != null) Text("${(progress * 100).toInt()}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(modifier = Modifier.height(com.nchat.app.core.designsystem.NcSpace.xs))
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                            color = com.nchat.app.core.designsystem.NcTheme.extra.brandGradient[1],
+                            trackColor = Color(0x33FFFFFF)
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                            color = com.nchat.app.core.designsystem.NcTheme.extra.brandGradient[1],
+                            trackColor = Color(0x33FFFFFF)
+                        )
+                    }
                 } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                        color = com.nchat.app.core.designsystem.NcTheme.extra.brandGradient[1],
-                        trackColor = Color(0x33FFFFFF)
-                    )
+                    // Text is one request and lands in milliseconds: a quiet
+                    // "Posting…" is the whole ceremony — no progress bar.
+                    Text("Posting…", color = Color(0xCCFFFFFF), fontSize = 12.sp)
                 }
             }
             if (failure != null) {

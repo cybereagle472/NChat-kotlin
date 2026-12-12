@@ -60,6 +60,24 @@ describe('status creation hardening', () => {
     expect(list.statuses).toHaveLength(1);
   });
 
+  it('mine returns the ciphertext payload so the author can open their own status', async () => {
+    const { token } = await signup('e2eemine');
+    const created = await authPost(token, '/status', {
+      content_type: 'text', e2ee_payload: 'ciphertext-blob', e2ee_key_id: 'kid-1',
+    });
+    expect(created.status).toBe(201);
+
+    // The author's viewer decrypts e2ee_payload with the key saved on this device;
+    // an answer without it renders an empty backdrop instead of the text.
+    const mine = await SELF.fetch('https://example.test/status/mine', {
+      headers: { Authorization: `Bearer ${token}`, 'CF-Connecting-IP': ip() },
+    });
+    const list = (await mine.json()) as { statuses: Array<{ e2ee_payload?: string; e2ee_key_id?: string }> };
+    expect(list.statuses).toHaveLength(1);
+    expect(list.statuses[0].e2ee_payload).toBe('ciphertext-blob');
+    expect(list.statuses[0].e2ee_key_id).toBe('kid-1');
+  });
+
   it('rejects a video that does not state its duration', async () => {
     const { token } = await signup('nodur');
     const r = await authPost(token, '/status', { content_type: 'video', caption: 'clip' });

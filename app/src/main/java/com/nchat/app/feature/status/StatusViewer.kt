@@ -25,7 +25,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -118,8 +117,6 @@ fun StatusViewer(
     onDelete: (StatusUpdate) -> Unit = {},
     /** Replying to somebody's status opens your chat with them — the message is a normal one. */
     onReply: (StatusUpdate) -> Unit = {},
-    /** Add another status from inside own viewer (spec C). */
-    onAddUpdate: () -> Unit = {},
     /** Who watched one of my updates, by its own id (`GET /status/:id/views`). */
     loadViewers: suspend (String) -> List<com.nchat.app.data.model.StatusViewer> = { emptyList() }
 ) {
@@ -271,6 +268,7 @@ fun StatusViewer(
                 muted = muted,
                 statusId = current.id,
                 ownerId = current.authorId,
+                expectKey = current.e2ee,
                 // The clip's own length is the segment's clock. Both callbacks hold their
                 // latest value so a long clip's recomposition can never replay an old one.
                 onProgress = { fraction -> progressUpdate.value.invoke(fraction) },
@@ -284,6 +282,7 @@ fun StatusViewer(
                     thumbnailUrl = current.thumbnailUrl,
                     statusId = current.id,
                     ownerId = current.authorId,
+                    expectKey = current.e2ee,
                     onReady = { markPhotoReady.value.invoke() }
                 )
             }
@@ -418,31 +417,8 @@ fun StatusViewer(
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            // Add update from inside own viewer (spec C)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = NcSpace.md, bottom = 32.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0x993B82F6))
-                    .clickable { onAddUpdate() }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Add update",
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "Add update",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
+            // (No “Add update” button here — a viewing screen is for viewing;
+            // adding happens from the list, where the composer entry points live.)
         }
 
         // Reply: the same thing WhatsApp's bottom text field does, minus the field. A status is
@@ -555,11 +531,10 @@ fun StatusViewer(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+                // When it was posted — WhatsApp shows the time, never a countdown
+                // of the hours the status has left.
                 Text(
-                    text = buildString {
-                        append(relativeTime(current.timestamp))
-                        remainingLabel(current.expiresAt)?.let { append(" · ").append(it) }
-                    },
+                    text = relativeTime(current.timestamp),
                     color = Color.White.copy(alpha = 0.75f),
                     fontSize = 11.sp
                 )
@@ -631,7 +606,7 @@ fun StatusViewer(
  * still advances instead of trapping the viewer.
  */
 @Composable
-private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ownerId: String, onReady: () -> Unit) {
+private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ownerId: String, expectKey: Boolean, onReady: () -> Unit) {
     val context = LocalContext.current
     // Loading can report several states; the clock starts once and the toast is said once.
     var settled by remember(url) { mutableStateOf(false) }
@@ -649,8 +624,18 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
     var localImage by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(statusId, ownerId, url) {
-        val key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+        var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        // The author's key hand-off lands just after the row does: a status that
+        // declares itself sealed waits for it, instead of treating the ciphertext
+        // as an old plaintext picture and failing on it.
+        var waited = 0
+        while (key == null && expectKey && waited < 4_800) {
+            delay(1_200)
+            waited += 1_200
+            key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        }
         sealedStatus = key != null
         if (key != null) {
             thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
@@ -776,6 +761,7 @@ private fun StatusVideo(
     muted: Boolean,
     statusId: String,
     ownerId: String,
+    expectKey: Boolean,
     onProgress: (Float) -> Unit,
     onFinished: () -> Unit,
     onFailed: () -> Unit
@@ -799,8 +785,17 @@ private fun StatusVideo(
     var localFile by remember(statusId) { mutableStateOf<java.io.File?>(null) }
     var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(statusId, ownerId, url) {
-        val key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+        var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        // Same race as the photo: a sealed clip waits briefly for the key that is
+        // still being handed over before it would stream ciphertext as a movie.
+        var waited = 0
+        while (key == null && expectKey && waited < 4_800) {
+            delay(1_200)
+            waited += 1_200
+            key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        }
         hasKey = key != null
         if (key != null) {
             thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
@@ -918,7 +913,10 @@ private fun StatusVideo(
                 update = { playerView -> playerView.player = active }
             )
         }
-        if (!ready && !failed && (hasKey || thumbnailUrl.isNullOrBlank())) {
+        // Spinner while the source is unresolved (a sealed clip may be waiting
+        // out the key hand-off), or once it is playing but not yet ready with
+        // no poster to show.
+        if ((!ready && !failed && (hasKey || thumbnailUrl.isNullOrBlank())) || !resolved) {
             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
         }
     }

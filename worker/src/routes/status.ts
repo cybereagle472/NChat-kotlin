@@ -176,17 +176,26 @@ status.post('/', limitSend, async (c) => {
 
 status.get('/mine', async (c) => {
   const userId = c.get('userId');
-  const { results } = await c.env.DB.prepare(
+  // The author's own rows carry no plaintext for an E2EE status — the text lives
+  // only in e2ee_payload. Without that column in this answer the author's own
+  // viewer had nothing to decrypt and showed an empty backdrop.
+  const mineQuery = (e2ee: boolean) =>
     `SELECT s.id, s.user_id, s.content_type, s.content_url, s.text_content, s.background_color,
-            s.font_style, s.thumbnail_url, s.duration, s.caption, s.privacy, s.created_at, s.expires_at,
+            s.font_style, s.thumbnail_url, s.duration, s.caption, s.privacy, s.created_at, s.expires_at${e2ee ? `,
+            s.e2ee_payload, s.e2ee_key_id` : ''},
             (SELECT COUNT(*) FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id != s.user_id) as view_count
      FROM statuses s
      WHERE s.user_id = ? AND datetime(s.expires_at) > datetime('now')
-     ORDER BY s.created_at ASC`
-  )
-    .bind(userId)
-    .all();
-  return c.json({ statuses: results ?? [] });
+     ORDER BY s.created_at ASC`;
+  let results: unknown[] | null;
+  try {
+    results = (await c.env.DB.prepare(mineQuery(true)).bind(userId).all()).results ?? [];
+  } catch {
+    // A database that predates migration 0018 has no e2ee columns — its rows
+    // are plaintext, so the narrower answer is still complete.
+    results = (await c.env.DB.prepare(mineQuery(false)).bind(userId).all()).results ?? [];
+  }
+  return c.json({ statuses: results });
 });
 
 // Statuses from friends, grouped by user. Includes whether the current
