@@ -15,9 +15,29 @@ import java.security.MessageDigest
  * not hold (an older, plaintext status) comes back exactly as it was sent.
  *
  * Opened results live in the short-lived `status` cache folder, which the app
- * sweeps after a process restart — a status lives 24 hours anyway.
+ * sweeps once a file passes 24 hours — a status lives that long anyway. Files
+ * younger than that survive restarts, so a status already seen (or seeded by
+ * its author at post time) opens instantly and with no network at all.
  */
 object StatusMediaStore {
+
+    /**
+     * Keeps the author's own copy at [rawUrl] the moment the upload is confirmed:
+     * the viewer finds it here first, so opening your own photo, thumbnail or
+     * video is instant and works with no network — WhatsApp's behaviour.
+     */
+    suspend fun seed(context: android.content.Context, rawUrl: String, bytes: ByteArray) =
+        withContext(Dispatchers.IO) {
+            if (rawUrl.isBlank() || bytes.isEmpty()) return@withContext
+            runCatching { cacheFile(context, resolveStatusMediaUrl(rawUrl)).writeBytes(bytes) }
+        }
+
+    /** Drops the local copy of a deleted status's media. */
+    suspend fun evict(context: android.content.Context, rawUrl: String?) =
+        withContext(Dispatchers.IO) {
+            if (rawUrl.isNullOrBlank()) return@withContext
+            runCatching { cacheFile(context, resolveStatusMediaUrl(rawUrl)).delete() }
+        }
 
     /**
      * The bytes at [url] for [statusId] — decrypted when this device holds the

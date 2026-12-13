@@ -235,7 +235,7 @@ object MediaFiles {
     /**
      * A one-time file in app-private temporary storage only. It deliberately bypasses both the
      * durable NChat media folder and the normal media cache; the viewer owns and deletes the
-     * returned file, and [clearTemporaryMedia] sweeps leftovers after a process restart.
+     * returned file, and [clearTemporaryMedia] sweeps leftovers once they pass 24 hours.
      */
     suspend fun ephemeralFile(
         url: String,
@@ -283,12 +283,22 @@ object MediaFiles {
         }
     }
 
-    /** Removes disposable status and view-once files left by a process that died while viewing. */
+    /**
+     * Removes disposable view-once files left by a process that died while viewing,
+     * and sweeps status media past its 24-hour life. Fresh status files stay: they
+     * are what lets the author's own status — and a friend's second look — open
+     * instantly with no network at all, the way WhatsApp does it. (Wiping this
+     * folder on every start is what used to force a re-download each launch.)
+     */
     fun clearTemporaryMedia(context: Context) {
         runCatching {
             val cache = context.applicationContext.cacheDir
             File(cache, "view-once").deleteRecursively()
-            File(cache, "status").deleteRecursively()
+            val statusDir = File(cache, "status")
+            val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            statusDir.listFiles()?.forEach { file ->
+                if (file.lastModified() < cutoff) runCatching { file.delete() }
+            }
         }
     }
 

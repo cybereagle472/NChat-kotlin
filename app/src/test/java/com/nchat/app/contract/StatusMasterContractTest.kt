@@ -96,6 +96,21 @@ class StatusMasterContractTest {
         assertTrue("the status list polls while the Status tab is open", home.contains("delay(20_000)"))
     }
 
+    @Test
+    fun `delete asks the owner first and own media opens without the network`() {
+        val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
+        assertTrue("delete is confirmed by the owner", screen.contains("Delete this status?"))
+        assertTrue("a confirmed delete reaches the repository", screen.contains("onDeleteStatus(status.id)"))
+        val store = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaStore.kt")
+        assertTrue("the author's copy is seeded at post time", store.contains("suspend fun seed"))
+        assertTrue("a deleted status drops its local copy", store.contains("suspend fun evict"))
+        val media = read("app/src/main/java/com/nchat/app/network/MediaFiles.kt")
+        assertTrue("startup sweeps by age, not by wiping", media.contains("24 * 60 * 60 * 1000L"))
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        assertTrue("posting seeds the local copy", repo.contains("StatusMediaStore.seed"))
+        assertTrue("delete evicts the local copy", repo.contains("StatusMediaStore.evict"))
+    }
+
     @Test fun layoutIsCollage4AndVoiceIsReal() {
         // Voice/Layout removed by owner 2026-12-09 — verify they are gone and not duplicated
         val s = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")

@@ -173,8 +173,17 @@ class RemoteStatusRepository(
                     "status:deleted" -> {
                         val deletedId = event.string("status_id")
                         if (!deletedId.isNullOrBlank()) {
+                            val gone = _statuses.value.firstOrNull { it.id == deletedId }
                             _statuses.update { list -> list.filterNot { it.id == deletedId } }
                             saveCache(_statuses.value)
+                            gone?.let { update ->
+                                runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { context ->
+                                    scope.launch {
+                                        runCatching { com.nchat.app.feature.status.StatusMediaStore.evict(context, update.contentUrl) }
+                                        runCatching { com.nchat.app.feature.status.StatusMediaStore.evict(context, update.thumbnailUrl) }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -605,6 +614,17 @@ class RemoteStatusRepository(
             }
         }.getOrElse { throw it }
         val created = result.status ?: error("The server did not confirm the status")
+        // The author's own copy on disk the moment the server confirms: opening
+        // your own photo, thumbnail or video then needs no network at all —
+        // WhatsApp's behaviour (seed the plaintext, exactly what viewers get).
+        runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { context ->
+            scope.launch {
+                runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(context, media.url, sourceBytes) }
+                item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                    runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(context, thumbnailUrl ?: "", thumb) }
+                }
+            }
+        }
         if (e2eePayload != null && e2eeKeyId != null && created.id.isNotBlank()) {
             // The author's own copy of the key first — then the hand-off to
             // friends alongside the UI, never in front of the next pick.
@@ -715,7 +735,17 @@ class RemoteStatusRepository(
     }
 
     override fun delete(id: String) {
+        val gone = _statuses.value.firstOrNull { it.id == id }
         _statuses.update { list -> list.filterNot { it.id == id } }
+        // A deleted status's local copies go with it — disk and list together.
+        gone?.let { update ->
+            runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { context ->
+                scope.launch {
+                    runCatching { com.nchat.app.feature.status.StatusMediaStore.evict(context, update.contentUrl) }
+                    runCatching { com.nchat.app.feature.status.StatusMediaStore.evict(context, update.thumbnailUrl) }
+                }
+            }
+        }
         scope.launch {
             runCatching { api.deleteStatus(id) }
             refresh()

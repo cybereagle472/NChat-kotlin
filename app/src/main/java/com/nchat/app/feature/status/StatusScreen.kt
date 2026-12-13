@@ -171,6 +171,8 @@ fun StatusScreen(
     var fabOpen by remember { mutableStateOf(false) }
     BackHandler(enabled = fabOpen) { fabOpen = false }
     var menuFor by remember { mutableStateOf<StatusRun?>(null) }
+    /** Delete is confirmed by the owner before anything is removed (WhatsApp's ask). */
+    var pendingDelete by remember { mutableStateOf<StatusUpdate?>(null) }
 
     // A key can land while this run is on screen — the author's hand-off
     // finishes just after the row arrives. Fold the freshest decrypted copy of
@@ -380,8 +382,9 @@ fun StatusScreen(
                 startIndex = startIndex,
                 onViewed = onMarkViewed,
                 onDelete = { status ->
-                    onDeleteStatus(status.id)
-                    viewing = null
+                    // WhatsApp's contract: a tap on delete asks first — only a
+                    // confirmed delete reaches the repository and everyone else.
+                    pendingDelete = status
                 },
                 onClose = { viewing = null },
                 onReply = { status ->
@@ -431,6 +434,25 @@ fun StatusScreen(
                 }) { Text("View") }
             },
             dismissButton = { TextButton(onClick = { menuFor = null }) { Text("Close") } }
+        )
+    }
+
+    // The owner's confirmation before a delete: only "Delete" reaches the
+    // repository, which drops the row locally, tells the server, and the server
+    // broadcasts the removal to every friend who could see it.
+    pendingDelete?.let { status ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete this status?") },
+            text = { Text("It will be removed for everyone who can see it. This can't be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    onDeleteStatus(status.id)
+                    viewing = null
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } }
         )
     }
 
