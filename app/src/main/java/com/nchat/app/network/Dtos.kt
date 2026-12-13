@@ -277,7 +277,11 @@ data class StatusDto(
 )
 
 @Serializable
-data class StatusesEnvelope(val statuses: List<StatusDto> = emptyList())
+data class StatusesEnvelope(
+    val statuses: List<StatusDto> = emptyList(),
+    /** Phase C: null on the last page (and from a server that predates cursors). */
+    val nextCursor: String? = null
+)
 
 @Serializable
 data class StatusEnvelope(val status: StatusDto? = null)

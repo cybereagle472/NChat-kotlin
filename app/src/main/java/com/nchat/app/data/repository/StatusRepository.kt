@@ -240,7 +240,21 @@ class RemoteStatusRepository(
     override fun refresh() {
         scope.launch {
             val mineResult = runCatching { api.myStatuses().statuses }
-            val feedResult = runCatching { api.statusFeed().statuses }
+            // The feed arrives in pages of 50 (Phase C) — one bounded request
+            // at a time instead of one response carrying the whole day. The
+            // loop is capped so a misbehaving server can never spin forever.
+            val feedResult = runCatching {
+                val collected = mutableListOf<com.nchat.app.network.StatusDto>()
+                var cursor: String? = ""
+                var pages = 0
+                while (cursor != null && pages < 40) {
+                    val page = api.statusFeed(cursor)
+                    collected += page.statuses
+                    cursor = page.nextCursor
+                    pages++
+                }
+                collected
+            }
             val mutedResult = runCatching { api.mutedStatusFeed().statuses }
             runCatching { api.mutedStatuses().muted }.getOrNull()?.let { _mutedAuthors.value = it.toSet() }
             if (mineResult.isFailure || feedResult.isFailure) {

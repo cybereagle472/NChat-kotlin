@@ -4,7 +4,7 @@ import { requireAuth } from '../middleware/auth';
 import { limitSend, limitContact, limitStatus } from '../middleware/rate-limit';
 import { attachmentProofs, attachmentProofGuard, writeWithMediaReferences } from '../lib/media-access';
 import { exceedsTextLimits } from '../lib/input';
-import { applyPrivacyToList, areFriends, statusVisibleTo } from '../lib/privacy';
+import { applyPrivacyToList, areFriends, getAudienceSets, statusVisibleTo } from '../lib/privacy';
 import { newId, nowIso } from '../lib/id';
 import { broadcastToUser } from '../lib/realtime';
 import { localMediaKey } from '../lib/media-access';
@@ -204,8 +204,30 @@ status.get('/mine', async (c) => {
 // Ordered oldest-first so a contact's multiple updates play back in the
 // order they actually happened (WhatsApp-style) — the client re-sorts
 // which *contact* appears first by most-recent activity separately.
+/** One feed page (Phase C): 50 statuses, oldest first, `created_at|id` cursor. */
+const FEED_PAGE_SIZE = 50;
+
 status.get('/feed', async (c) => {
   const userId = c.get('userId');
+  // Cursor pagination (Phase C): `?cursor=<created_at>|<id>` returns the next
+  // page in the same oldest-first order (ties broken by id, so the range is
+  // stable). A client that sends no cursor gets the full list exactly as
+  // before — the parameter is additive for older builds.
+  const cursor = c.req.query('cursor');
+  // Present (even empty) = paginated: empty is the first page, anything else
+  // must be `<created_at>|<id>` from the previous response. Absent = the full
+  // list, exactly as before the cursor existed.
+  const paginated = cursor !== undefined;
+  let cursorTime: string | null = null;
+  let cursorId: string | null = null;
+  if (paginated && cursor !== '') {
+    const cut = cursor.indexOf('|');
+    if (cut <= 0 || cut === cursor.length - 1) return c.json({ error: 'Invalid cursor' }, 400);
+    cursorTime = cursor.slice(0, cut);
+    cursorId = cursor.slice(cut + 1);
+  }
+  const cursorClause = cursorTime === null ? '' : 'AND (s.created_at > ? OR (s.created_at = ? AND s.id > ?))';
+  const limitClause = paginated ? `LIMIT ${FEED_PAGE_SIZE + 1}` : '';
   const { results } = await c.env.DB.prepare(
     `SELECT s.*, u.full_name, u.username, u.avatar_url,
        EXISTS(SELECT 1 FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id = ?) as viewed_by_me
@@ -219,18 +241,41 @@ status.get('/feed', async (c) => {
        AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.user_id = s.user_id AND b.blocked_user_id = ?)
          OR (b.user_id = ? AND b.blocked_user_id = s.user_id))
        AND s.user_id NOT IN (SELECT muted_user_id FROM muted_statuses WHERE user_id = ?)
-     ORDER BY s.created_at ASC`
+       ${cursorClause}
+     ORDER BY s.created_at ASC, s.id ASC
+     ${limitClause}`
   )
-    .bind(userId, userId, userId, userId, userId, userId)
-    .all<{ user_id: string; avatar_url: string | null; [key: string]: unknown }>();
-  const candidates = results ?? [];
-  const visible = await Promise.all(candidates.map(async (row) => ({
-    row,
-    allowed: await statusVisibleTo(c.env, row.user_id, userId, String(row.privacy), String(row.id)),
-  })));
-  const rows = visible.filter((entry) => entry.allowed).map((entry) => entry.row);
+    .bind(...[
+      userId, userId, userId, userId, userId, userId,
+      ...(cursorTime === null ? [] : [cursorTime, cursorTime, cursorId]),
+    ])
+    .all<{ user_id: string; avatar_url: string | null; privacy: string; id: string; created_at: string; [key: string]: unknown }>();
+  let candidates = results ?? [];
+  let nextCursor: string | null = null;
+  if (paginated) {
+    if (candidates.length > FEED_PAGE_SIZE) {
+      candidates = candidates.slice(0, FEED_PAGE_SIZE);
+      const last = candidates[candidates.length - 1];
+      nextCursor = `${last.created_at}|${last.id}`;
+    }
+  }
+  // Visibility in bulk (Phase C): the query above already guarantees friendship,
+  // no block and the account-wide gate for every candidate — what is left is
+  // the per-post custom audience, fetched in one query for the whole page
+  // instead of one query per status (the old per-row N+1).
+  const custom = candidates.filter((row) => row.privacy === 'contacts_except' || row.privacy === 'only_share_with');
+  const audienceByStatus = custom.length > 0
+    ? await getAudienceSets(c.env, custom.map((row) => String(row.id)))
+    : new Map<string, Set<string>>();
+  const rows = candidates.filter((row) => {
+    const privacy = String(row.privacy);
+    if (privacy !== 'contacts_except' && privacy !== 'only_share_with') return true;
+    const listed = audienceByStatus.get(String(row.id));
+    if (!listed || listed.size === 0) return false;
+    return privacy === 'contacts_except' ? !listed.has(userId) : listed.has(userId);
+  });
   const profiles = await applyPrivacyToList(c.env, userId, rows.map(row => ({ id: row.user_id, avatar_url: row.avatar_url })));
-  return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })) });
+  return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })), nextCursor });
 });
 
 status.post('/:id/view', limitStatus, async (c) => {
@@ -420,11 +465,20 @@ status.get('/muted-feed', async (c) => {
     .bind(userId, userId, userId, userId, userId, userId)
     .all<{ user_id: string; avatar_url: string | null; [key: string]: unknown }>();
   const candidates = results ?? [];
-  const visible = await Promise.all(candidates.map(async (row) => ({
-    row,
-    allowed: await statusVisibleTo(c.env, row.user_id, userId, String(row.privacy), String(row.id)),
-  })));
-  const rows = visible.filter((entry) => entry.allowed).map((entry) => entry.row);
+  // Same bulk visibility as /feed (Phase C): friendship, blocks and the
+  // account-wide gate are already guaranteed by the query — only the
+  // per-post custom audience needs checking, in one query for the page.
+  const custom = candidates.filter((row) => row.privacy === 'contacts_except' || row.privacy === 'only_share_with');
+  const audienceByStatus = custom.length > 0
+    ? await getAudienceSets(c.env, custom.map((row) => String(row.id)))
+    : new Map<string, Set<string>>();
+  const rows = candidates.filter((row) => {
+    const privacy = String(row.privacy);
+    if (privacy !== 'contacts_except' && privacy !== 'only_share_with') return true;
+    const listed = audienceByStatus.get(String(row.id));
+    if (!listed || listed.size === 0) return false;
+    return privacy === 'contacts_except' ? !listed.has(userId) : listed.has(userId);
+  });
   const profiles = await applyPrivacyToList(c.env, userId, rows.map(row => ({ id: row.user_id, avatar_url: row.avatar_url })));
   return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })) });
 });

@@ -58,7 +58,8 @@ APP_TESTS=(
   feature/chats/ConversationTimelineTest
   feature/settings/BackupTextTest feature/settings/LogOutTextTest
   contract/KeyRoutesTest contract/StatusDurationContractTest
-  contract/StorageWipeContractTest core/util/CacheBudgetTest
+  contract/StorageWipeContractTest contract/StatusScaleContractTest
+  core/util/CacheBudgetTest
 )
 
 mkdir -p "$TOOLS"
