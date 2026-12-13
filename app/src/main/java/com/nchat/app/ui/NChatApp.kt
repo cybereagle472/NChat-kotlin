@@ -176,6 +176,18 @@ private fun HomeRoot() {
         )
     }
 
+    /*
+     * A status notification tapped in the shade (`NcNotifications` → `MainActivity`
+     * → `requestOpenStatus`): land on the Status tab. StatusScreen consumes the
+     * pending id itself — it opens the exact update (or clears the request when
+     * the status is gone) — so this effect only ever picks the tab, and picking
+     * the tab for the chat-quote flow's own request is a harmless no-op.
+     */
+    val pendingStatusId by ServiceLocator.statusRepository.pendingOpenStatusId.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingStatusId) {
+        if (pendingStatusId != null) navigator.selectTab(HomeTab.Status)
+    }
+
     // A call alert tapped in the shade or answered from IncomingCallActivity: bring the call screen back.
     val pendingCall by ServiceLocator.pendingCall.collectAsStateWithLifecycle()
     val callGate = rememberCallPermissionGate()

@@ -111,6 +111,20 @@ class StatusMasterContractTest {
         assertTrue("delete evicts the local copy", repo.contains("StatusMediaStore.evict"))
     }
 
+    @Test
+    fun `a friend's new status notifies and the tap lands on that exact update`() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        assertTrue("status:new raises a notification", repo.contains("Uploaded a status"))
+        assertTrue("never for my own posts", repo.contains("dto.userId != myId"))
+        val notifications = read("app/src/main/java/com/nchat/app/data/notifications/NcNotifications.kt")
+        assertTrue("the alert carries the status id", notifications.contains("EXTRA_STATUS_ID"))
+        assertTrue("the tap intent opens the status", notifications.contains("statusId != null"))
+        val main = read("app/src/main/java/com/nchat/app/MainActivity.kt")
+        assertTrue("MainActivity hands the id to the repository", main.contains("requestOpenStatus"))
+        val app = read("app/src/main/java/com/nchat/app/ui/NChatApp.kt")
+        assertTrue("the tap lands on the Status tab", app.contains("selectTab(HomeTab.Status)"))
+    }
+
     @Test fun layoutIsCollage4AndVoiceIsReal() {
         // Voice/Layout removed by owner 2026-12-09 — verify they are gone and not duplicated
         val s = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")

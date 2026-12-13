@@ -164,7 +164,34 @@ class RemoteStatusRepository(
                         val dto = row?.let {
                             runCatching { NcJson.format.decodeFromJsonElement<StatusDto>(it) }.getOrNull()
                         }
-                        if (dto == null) refresh() else applyIncoming(dto)
+                        if (dto == null) {
+                            refresh()
+                        } else {
+                            applyIncoming(dto)
+                            /*
+                             * WhatsApp's "new status update" line: one silent notification
+                             * per friend's post (status category, no heads-up), carrying the
+                             * poster's name and avatar. Tapping opens that exact update —
+                             * the id travels through MainActivity into requestOpenStatus.
+                             * Never for my own posts, never for a muted author; the worker
+                             * only sends this event to friends who can actually see it.
+                             */
+                            if (dto.id.isNotBlank() &&
+                                dto.userId.isNotBlank() && dto.userId != myId &&
+                                dto.userId !in _mutedAuthors.value
+                            ) {
+                                runCatching {
+                                    com.nchat.app.data.ServiceLocator.notifications.showEvent(
+                                        key = "status-${dto.id}",
+                                        title = dto.fullName?.takeIf { it.isNotBlank() } ?: "NChat",
+                                        body = "Uploaded a status — tap to view",
+                                        avatarUrl = dto.avatarUrl,
+                                        highPriority = false,
+                                        statusId = dto.id
+                                    )
+                                }
+                            }
+                        }
                     }
                     // Somebody looked at *my* status: only my own rows changed.
                     "status:view" -> refreshMine()
