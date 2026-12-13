@@ -10,7 +10,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
-import java.net.Uri
+import android.net.Uri
 
 /**
  * Plays a sealed status video **while it downloads** (Phase D — no video

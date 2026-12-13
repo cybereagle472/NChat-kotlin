@@ -999,10 +999,10 @@ private fun sealedStreamingSource(
     http: OkHttpClient,
     url: String,
     key: ByteArray
-): androidx.media3.source.ProgressiveMediaSource {
+): ProgressiveMediaSource {
     val resolved = resolveStatusMediaUrl(url)
     val cacheFile = StatusMediaStore.localFile(context, resolved)
-    return androidx.media3.source.ProgressiveMediaSource.Factory(
+    return ProgressiveMediaSource.Factory(
         { SealedVideoSource(http, resolved, key, cacheFile) }
     ).createMediaSource(MediaItem.fromUri(resolved))
 }
