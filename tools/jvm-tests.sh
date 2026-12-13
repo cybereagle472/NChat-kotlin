@@ -49,6 +49,7 @@ APP_MAIN=(
   feature/chats/EncryptionMarks.kt feature/chats/ChatPreview.kt core/util/VideoPlan.kt
   feature/chats/ConversationTimeline.kt feature/chats/RestoreText.kt
   feature/settings/BackupText.kt feature/settings/LogOutText.kt
+  core/util/CacheBudget.kt
 )
 APP_TESTS=(
   data/local/LocalStoresTest data/local/MessageStoreTest data/local/OutboxStoreTest
@@ -57,6 +58,7 @@ APP_TESTS=(
   feature/chats/ConversationTimelineTest
   feature/settings/BackupTextTest feature/settings/LogOutTextTest
   contract/KeyRoutesTest contract/StatusDurationContractTest
+  contract/StorageWipeContractTest core/util/CacheBudgetTest
 )
 
 mkdir -p "$TOOLS"
