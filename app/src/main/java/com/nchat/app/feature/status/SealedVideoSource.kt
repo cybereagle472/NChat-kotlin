@@ -224,7 +224,7 @@ class SealedVideoSource(
      * verifier (it only accepts the record in order); the prefix simply stays
      * where it is and catches up on the next sequential read.
      */
-    private fun serveRandom(buffer: ByteArray, offset: Int, length: Int): Int {
+    private fun serveRandom(buffer: ByteArray, offset: Int, length: Long): Int {
         var served = 0
         var position = readPos
         val end = position + length
@@ -251,7 +251,7 @@ class SealedVideoSource(
                 val plainBlock = E2eeStatus.decryptMediaRange(key, v1Nonce!!, blockStart, ct)
                     ?: throw IOException("cannot open video bytes")
                 val within = (position - blockStart).toInt()
-                val take = minOf(end - position, plainBlock.size - within).toInt()
+                val take = minOf(end - position, (plainBlock.size - within).toLong()).toInt()
                 System.arraycopy(plainBlock, within, buffer, offset + served, take)
                 served += take
                 position += take

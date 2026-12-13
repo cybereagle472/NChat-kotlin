@@ -59,7 +59,8 @@ APP_TESTS=(
   feature/settings/BackupTextTest feature/settings/LogOutTextTest
   contract/KeyRoutesTest contract/StatusDurationContractTest
   contract/StorageWipeContractTest contract/StatusScaleContractTest
-  contract/StatusStreamContractTest
+  contract/StatusStreamContractTest contract/StatusMasterContractTest
+  contract/StatusChunkedContractTest contract/OfflineCacheContractTest
   core/util/CacheBudgetTest
 )
 
