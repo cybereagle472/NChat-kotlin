@@ -84,6 +84,18 @@ class StatusMasterContractTest {
         assertTrue("asks are recorded to tell first-ask from refused", permissions.contains("nc_permission_state"))
     }
 
+    @Test
+    fun `gallery entry opens the picker directly and the status list stays fresh`() {
+        val entry = read("app/src/main/java/com/nchat/app/feature/status/StatusGalleryEntry.kt")
+        assertTrue("the FAB's gallery entry launches the system picker", entry.contains("PickMultipleVisualMedia"))
+        assertTrue("picks attach to the shared draft before the editor opens", entry.contains("session.addMedia"))
+        assertTrue("the editor opens only after a real attach", entry.contains("onAttached()"))
+        val home = read("app/src/main/java/com/nchat/app/ui/HomeScreen.kt")
+        assertTrue("home routes the gallery entry through the direct picker", home.contains("pickStatusGallery()"))
+        assertTrue("the status list refreshes on resume", home.contains("Lifecycle.Event.ON_RESUME"))
+        assertTrue("the status list polls while the Status tab is open", home.contains("delay(20_000)"))
+    }
+
     @Test fun layoutIsCollage4AndVoiceIsReal() {
         // Voice/Layout removed by owner 2026-12-09 — verify they are gone and not duplicated
         val s = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
