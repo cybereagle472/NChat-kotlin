@@ -4,7 +4,7 @@ import { requireAuth } from '../middleware/auth';
 import { limitSend, limitContact, limitStatus } from '../middleware/rate-limit';
 import { attachmentProofs, attachmentProofGuard, writeWithMediaReferences } from '../lib/media-access';
 import { exceedsTextLimits } from '../lib/input';
-import { applyPrivacyToList, areFriends, statusVisibleTo } from '../lib/privacy';
+import { applyPrivacyToList, areFriends, getAudienceSets, statusVisibleTo } from '../lib/privacy';
 import { newId, nowIso } from '../lib/id';
 import { broadcastToUser } from '../lib/realtime';
 import { localMediaKey } from '../lib/media-access';
@@ -71,7 +71,7 @@ status.post('/', limitSend, async (c) => {
   const proofs = await attachmentProofs(c.env, userId, [body.content_url, body.thumbnail_url]);
   if (!proofs) return c.json({ error: 'Cannot attach this file' }, 403);
   // Duration enforcement — client already gates, server is the source of truth.
-  // A video must state its length: skipping duration used to skip the 18s cap.
+  // A video must state its length: skipping duration used to skip the 20s cap.
   const rawDuration = body.duration;
   const durationNum = rawDuration == null ? null : Number(rawDuration);
   if (contentType === 'video' && durationNum == null) {
@@ -81,8 +81,8 @@ status.post('/', limitSend, async (c) => {
     if (!Number.isFinite(durationNum) || durationNum < 0 || durationNum > 180_000) {
       return c.json({ error: 'Invalid duration' }, 400);
     }
-    if (contentType === 'video' && durationNum > 18_000) {
-      return c.json({ error: 'Video status must be 18 seconds or less' }, 400);
+    if (contentType === 'video' && durationNum > 20_000) {
+      return c.json({ error: 'Video status must be 20 seconds or less' }, 400);
     }
     if (contentType === 'audio' && durationNum > 30_000) {
       return c.json({ error: 'Voice status must be 30 seconds or less' }, 400);
@@ -204,8 +204,30 @@ status.get('/mine', async (c) => {
 // Ordered oldest-first so a contact's multiple updates play back in the
 // order they actually happened (WhatsApp-style) — the client re-sorts
 // which *contact* appears first by most-recent activity separately.
+/** One feed page (Phase C): 50 statuses, oldest first, `created_at|id` cursor. */
+const FEED_PAGE_SIZE = 50;
+
 status.get('/feed', async (c) => {
   const userId = c.get('userId');
+  // Cursor pagination (Phase C): `?cursor=<created_at>|<id>` returns the next
+  // page in the same oldest-first order (ties broken by id, so the range is
+  // stable). A client that sends no cursor gets the full list exactly as
+  // before — the parameter is additive for older builds.
+  const cursor = c.req.query('cursor');
+  // Present (even empty) = paginated: empty is the first page, anything else
+  // must be `<created_at>|<id>` from the previous response. Absent = the full
+  // list, exactly as before the cursor existed.
+  const paginated = cursor !== undefined;
+  let cursorTime: string | null = null;
+  let cursorId: string | null = null;
+  if (paginated && cursor !== '') {
+    const cut = cursor.indexOf('|');
+    if (cut <= 0 || cut === cursor.length - 1) return c.json({ error: 'Invalid cursor' }, 400);
+    cursorTime = cursor.slice(0, cut);
+    cursorId = cursor.slice(cut + 1);
+  }
+  const cursorClause = cursorTime === null ? '' : 'AND (s.created_at > ? OR (s.created_at = ? AND s.id > ?))';
+  const limitClause = paginated ? `LIMIT ${FEED_PAGE_SIZE + 1}` : '';
   const { results } = await c.env.DB.prepare(
     `SELECT s.*, u.full_name, u.username, u.avatar_url,
        EXISTS(SELECT 1 FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id = ?) as viewed_by_me
@@ -219,18 +241,41 @@ status.get('/feed', async (c) => {
        AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.user_id = s.user_id AND b.blocked_user_id = ?)
          OR (b.user_id = ? AND b.blocked_user_id = s.user_id))
        AND s.user_id NOT IN (SELECT muted_user_id FROM muted_statuses WHERE user_id = ?)
-     ORDER BY s.created_at ASC`
+       ${cursorClause}
+     ORDER BY s.created_at ASC, s.id ASC
+     ${limitClause}`
   )
-    .bind(userId, userId, userId, userId, userId, userId)
-    .all<{ user_id: string; avatar_url: string | null; [key: string]: unknown }>();
-  const candidates = results ?? [];
-  const visible = await Promise.all(candidates.map(async (row) => ({
-    row,
-    allowed: await statusVisibleTo(c.env, row.user_id, userId, String(row.privacy), String(row.id)),
-  })));
-  const rows = visible.filter((entry) => entry.allowed).map((entry) => entry.row);
+    .bind(...[
+      userId, userId, userId, userId, userId, userId,
+      ...(cursorTime === null ? [] : [cursorTime, cursorTime, cursorId]),
+    ])
+    .all<{ user_id: string; avatar_url: string | null; privacy: string; id: string; created_at: string; [key: string]: unknown }>();
+  let candidates = results ?? [];
+  let nextCursor: string | null = null;
+  if (paginated) {
+    if (candidates.length > FEED_PAGE_SIZE) {
+      candidates = candidates.slice(0, FEED_PAGE_SIZE);
+      const last = candidates[candidates.length - 1];
+      nextCursor = `${last.created_at}|${last.id}`;
+    }
+  }
+  // Visibility in bulk (Phase C): the query above already guarantees friendship,
+  // no block and the account-wide gate for every candidate — what is left is
+  // the per-post custom audience, fetched in one query for the whole page
+  // instead of one query per status (the old per-row N+1).
+  const custom = candidates.filter((row) => row.privacy === 'contacts_except' || row.privacy === 'only_share_with');
+  const audienceByStatus = custom.length > 0
+    ? await getAudienceSets(c.env, custom.map((row) => String(row.id)))
+    : new Map<string, Set<string>>();
+  const rows = candidates.filter((row) => {
+    const privacy = String(row.privacy);
+    if (privacy !== 'contacts_except' && privacy !== 'only_share_with') return true;
+    const listed = audienceByStatus.get(String(row.id));
+    if (!listed || listed.size === 0) return false;
+    return privacy === 'contacts_except' ? !listed.has(userId) : listed.has(userId);
+  });
   const profiles = await applyPrivacyToList(c.env, userId, rows.map(row => ({ id: row.user_id, avatar_url: row.avatar_url })));
-  return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })) });
+  return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })), nextCursor });
 });
 
 status.post('/:id/view', limitStatus, async (c) => {
@@ -245,6 +290,17 @@ status.post('/:id/view', limitStatus, async (c) => {
   // Viewing your own status is not a "view" — don't record it, don't count
   // it, and don't notify yourself.
   if (statusRow.user_id === userId) {
+    return c.json({ success: true });
+  }
+  // Read receipts govern status views both ways (WhatsApp's rule): if either
+  // side has them turned off, the view is not recorded at all — the eye counter
+  // never moves behind the reader's back.
+  const receiptsOn = async (uid: string) => {
+    const row = await c.env.DB.prepare('SELECT read_receipts FROM privacy_settings WHERE user_id = ?')
+      .bind(uid).first<{ read_receipts: number | null }>();
+    return row == null || Number(row.read_receipts ?? 1) !== 0;
+  };
+  if (!(await receiptsOn(statusRow.user_id)) || !(await receiptsOn(userId))) {
     return c.json({ success: true });
   }
 
@@ -383,6 +439,48 @@ status.get('/muted', async (c) => {
     .bind(userId)
     .all<{ muted_user_id: string }>();
   return c.json({ muted: (results ?? []).map((r) => r.muted_user_id) });
+});
+
+// Muted authors' statuses, for the screen's "Muted updates" section (WhatsApp's
+// list): hidden from /feed by the main query's NOT IN, but still readable and
+// unmute-able from the viewer. Every privacy, block and friendship rule of
+// /feed applies — only the mute filter is flipped.
+status.get('/muted-feed', async (c) => {
+  const userId = c.get('userId');
+  const { results } = await c.env.DB.prepare(
+    `SELECT s.*, u.full_name, u.username, u.avatar_url,
+       EXISTS(SELECT 1 FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id = ?) as viewed_by_me
+     FROM statuses s
+     JOIN users u ON u.id = s.user_id
+     JOIN friendships f ON (f.user1_id = ? AND f.user2_id = s.user_id) OR (f.user2_id = ? AND f.user1_id = s.user_id)
+     LEFT JOIN privacy_settings ps ON ps.user_id = s.user_id
+     WHERE datetime(s.expires_at) > datetime('now')
+       AND s.privacy IN ('everyone', 'contacts', 'contacts_except', 'only_share_with')
+       AND coalesce(ps.status_visibility, 'contacts') IN ('everyone', 'contacts')
+       AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.user_id = s.user_id AND b.blocked_user_id = ?)
+         OR (b.user_id = ? AND b.blocked_user_id = s.user_id))
+       AND s.user_id IN (SELECT muted_user_id FROM muted_statuses WHERE user_id = ?)
+     ORDER BY s.created_at ASC`
+  )
+    .bind(userId, userId, userId, userId, userId, userId)
+    .all<{ user_id: string; avatar_url: string | null; [key: string]: unknown }>();
+  const candidates = results ?? [];
+  // Same bulk visibility as /feed (Phase C): friendship, blocks and the
+  // account-wide gate are already guaranteed by the query — only the
+  // per-post custom audience needs checking, in one query for the page.
+  const custom = candidates.filter((row) => row.privacy === 'contacts_except' || row.privacy === 'only_share_with');
+  const audienceByStatus = custom.length > 0
+    ? await getAudienceSets(c.env, custom.map((row) => String(row.id)))
+    : new Map<string, Set<string>>();
+  const rows = candidates.filter((row) => {
+    const privacy = String(row.privacy);
+    if (privacy !== 'contacts_except' && privacy !== 'only_share_with') return true;
+    const listed = audienceByStatus.get(String(row.id));
+    if (!listed || listed.size === 0) return false;
+    return privacy === 'contacts_except' ? !listed.has(userId) : listed.has(userId);
+  });
+  const profiles = await applyPrivacyToList(c.env, userId, rows.map(row => ({ id: row.user_id, avatar_url: row.avatar_url })));
+  return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })) });
 });
 
 export default status;

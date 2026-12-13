@@ -145,7 +145,7 @@ fun StatusMediaComposeScreen(
             val dur = withContext(Dispatchers.IO) {
                 runCatching { videoDurationMs(context, uri) }.getOrNull() ?: 0L
             }
-            if (dur > MAX_VIDEO_STATUS_MS) { NcToaster.show("Trimmed video still over 18 seconds"); return@launch }
+            if (dur > MAX_VIDEO_STATUS_MS) { NcToaster.show("Trimmed video still over 20 seconds"); return@launch }
             val raw = withContext(Dispatchers.IO) {
                 runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
             }
@@ -205,7 +205,7 @@ fun StatusMediaComposeScreen(
             for (uri in uris) {
                 when (val result = prepareStatusMedia(context, uri, session.hd)) {
                     is PrepareResult.Ready -> prepared.add(result.media)
-                    is PrepareResult.TooLong -> { failed++; NcToaster.show("Skipped — status videos are 18s or under (Trim is available per video)") }
+                    is PrepareResult.TooLong -> { failed++; NcToaster.show("Skipped — status videos are 20s or under (Trim is available per video)") }
                     PrepareResult.TooLarge -> { failed++; NcToaster.show("Skipped — that file is over 48MB") }
                     PrepareResult.Unreadable -> failed++
                 }
@@ -213,7 +213,7 @@ fun StatusMediaComposeScreen(
             withContext(Dispatchers.Main) {
                 galleryPicking = false
                 prepared.forEach { session.addMedia(it) }
-                if (prepared.isEmpty() && failed > 0) NcToaster.show("Nothing could be added — check size (48MiB) / duration (18s)")
+                if (prepared.isEmpty() && failed > 0) NcToaster.show("Nothing could be added — check size (48MiB) / duration (20s)")
             }
         }
     }
@@ -338,7 +338,7 @@ fun StatusMediaComposeScreen(
                         // never waits on a camera permission it does not need.
                         Icon(Icons.Rounded.Collections, contentDescription = null, tint = Color(0x99FFFFFF), modifier = Modifier.size(48.dp))
                         Text("Capture or choose your media", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-                        Text("Photos, videos or mixed — up to 7 in order · video 18s max", color = Color(0x99FFFFFF), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                        Text("Photos, videos or mixed — up to 7 in order · video 20s max", color = Color(0x99FFFFFF), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                         Row(modifier = Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             // One camera for both shot types — tap for photo, hold to record
                             // video in the same viewfinder, WhatsApp's way. No second entry.
@@ -607,7 +607,7 @@ fun StatusMediaComposeScreen(
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { showTrimOffer = false },
                 title = { Text("Video too long", color = Color.White) },
-                text = { Text("This video is ${formatDuration(pendingTrimDuration)} — status videos can be up to 18 seconds. Trim it now?", color = Color(0xCCFFFFFF)) },
+                text = { Text("This video is ${formatDuration(pendingTrimDuration)} — status videos can be up to 20 seconds. Trim it now?", color = Color(0xCCFFFFFF)) },
                 containerColor = Color(0xFF111827),
                 confirmButton = {
                     androidx.compose.material3.TextButton(onClick = {

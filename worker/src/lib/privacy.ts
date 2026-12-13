@@ -56,6 +56,29 @@ export async function getPrivacySettingsMap(env: Env, userIds: string[]): Promis
   return map;
 }
 
+/**
+ * Batch: which users each custom-audience status lists — one query per chunk
+ * instead of one per status (Phase C: the feed used to ask this per row).
+ * An empty or missing set means the status lists nobody.
+ */
+export async function getAudienceSets(env: Env, statusIds: string[]): Promise<Map<string, Set<string>>> {
+  const map = new Map<string, Set<string>>();
+  const ids = [...new Set(statusIds)].filter(Boolean);
+  if (ids.length === 0) return map;
+  for (let i = 0; i < ids.length; i += 90) {
+    const chunk = ids.slice(i, i + 90);
+    const placeholders = chunk.map(() => '?').join(',');
+    const { results } = await env.DB.prepare(
+      `SELECT status_id, user_id FROM status_audience WHERE status_id IN (${placeholders})`
+    ).bind(...chunk).all<{ status_id: string; user_id: string }>();
+    for (const r of results ?? []) {
+      if (!map.has(r.status_id)) map.set(r.status_id, new Set());
+      map.get(r.status_id)!.add(r.user_id);
+    }
+  }
+  return map;
+}
+
 export async function upsertPrivacySettings(
   env: Env,
   userId: string,

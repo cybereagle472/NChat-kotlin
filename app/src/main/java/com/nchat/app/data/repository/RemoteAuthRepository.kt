@@ -34,7 +34,13 @@ class RemoteAuthRepository(
      */
     private val onPhone: AccountOnPhone? = null,
     /** Registers this phone's public keys with the server; started after every sign-in. */
-    private val syncKeys: () -> Unit = {}
+    private val syncKeys: () -> Unit = {},
+    /**
+     * Removes the account's status caches — opened media and the sealed list
+     * copy (Phase B): 24-hour content never outlives its session, whichever
+     * way the account signs out.
+     */
+    private val wipeStatusCaches: suspend (String?) -> Unit = {}
 ) : AuthRepository {
 
     // No session without its tokens: an e-mail address that outlived them (a session that expired
@@ -178,7 +184,10 @@ class RemoteAuthRepository(
         return try {
             api.deleteAccount(password)
             // Account and all sessions are gone server-side: wipe local credentials, keys, and caches.
+            val uid = tokens.userId
             tokens.clear()
+            // The status caches go with the account itself (Phase B).
+            scope.launch { runCatching { wipeStatusCaches(uid) } }
             onPhone?.left(LogOut.Erase)
             cache?.clear()
             _session.value = null
@@ -193,8 +202,13 @@ class RemoteAuthRepository(
 
     override fun logOut(how: LogOut) {
         val refresh = tokens.refreshToken
+        // Named before the tokens go: the status caches are per account.
+        val uid = tokens.userId
         // Forget the session immediately: logging out must never depend on the network.
         tokens.clear()
+        // Status media and the status list copy are 24-hour content — they go
+        // with the session itself, before any of the "keep" decisions below.
+        scope.launch { runCatching { wipeStatusCaches(uid) } }
         // Here and now nothing of the account is shown, opened or sealed any more. Erasing
         // removes its keys and every message they opened as well; keeping leaves them for the
         // same account to find. What comes back names the public key the server should stop

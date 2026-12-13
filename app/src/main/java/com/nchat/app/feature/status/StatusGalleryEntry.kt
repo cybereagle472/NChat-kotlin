@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
  * media" stop in between (WhatsApp's timing). The editor screen appears only when
  * there is something to edit; cancelling the picker stays on the status list.
  *
- * The prepare rules are the composer's own, byte for byte: 18s / 48MB with the same
+ * The prepare rules are the composer's own, byte for byte: 20s / 48MB with the same
  * skip toasts, single-flight so a double-tap can never stack two galleries. The
  * composer's auto-open guard (`entry == "gallery" && media.isEmpty()`) stays quiet
  * because the draft is already populated when it mounts.
@@ -48,7 +48,7 @@ fun rememberStatusGalleryEntry(onAttached: () -> Unit): () -> Unit {
                     is PrepareResult.Ready -> prepared.add(result.media)
                     is PrepareResult.TooLong -> {
                         failed++
-                        NcToaster.show("Skipped — status videos are 18s or under (Trim is available per video)")
+                        NcToaster.show("Skipped — status videos are 20s or under (Trim is available per video)")
                     }
                     PrepareResult.TooLarge -> {
                         failed++
@@ -61,7 +61,7 @@ fun rememberStatusGalleryEntry(onAttached: () -> Unit): () -> Unit {
                 picking = false
                 if (prepared.isEmpty()) {
                     if (failed > 0) {
-                        NcToaster.show("Nothing could be added — check size (48MiB) / duration (18s)")
+                        NcToaster.show("Nothing could be added — check size (48MiB) / duration (20s)")
                     }
                     // Nothing to edit: never show the empty composer.
                     return@withContext

@@ -130,6 +130,8 @@ fun StatusScreen(
     onComposeMedia: (String) -> Unit = {},
     onDeleteStatus: (String) -> Unit = {},
     mutedAuthorIds: Set<String> = emptySet(),
+    /** Muted authors' updates — shown only inside the collapsible section below. */
+    mutedStatuses: List<StatusUpdate> = emptyList(),
     onMuteAuthor: (String) -> Unit = {},
     onUnmuteAuthor: (String) -> Unit = {},
     loadViewers: suspend (String) -> List<StatusViewer> = { emptyList() },
@@ -151,6 +153,9 @@ fun StatusScreen(
     val extra = NcTheme.extra
     val mine = remember(statuses) { statuses.filter { it.isMine }.sortedBy { it.timestamp } }
     val runs = remember(statuses) { buildRuns(statuses) }
+    // WhatsApp's "Muted updates": a collapsed group at the bottom of the list.
+    val mutedRuns = remember(mutedStatuses) { buildRuns(mutedStatuses) }
+    var mutedExpanded by remember { mutableStateOf(false) }
 
     var viewing by remember { mutableStateOf<List<StatusUpdate>?>(null) }
     var startIndex by remember { mutableStateOf(0) }
@@ -262,6 +267,43 @@ fun StatusScreen(
                         onOpen = { openRun(run.items) },
                         onLongPress = { menuFor = run }
                     )
+                }
+
+                // The muted group: collapsed by default, rows inside open the
+                // viewer where the author can be unmuted again.
+                if (mutedRuns.isNotEmpty()) {
+                    item(key = "muted-header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { mutedExpanded = !mutedExpanded }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = extra.textMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(
+                                text = "Muted updates",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = extra.textMuted
+                            )
+                        }
+                    }
+                    if (mutedExpanded) {
+                        items(items = mutedRuns, key = { "muted-${it.authorId}" }) { run ->
+                            StatusRunRow(
+                                run = run,
+                                muted = true,
+                                onOpen = { openRun(run.items) },
+                                onLongPress = { menuFor = run }
+                            )
+                        }
+                    }
                 }
 
                 item(key = "status-footer") {

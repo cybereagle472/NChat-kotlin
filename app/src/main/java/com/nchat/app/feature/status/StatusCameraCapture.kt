@@ -131,7 +131,7 @@ fun StatusCameraCapture(
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .build()
         val recorder = Recorder.Builder()
-            // 720p by default: comfortable for an 18s status and safely inside the
+            // 720p by default: comfortable for a 20s status and safely inside the
             // 48MB ceiling; the strategy steps down when a device lacks it.
             .setQualitySelector(
                 QualitySelector.from(Quality.HD, FallbackStrategy.higherQualityOrLowerThan(Quality.SD))

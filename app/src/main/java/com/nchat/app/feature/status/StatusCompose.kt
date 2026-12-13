@@ -62,8 +62,8 @@ import java.util.UUID
 /** Status media is capped: a long story, not a film. */
 const val MAX_STATUS_BYTES = 48 * 1024 * 1024
 
-/** Video status ceiling — 18s enforced on pick. */
-const val MAX_VIDEO_STATUS_MS = 18_000L
+/** Video status ceiling — 20s (owner decision 2026-12-13), enforced on pick. */
+const val MAX_VIDEO_STATUS_MS = 20_000L
 
 /** A status caption is short by design; this is WhatsApp's own ceiling. */
 const val MAX_STATUS_TEXT = 700
@@ -188,14 +188,44 @@ object StatusComposeSession {
 
     private fun newClientId(): String = UUID.randomUUID().toString().replace("-", "")
 
-    /** Opening the text editor: per-post choices reset, the written draft survives. */
+    /*
+     * WhatsApp remembers the last audience a status was shared with and starts
+     * the next composer from it (owner decision 4A) — resetting to Contacts
+     * could silently widen a restricted post. Stored on this phone only.
+     */
+    private const val AUDIENCE_PREFS = "nchat_prefs"
+    private const val AUDIENCE_KEY = "status_last_audience"
+
+    private fun lastAudience(): Pair<String, Set<String>> {
+        val raw = runCatching {
+            com.nchat.app.data.ServiceLocator.appContextForMedia()
+                ?.getSharedPreferences(AUDIENCE_PREFS, android.content.Context.MODE_PRIVATE)
+                ?.getString(AUDIENCE_KEY, null)
+        }.getOrNull() ?: return "contacts" to emptySet()
+        val privacy = raw.substringBefore('|', "").takeIf { it.isNotBlank() } ?: "contacts"
+        val ids = raw.substringAfter('|', "").split(',').filter { it.isNotBlank() }.toSet()
+        return privacy to ids
+    }
+
+    /** Called after a successful post: this is the audience the next one starts from. */
+    fun rememberAudience(privacy: String, audienceIds: Set<String>) {
+        runCatching {
+            com.nchat.app.data.ServiceLocator.appContextForMedia()
+                ?.getSharedPreferences(AUDIENCE_PREFS, android.content.Context.MODE_PRIVATE)?.edit()
+                ?.putString(AUDIENCE_KEY, "$privacy|${audienceIds.joinToString(",")}")
+                ?.apply()
+        }
+    }
+
+    /** Opening the text editor: per-post choices reset to the last audience used, the written draft survives. */
     fun startText() {
-        privacy = "contacts"
-        audienceIds = emptySet()
+        val (lastPrivacy, lastIds) = lastAudience()
+        privacy = lastPrivacy
+        audienceIds = lastIds
         textClientId = newClientId()
     }
 
-    /** Opening the media editor: a fresh run of picks for this entry. */
+    /** Opening the media editor: a fresh run of picks for this entry, last audience kept. */
     fun startMedia(entry: String) {
         this.entry = entry
         media.clear()
@@ -203,8 +233,9 @@ object StatusComposeSession {
         currentIndex = 0
         caption = ""
         hd = false
-        privacy = "contacts"
-        audienceIds = emptySet()
+        val (lastPrivacy, lastIds) = lastAudience()
+        privacy = lastPrivacy
+        audienceIds = lastIds
     }
 
     /** The text editor's close button — the draft is thrown away on purpose. */
@@ -253,7 +284,7 @@ object StatusComposeSession {
 
 sealed interface PrepareResult {
     data class Ready(val media: PickedStatusMedia) : PrepareResult
-    /** Over the 18s ceiling — the caller offers Trim instead of a hard reject. */
+    /** Over the 20s ceiling — the caller offers Trim instead of a hard reject. */
     data class TooLong(val durationMs: Long) : PrepareResult
     data object TooLarge : PrepareResult
     data object Unreadable : PrepareResult
@@ -587,7 +618,7 @@ fun StatusPreviewVideo(
                         .padding(vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("Trim to 18s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Trim to 20s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

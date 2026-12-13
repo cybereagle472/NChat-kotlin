@@ -611,7 +611,19 @@ class NChatApi(private val client: ApiClient) {
 
     suspend fun myStatuses(): StatusesEnvelope = decode(client.get("/status/mine"))
 
-    suspend fun statusFeed(): StatusesEnvelope = decode(client.get("/status/feed"))
+    /**
+     * The feed, paged (Phase C): pass `""` for the first page and keep passing
+     * the returned `nextCursor` until it comes back null. A null cursor keeps
+     * the pre-cursor behaviour — the full list in one response.
+     */
+    suspend fun statusFeed(cursor: String? = null): StatusesEnvelope {
+        val path = if (cursor == null) "/status/feed"
+        else "/status/feed?cursor=" + java.net.URLEncoder.encode(cursor, "UTF-8")
+        return decode(client.get(path))
+    }
+
+    /** Muted authors' statuses — the "Muted updates" section (WhatsApp's list). */
+    suspend fun mutedStatusFeed(): StatusesEnvelope = decode(client.get("/status/muted-feed"))
 
     suspend fun createStatus(
         textContent: String,

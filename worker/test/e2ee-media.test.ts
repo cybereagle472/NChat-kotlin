@@ -107,6 +107,33 @@ describe('a sealed file for one person', () => {
     expect((await read(file.key)).status).toBe(401);
   });
 
+  it('answers a byte range so a video can play while it downloads', async () => {
+    const [alice, bob] = await Promise.all([signup('rangalice'), signup('rangbob')]);
+    await becomeFriends(alice, bob);
+
+    const file = await uploaded(alice.token, { sealed_for_user: bob.id });
+
+    const ranged = await SELF.fetch(`https://example.test/media/file/${file.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}`, Range: 'bytes=100-199' },
+    });
+    expect(ranged.status).toBe(206);
+    expect(ranged.headers.get('content-range')).toBe(`bytes 100-199/${sealedBytes.length}`);
+    expect(ranged.headers.get('accept-ranges')).toBe('bytes');
+    expect(new Uint8Array(await ranged.arrayBuffer())).toEqual(sealedBytes.slice(100, 200));
+
+    // An open-ended range runs to the last byte.
+    const tail = await SELF.fetch(`https://example.test/media/file/${file.key}`, {
+      headers: { Authorization: `Bearer ${bob.token}`, Range: `bytes=${sealedBytes.length - 4}-` },
+    });
+    expect(tail.status).toBe(206);
+    expect(new Uint8Array(await tail.arrayBuffer())).toEqual(sealedBytes.slice(sealedBytes.length - 4));
+
+    // Without a Range the answer is the whole file, exactly as before.
+    const full = await read(file.key, bob.token);
+    expect(full.status).toBe(200);
+    expect(new Uint8Array(await full.arrayBuffer())).toEqual(sealedBytes);
+  });
+
   it('keeps nothing about the file but its size', async () => {
     const [alice, bob] = await Promise.all([signup('alice'), signup('bob')]);
     await becomeFriends(alice, bob);
