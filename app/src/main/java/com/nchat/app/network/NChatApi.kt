@@ -613,6 +613,9 @@ class NChatApi(private val client: ApiClient) {
 
     suspend fun statusFeed(): StatusesEnvelope = decode(client.get("/status/feed"))
 
+    /** Muted authors' statuses — the "Muted updates" section (WhatsApp's list). */
+    suspend fun mutedStatusFeed(): StatusesEnvelope = decode(client.get("/status/muted-feed"))
+
     suspend fun createStatus(
         textContent: String,
         contentType: String = "text",

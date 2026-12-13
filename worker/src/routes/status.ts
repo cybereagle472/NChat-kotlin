@@ -71,7 +71,7 @@ status.post('/', limitSend, async (c) => {
   const proofs = await attachmentProofs(c.env, userId, [body.content_url, body.thumbnail_url]);
   if (!proofs) return c.json({ error: 'Cannot attach this file' }, 403);
   // Duration enforcement — client already gates, server is the source of truth.
-  // A video must state its length: skipping duration used to skip the 18s cap.
+  // A video must state its length: skipping duration used to skip the 20s cap.
   const rawDuration = body.duration;
   const durationNum = rawDuration == null ? null : Number(rawDuration);
   if (contentType === 'video' && durationNum == null) {
@@ -81,8 +81,8 @@ status.post('/', limitSend, async (c) => {
     if (!Number.isFinite(durationNum) || durationNum < 0 || durationNum > 180_000) {
       return c.json({ error: 'Invalid duration' }, 400);
     }
-    if (contentType === 'video' && durationNum > 18_000) {
-      return c.json({ error: 'Video status must be 18 seconds or less' }, 400);
+    if (contentType === 'video' && durationNum > 20_000) {
+      return c.json({ error: 'Video status must be 20 seconds or less' }, 400);
     }
     if (contentType === 'audio' && durationNum > 30_000) {
       return c.json({ error: 'Voice status must be 30 seconds or less' }, 400);
@@ -247,6 +247,17 @@ status.post('/:id/view', limitStatus, async (c) => {
   if (statusRow.user_id === userId) {
     return c.json({ success: true });
   }
+  // Read receipts govern status views both ways (WhatsApp's rule): if either
+  // side has them turned off, the view is not recorded at all — the eye counter
+  // never moves behind the reader's back.
+  const receiptsOn = async (uid: string) => {
+    const row = await c.env.DB.prepare('SELECT read_receipts FROM privacy_settings WHERE user_id = ?')
+      .bind(uid).first<{ read_receipts: number | null }>();
+    return row == null || Number(row.read_receipts ?? 1) !== 0;
+  };
+  if (!(await receiptsOn(statusRow.user_id)) || !(await receiptsOn(userId))) {
+    return c.json({ success: true });
+  }
 
   // Repeat the audience, block and expiry checks in the write, because the
   // status may have changed since it was read above. Both audience settings
@@ -383,6 +394,39 @@ status.get('/muted', async (c) => {
     .bind(userId)
     .all<{ muted_user_id: string }>();
   return c.json({ muted: (results ?? []).map((r) => r.muted_user_id) });
+});
+
+// Muted authors' statuses, for the screen's "Muted updates" section (WhatsApp's
+// list): hidden from /feed by the main query's NOT IN, but still readable and
+// unmute-able from the viewer. Every privacy, block and friendship rule of
+// /feed applies — only the mute filter is flipped.
+status.get('/muted-feed', async (c) => {
+  const userId = c.get('userId');
+  const { results } = await c.env.DB.prepare(
+    `SELECT s.*, u.full_name, u.username, u.avatar_url,
+       EXISTS(SELECT 1 FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id = ?) as viewed_by_me
+     FROM statuses s
+     JOIN users u ON u.id = s.user_id
+     JOIN friendships f ON (f.user1_id = ? AND f.user2_id = s.user_id) OR (f.user2_id = ? AND f.user1_id = s.user_id)
+     LEFT JOIN privacy_settings ps ON ps.user_id = s.user_id
+     WHERE datetime(s.expires_at) > datetime('now')
+       AND s.privacy IN ('everyone', 'contacts', 'contacts_except', 'only_share_with')
+       AND coalesce(ps.status_visibility, 'contacts') IN ('everyone', 'contacts')
+       AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.user_id = s.user_id AND b.blocked_user_id = ?)
+         OR (b.user_id = ? AND b.blocked_user_id = s.user_id))
+       AND s.user_id IN (SELECT muted_user_id FROM muted_statuses WHERE user_id = ?)
+     ORDER BY s.created_at ASC`
+  )
+    .bind(userId, userId, userId, userId, userId, userId)
+    .all<{ user_id: string; avatar_url: string | null; [key: string]: unknown }>();
+  const candidates = results ?? [];
+  const visible = await Promise.all(candidates.map(async (row) => ({
+    row,
+    allowed: await statusVisibleTo(c.env, row.user_id, userId, String(row.privacy), String(row.id)),
+  })));
+  const rows = visible.filter((entry) => entry.allowed).map((entry) => entry.row);
+  const profiles = await applyPrivacyToList(c.env, userId, rows.map(row => ({ id: row.user_id, avatar_url: row.avatar_url })));
+  return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })) });
 });
 
 export default status;

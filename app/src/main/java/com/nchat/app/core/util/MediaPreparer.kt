@@ -133,8 +133,6 @@ object MediaPreparer {
      */
     fun prepare(context: Context, uri: Uri, fileName: String, hd: Boolean = false): Prepared? {
         val resolver = context.contentResolver
-        val maxDim = if (hd) MAX_DIMENSION_HD else MAX_DIMENSION
-        val quality = if (hd) QUALITY_HD else QUALITY
 
         // Pass 1: bounds only, so a 50 MP photo is never fully decoded.
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -142,6 +140,11 @@ object MediaPreparer {
             resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         }.getOrNull() ?: return null
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        // The profile fits the target to the picture's own shape — a square or a
+        // wide frame needs less side than a tall one at the same quality budget
+        // (owner decision 2B: adaptive, with no new settings or flags).
+        val (maxDim, quality) = profileDimensions(adaptiveProfile(bounds.outWidth, bounds.outHeight, hd))
 
         // Pass 2: decode at the smallest power-of-two sample that is still >= the target.
         val options = BitmapFactory.Options().apply {

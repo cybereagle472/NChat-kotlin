@@ -50,6 +50,8 @@ interface StatusRepository {
 
     /** Authors whose updates this account muted (`GET /status/muted`, bare user ids). */
     val mutedAuthors: StateFlow<Set<String>>
+    /** Muted authors' updates, for the collapsible "Muted updates" section. */
+    val mutedFeed: StateFlow<List<StatusUpdate>>
 
     fun refresh()
 
@@ -147,6 +149,8 @@ class RemoteStatusRepository(
 
     private val _mutedAuthors = MutableStateFlow<Set<String>>(emptySet())
     override val mutedAuthors: StateFlow<Set<String>> = _mutedAuthors.asStateFlow()
+    private val _mutedFeed = MutableStateFlow<List<StatusUpdate>>(emptyList())
+    override val mutedFeed: StateFlow<List<StatusUpdate>> = _mutedFeed.asStateFlow()
 
     init {
         scope.launch {
@@ -219,10 +223,25 @@ class RemoteStatusRepository(
         refresh()
     }
 
+    init {
+        // A dropped connection used to mean missed status events until some other
+        // trigger noticed. The friends list already resyncs on reconnect; the
+        // status list now does too (owner decision 1A: best-effort live events
+        // plus automatic resync — no push service).
+        scope.launch {
+            socket.state.collect { state ->
+                if (state == com.nchat.app.network.ConnectionState.Connected) {
+                    runCatching { refresh() }
+                }
+            }
+        }
+    }
+
     override fun refresh() {
         scope.launch {
             val mineResult = runCatching { api.myStatuses().statuses }
             val feedResult = runCatching { api.statusFeed().statuses }
+            val mutedResult = runCatching { api.mutedStatusFeed().statuses }
             runCatching { api.mutedStatuses().muted }.getOrNull()?.let { _mutedAuthors.value = it.toSet() }
             if (mineResult.isFailure || feedResult.isFailure) {
                 // Could not reach the server: the cache stands in, but only in
@@ -236,27 +255,35 @@ class RemoteStatusRepository(
             }
             val mine = mineResult.getOrDefault(emptyList())
             val feed = feedResult.getOrDefault(emptyList())
+            val mutedFeed = mutedResult.getOrDefault(emptyList())
             // One request opens every key this account is missing from the feed —
             // a per-status walk here is what made a fresh list take seconds before
             // anything was readable. Own keys were saved when they were posted and
-            // hit the local store instead.
-            val missingFeedKeys = feed
+            // hit the local store instead. The muted section rides the same batch.
+            val missingFeedKeys = (feed + mutedFeed)
                 .filter { !it.e2eePayload.isNullOrBlank() && com.nchat.app.network.E2eeResourceKeys.getStatus(it.id) == null }
                 .map { it.id to it.userId }
+                .distinct()
             if (missingFeedKeys.isNotEmpty()) {
                 com.nchat.app.network.E2eeResourceKeys.fetchStatusKeysBatch(missingFeedKeys)
             }
             val myName = tokens.fullName ?: "You"
             val decryptedMine = mine.map { it.decryptedModel(myName, isMine = true) }
             val decryptedFeed = feed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
+            val decryptedMuted = mutedFeed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
             val merged = (decryptedMine.map { it.update } + decryptedFeed.map { it.update })
                 .filter { it.expiresAt == 0L || it.expiresAt > System.currentTimeMillis() }
             _statuses.value = merged
+            // The muted section is its own list: never mixed into the main one,
+            // never cached (it is small and always re-fetched with the feed).
+            _mutedFeed.value = decryptedMuted.map { it.update }
+                .filter { it.expiresAt == 0L || it.expiresAt > System.currentTimeMillis() }
             saveCache(merged)
             cleanupExpiredCache()
             // Retry budgets belong to ids that are still on screen.
-            keyRetryCounts.keys.retainAll(merged.map { it.id }.toSet())
-            scheduleKeyRetry((decryptedMine + decryptedFeed).filter { it.keyMissing }.map { it.update.id })
+            val liveIds = (merged + _mutedFeed.value).map { it.id }.toSet()
+            keyRetryCounts.keys.retainAll(liveIds)
+            scheduleKeyRetry((decryptedMine + decryptedFeed + decryptedMuted).filter { it.keyMissing }.map { it.update.id })
             // Warm the viewers dialog for my own updates — the eye opens instantly.
             prefetchViewers()
         }
@@ -441,6 +468,9 @@ class RemoteStatusRepository(
             }
             insertOptimistic(dto)
             pendingStatusKeys.remove(cid)
+            // This audience is what the next composer starts from (WhatsApp's
+            // remembered-last-audience) — saved only after a confirmed post.
+            com.nchat.app.feature.status.StatusComposeSession.rememberAudience(privacy, audienceIds.toSet())
             _post.value = StatusPost.Idle
             refresh()
         }
@@ -520,6 +550,7 @@ class RemoteStatusRepository(
                     // replays them under the same client ids (server dedups).
                     insertOptimistic(created)
                 }
+                com.nchat.app.feature.status.StatusComposeSession.rememberAudience(privacy, audienceIds.toSet())
                 _post.value = StatusPost.Idle
                 refresh()
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }

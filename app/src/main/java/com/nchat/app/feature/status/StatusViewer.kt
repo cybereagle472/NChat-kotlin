@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -133,6 +135,10 @@ fun StatusViewer(
     var videoProgress by remember(current.id) { mutableFloatStateOf(0f) }
     /** A photo's clock starts when the photo is on screen, not while it is still arriving. */
     var photoReady by remember(current.id) { mutableStateOf(false) }
+    // Success-only "really on screen" flags — a view is counted from these, not
+    // from the segment opening (owner decision 6A).
+    var photoSeen by remember(current.id) { mutableStateOf(false) }
+    var videoSeen by remember(current.id) { mutableStateOf(false) }
 
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var viewers by remember { mutableStateOf<List<com.nchat.app.data.model.StatusViewer>>(emptyList()) }
@@ -185,10 +191,16 @@ fun StatusViewer(
     // A new item starts unread-to-read and from the beginning. The reset is keyed on the
     // update's own id, so re-reading the same update later in the run starts it over too.
     LaunchedEffect(current.id) {
-        onViewed(current.id)
+        // Text is seen the moment its segment is on screen; photo and video report
+        // a view only when the content actually renders (owner decision 6A —
+        // "a view counts when they see it"). The server also gates views on the
+        // read-receipts setting of both people.
+        if (!isVideo && !isPhoto) onViewed(current.id)
         progress.snapTo(0f)
         videoProgress = 0f
         photoReady = false
+        photoSeen = false
+        videoSeen = false
     }
 
     // The photo's “it is on screen” arrives asynchronously and may land after the viewer moved
@@ -196,6 +208,16 @@ fun StatusViewer(
     val markPhotoReady = rememberUpdatedState<() -> Unit> {
         if (statuses.getOrNull(indexState.value)?.id == current.id) photoReady = true
     }
+    // Success-only twin of the flag above: a failed picture is not a view.
+    val markPhotoSeen = rememberUpdatedState<() -> Unit> {
+        if (statuses.getOrNull(indexState.value)?.id == current.id) photoSeen = true
+    }
+    LaunchedEffect(photoSeen) { if (photoSeen) onViewed(current.id) }
+    // First frame of a clip is the moment it is really seen.
+    val markVideoSeen = rememberUpdatedState<() -> Unit> {
+        if (statuses.getOrNull(indexState.value)?.id == current.id) videoSeen = true
+    }
+    LaunchedEffect(videoSeen) { if (videoSeen) onViewed(current.id) }
 
     // A viewer opened just before the 24-hour boundary must not keep the status visible past it.
     LaunchedEffect(current.id, current.expiresAt) {
@@ -276,7 +298,8 @@ fun StatusViewer(
                 // latest value so a long clip's recomposition can never replay an old one.
                 onProgress = { fraction -> progressUpdate.value.invoke(fraction) },
                 onFinished = { finishUpdate.value.invoke() },
-                onFailed = { failureUpdate.value.invoke() }
+                onFailed = { failureUpdate.value.invoke() },
+                onSeen = { markVideoSeen.value.invoke() }
             )
 
             isPhoto -> key(current.id) {
@@ -286,7 +309,8 @@ fun StatusViewer(
                     statusId = current.id,
                     ownerId = current.authorId,
                     expectKey = current.e2ee,
-                    onReady = { markPhotoReady.value.invoke() }
+                    onReady = { markPhotoReady.value.invoke() },
+                    onSeen = { markPhotoSeen.value.invoke() }
                 )
             }
 
@@ -537,7 +561,7 @@ fun StatusViewer(
  * still advances instead of trapping the viewer.
  */
 @Composable
-private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ownerId: String, expectKey: Boolean, onReady: () -> Unit) {
+private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ownerId: String, expectKey: Boolean, onReady: () -> Unit, onSeen: () -> Unit = {}) {
     val context = LocalContext.current
     // Loading can report several states; the clock starts once and the toast is said once.
     var settled by remember(url) { mutableStateOf(false) }
@@ -547,26 +571,47 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
         settled = true
         if (error) NcToaster.show("Couldn't load this status")
         onReady()
+        // A view counts when the picture is actually on screen (owner decision 6A) —
+        // a failed load is not a view.
+        if (!error) onSeen()
     }
 
     // Null: still finding out whether this status carries a key. True: it does —
     // read it through the store. False: an older, plaintext status — Coil below.
     var sealedStatus by remember(statusId) { mutableStateOf<Boolean?>(null) }
+    // A sealed photo past the wait says so honestly and keeps looking for the key
+    // (it lands late all the time) — it never falls through to the plaintext
+    // loader, which could only feed it ciphertext to fail on.
+    var keyPending by remember(statusId) { mutableStateOf(false) }
+    var keyAttempt by remember(statusId) { mutableStateOf(0) }
     var localImage by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(statusId, ownerId, url) {
+    LaunchedEffect(statusId, ownerId, url, keyAttempt) {
         var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
         // The author's key hand-off lands just after the row does: a status that
         // declares itself sealed waits for it, instead of treating the ciphertext
-        // as an old plaintext picture and failing on it.
+        // as an old plaintext picture and failing on it. After the first 15s the
+        // state becomes visible ("key pending"); from then on the local store is
+        // checked continuously and the network is asked every 6th beat, so the
+        // photo heals itself the moment the key arrives — no restart needed.
         var waited = 0
-        while (key == null && expectKey && waited < STATUS_KEY_WAIT_MS) {
+        while (key == null && expectKey) {
+            if (waited >= STATUS_KEY_WAIT_MS && !keyPending) {
+                keyPending = true
+                // The pending state is a real display state: let the segment's
+                // clock run through it (the viewer still swipes manually, and
+                // the auto-advance does not hang on a key that never comes).
+                onReady()
+            }
             delay(1_200)
             waited += 1_200
             key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
-                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+            if (key == null && waited % 6_000 == 0) {
+                key = runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+            }
         }
+        keyPending = false
         sealedStatus = key != null
         if (key != null) {
             thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
@@ -587,7 +632,21 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
 
     when (sealedStatus) {
         null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+            if (keyPending) {
+                // Honest state: the status is sealed and its key has not reached
+                // this phone yet — never a blank picture pretending to be broken.
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Waiting for the encryption key…",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = { keyAttempt++ }) { Text("Retry") }
+                }
+            } else {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+            }
         }
         false -> {
             // `onState` belongs to the slot-less overload, so the three situations are drawn
@@ -699,12 +758,14 @@ private fun StatusVideo(
     expectKey: Boolean,
     onProgress: (Float) -> Unit,
     onFinished: () -> Unit,
-    onFailed: () -> Unit
+    onFailed: () -> Unit,
+    onSeen: () -> Unit = {}
 ) {
     // The player lives across recompositions; these holders keep its callbacks current
     // without restarting it (restarting would seek to zero every time a state changed).
     val progressCallback = rememberUpdatedState(onProgress)
     val finishedCallback = rememberUpdatedState(onFinished)
+    val seenCallback = rememberUpdatedState(onSeen)
     val failedCallback = rememberUpdatedState(onFailed)
     val context = LocalContext.current
     var player by remember(statusId) { mutableStateOf<ExoPlayer?>(null) }
@@ -748,6 +809,13 @@ private fun StatusVideo(
                 }
             }
             localFile = StatusMediaStore.fileOrNull(context, url, statusId, ownerId)
+            if (localFile == null) {
+                // One automatic retry: a flaky first fetch must not turn a sealed
+                // clip into a failure — and unlike the streaming fallback it can
+                // never be replaced by (the address on the wire is ciphertext).
+                delay(2_000)
+                localFile = StatusMediaStore.fileOrNull(context, url, statusId, ownerId)
+            }
         }
         resolved = true
     }
@@ -763,7 +831,12 @@ private fun StatusVideo(
             val exo = ExoPlayer.Builder(context.applicationContext).build().also { created ->
                 created.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
-                        if (state == Player.STATE_READY) ready = true
+                        if (state == Player.STATE_READY) {
+                            // First frame: the clip is really on screen — the moment
+                            // a view counts (owner decision 6A).
+                            if (!ready) seenCallback.value.invoke()
+                            ready = true
+                        }
                         if (state == Player.STATE_ENDED) finishedCallback.value.invoke()
                     }
 
@@ -776,15 +849,22 @@ private fun StatusVideo(
                 // nothing to start and needs another command.
                 if (local != null) {
                     created.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(local)))
-                } else {
+                } else if (!hasKey) {
+                    // An older, plaintext status streams straight from its address.
                     val http = MediaFiles.httpClient()
                     if (http != null) created.setMediaSource(streamingSource(context, http, url))
                 }
                 created.playWhenReady = !paused
             }
-            // No file in hand and no authenticated client means nowhere to play from:
-            // same outcome as a load error.
-            if (local == null && MediaFiles.httpClient() == null) {
+            // A sealed clip with no local copy cannot fall back to its address —
+            // that address holds ciphertext, and handing it to the player would
+            // only burn bandwidth before failing (owner decision: honest states).
+            if (local == null && hasKey) {
+                failed = true
+                failedCallback.value.invoke()
+            } else if (local == null && MediaFiles.httpClient() == null) {
+                // No file in hand and no authenticated client means nowhere to play
+                // from: same outcome as a load error.
                 failed = true
                 failedCallback.value.invoke()
             }

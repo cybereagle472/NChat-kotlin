@@ -100,6 +100,7 @@ fun HomeScreen(
     val groups by ServiceLocator.chatRepository.groups.collectAsStateWithLifecycle()
     val groupEncryptedSince by ServiceLocator.chatRepository.groupEncryptedSince.collectAsStateWithLifecycle()
     val statuses by ServiceLocator.statusRepository.statuses.collectAsStateWithLifecycle()
+    val mutedStatuses by ServiceLocator.statusRepository.mutedFeed.collectAsStateWithLifecycle()
     // A chat asked for one specific update to open (its quote was tapped in a message).
     val pendingStatusId by ServiceLocator.statusRepository.pendingOpenStatusId.collectAsStateWithLifecycle()
     val calls by ServiceLocator.callRepository.history.collectAsStateWithLifecycle()
@@ -275,6 +276,7 @@ fun HomeScreen(
                         },
                         onDeleteStatus = { id -> ServiceLocator.statusRepository.delete(id) },
                         mutedAuthorIds = mutedAuthors,
+                        mutedStatuses = mutedStatuses,
                         onMuteAuthor = { ServiceLocator.statusRepository.mute(it) },
                         onUnmuteAuthor = { ServiceLocator.statusRepository.unmute(it) },
                         loadViewers = { id -> ServiceLocator.statusRepository.viewers(id) },
