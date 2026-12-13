@@ -387,7 +387,15 @@ class RemoteStatusRepository(
                 _post.value = StatusPost.Failed(postError(err)); return@launch
             }
             val dto = result.getOrNull()?.status
-            if (e2eePayload != null && e2eeKeyId != null && dto != null && dto.id.isNotBlank()) {
+            // The media path refuses a response without a row ("the server did not
+            // confirm"); a text post must too. Quietly going Idle here used to mean:
+            // posted for the server, no id for the key store, no key for the hand-off,
+            // and a viewer with nothing to decrypt — a blank status for everyone.
+            if (dto == null || dto.id.isBlank()) {
+                _post.value = StatusPost.Failed("Couldn't post your status. Please try again.")
+                return@launch
+            }
+            if (e2eePayload != null && e2eeKeyId != null) {
                 // The author's own copy of the key is saved FIRST, unconditionally —
                 // the viewer opens what was just posted with no server round trip,
                 // and a friendless account can still read its own status.
@@ -395,14 +403,20 @@ class RemoteStatusRepository(
                 // The hand-off to friends runs alongside the UI, never in front of it.
                 scope.launch { runCatching { distributeStatusKey(dto.id, e2eeKey, audienceIds, privacy) } }
             }
-            if (dto != null) insertOptimistic(dto)
+            insertOptimistic(dto)
             pendingStatusKeys.remove(cid)
             _post.value = StatusPost.Idle
             refresh()
         }
     }
 
-    private suspend fun distributeStatusKey(statusId: String, key: ByteArray, audienceIds: List<String>, privacy: String = "contacts") {
+    private suspend fun distributeStatusKey(
+        statusId: String,
+        key: ByteArray,
+        audienceIds: List<String>,
+        privacy: String = "contacts",
+        attempt: Int = 0
+    ) {
         try {
             val allFriends = runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
             val recipients = when (privacy) {
@@ -410,7 +424,16 @@ class RemoteStatusRepository(
                 "only_share_with" -> audienceIds
                 else -> if (audienceIds.isNotEmpty()) audienceIds else allFriends
             }
-            if (recipients.isEmpty()) return
+            if (recipients.isEmpty()) {
+                // The friend graph can still be loading right after a cold start.
+                // Giving up here meant the key was never handed out and every
+                // viewer stayed blank forever — try again a few times instead.
+                if (attempt < 3) {
+                    kotlinx.coroutines.delay(8_000L)
+                    distributeStatusKey(statusId, key, audienceIds, privacy, attempt + 1)
+                }
+                return
+            }
             com.nchat.app.network.E2eeResourceKeys.distributeStatusKey(statusId, key, recipients)
         } catch (_: Exception) {}
     }

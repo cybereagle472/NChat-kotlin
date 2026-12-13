@@ -246,6 +246,14 @@ fun StatusMediaComposeScreen(
         if (session.entry == "gallery" && session.media.isEmpty() && !galleryPicking) launchGalleryMulti()
     }
 
+    // The FAB's Camera entry goes straight into the viewfinder — WhatsApp's timing:
+    // no "capture or choose your media" stop in between. Latched at entry, so a
+    // later entry change cannot re-fire it.
+    val directCamera = remember { session.entry == "camera" }
+    LaunchedEffect(directCamera) {
+        if (directCamera) withCameraPermission { showCamera = true }
+    }
+
     fun discard() {
         session.discardMedia()
         onBack()
@@ -646,7 +654,12 @@ fun StatusMediaComposeScreen(
     if (showCamera) {
         androidx.activity.compose.BackHandler { showCamera = false }
         StatusCameraCapture(
-            onClose = { showCamera = false },
+            onClose = {
+                showCamera = false
+                // Camera was opened directly from the dial: closing it without a
+                // capture leaves the composer too — back to the list, WhatsApp-style.
+                if (directCamera && session.media.isEmpty()) onBack()
+            },
             onCaptured = { uri, isVideo ->
                 session.lastCameraVideo = isVideo
                 showCamera = false

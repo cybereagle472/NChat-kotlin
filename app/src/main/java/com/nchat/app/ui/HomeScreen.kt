@@ -242,6 +242,7 @@ fun HomeScreen(
                         onUnmuteAuthor = { ServiceLocator.statusRepository.unmute(it) },
                         loadViewers = { id -> ServiceLocator.statusRepository.viewers(id) },
                         onMarkViewed = { id -> ServiceLocator.statusRepository.markViewed(id) },
+                        onRefresh = { ServiceLocator.statusRepository.refresh() },
                         onViewingChange = { statusViewerOpen = it },
                         onReplyToAuthor = { status ->
                             // A status reply is a normal direct message with the update

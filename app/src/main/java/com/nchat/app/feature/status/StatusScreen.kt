@@ -142,6 +142,9 @@ fun StatusScreen(
     pendingStatusId: String? = null,
     /** Reports the pending open consumed (opened, or gone from the list). */
     onPendingStatusOpened: () -> Unit = {},
+    /** Re-reads mine + the feed when a viewer opens, so a row that arrived before
+     *  its key (or before the server answered) fills in live instead of blank. */
+    onRefresh: () -> Unit = {},
     friends: List<Friend> = emptyList(),
     modifier: Modifier = Modifier
 ) {
@@ -155,7 +158,12 @@ fun StatusScreen(
     // A viewing status is a full-screen state: the system back closes it (never
     // the app), and home hides the tab bar for as long as it is open.
     BackHandler(enabled = isViewing) { viewing = null }
-    LaunchedEffect(isViewing) { onViewingChange(isViewing) }
+    LaunchedEffect(isViewing) {
+        onViewingChange(isViewing)
+        // Fresh rows fold into the open run through the statuses effect below —
+        // a status whose key or payload arrived late fills in within a second.
+        if (isViewing) onRefresh()
+    }
     DisposableEffect(Unit) { onDispose { onViewingChange(false) } }
     // The compose speed-dial FAB — the one entry point for posting, now that
     // the button row is gone. Its handler composes after the viewer's, so back

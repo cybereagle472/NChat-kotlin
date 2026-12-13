@@ -76,6 +76,8 @@ class StatusMasterContractTest {
         assertTrue("one Camera entry on the compose screen", screen.contains("Camera\") { withCameraPermission { showCamera = true } }"))
         // First-tap asks flow through the shared gate: native dialog, then Settings recovery.
         assertTrue("permission asks use the shared native gate", screen.contains("rememberPermissionRequester"))
+        // The dial's Camera opens the viewfinder itself — no composer stop in between.
+        assertTrue("dial Camera opens the viewfinder directly", screen.contains("if (directCamera) withCameraPermission"))
         assertTrue("gallery never stacks pickers", screen.contains("if (galleryLaunching || galleryPicking) return"))
         val permissions = read("app/src/main/java/com/nchat/app/core/permission/NcPermissions.kt")
         assertTrue("a refused-for-good permission opens Settings", permissions.contains("ACTION_APPLICATION_DETAILS_SETTINGS"))

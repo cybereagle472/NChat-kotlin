@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Visibility
@@ -231,17 +230,16 @@ fun StatusViewer(
                         tryAwaitRelease()
                         paused = false
                     },
-                    onTap = { offset ->
-                        val width = size.width.toFloat()
-                        when {
-                            offset.x <= width * 0.3f -> rewind()
-                            offset.x >= width * 0.7f -> advance()
-                            else -> {
-                                // Center tap toggles pause for photo/video — show control
-                                if (isVideo || isPhoto) paused = !paused
+                            onTap = { offset ->
+                                val width = size.width.toFloat()
+                                when {
+                                    offset.x <= width * 0.3f -> rewind()
+                                    offset.x >= width * 0.7f -> advance()
+                                    // Center tap does nothing, like WhatsApp: hold is the
+                                    // only pause gesture, and it shows no button.
+                                    else -> Unit
+                                }
                             }
-                        }
-                    }
                 )
             }
             .pointerInput(index) {
@@ -303,30 +301,9 @@ fun StatusViewer(
             )
         }
 
-        // Professional WhatsApp-like pause indicator — visible only when paused
-        if (paused) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.25f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.92f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Pause,
-                        contentDescription = "Paused",
-                        tint = Color.Black,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-            }
-        }
+        // No pause button, ever: holding anywhere freezes the story (the timer and
+        // the player both respect `paused`) and releasing continues it — WhatsApp's
+        // gesture, without a control drawn over the content.
 
         val caption = current.caption.takeIf {
             it.isNotBlank() && !it.equals("Photo", ignoreCase = true) &&
@@ -584,7 +561,7 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
         // declares itself sealed waits for it, instead of treating the ciphertext
         // as an old plaintext picture and failing on it.
         var waited = 0
-        while (key == null && expectKey && waited < 4_800) {
+        while (key == null && expectKey && waited < STATUS_KEY_WAIT_MS) {
             delay(1_200)
             waited += 1_200
             key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
@@ -748,13 +725,22 @@ private fun StatusVideo(
         // Same race as the photo: a sealed clip waits briefly for the key that is
         // still being handed over before it would stream ciphertext as a movie.
         var waited = 0
-        while (key == null && expectKey && waited < 4_800) {
+        while (key == null && expectKey && waited < STATUS_KEY_WAIT_MS) {
             delay(1_200)
             waited += 1_200
             key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
                 ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
         }
         hasKey = key != null
+        // A sealed clip whose key never arrived must not be streamed as if it were
+        // plaintext: the bytes on the wire are ciphertext, and playing them would
+        // only burn bandwidth before failing. Fail honestly instead — the refresh
+        // that runs when the viewer opens may deliver the key for the next attempt.
+        if (expectKey && key == null) {
+            failed = true
+            failedCallback.value.invoke()
+            return@LaunchedEffect
+        }
         if (key != null) {
             thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
                 StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
@@ -892,6 +878,14 @@ private fun statusVideoCache(context: android.content.Context): SimpleCache {
 }
 
 private const val STATUS_VIDEO_CACHE_BYTES = 128L * 1024 * 1024
+
+/**
+ * How long a sealed status waits for its key before giving up. The row can arrive
+ * ahead of the hand-off (the key is distributed right after the post), and the
+ * viewer now re-reads the list on open — 15s gives both time to land while the
+ * poster holds the screen, instead of streaming ciphertext as a movie.
+ */
+private const val STATUS_KEY_WAIT_MS = 15_000
 
 /** Resolve a status media URL that may be relative (\"/media/file/...\") to an absolute one. */
 private fun resolveStatusMediaUrl(raw: String): String {
