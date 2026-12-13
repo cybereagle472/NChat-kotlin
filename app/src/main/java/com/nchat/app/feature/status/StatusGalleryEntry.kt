@@ -75,13 +75,14 @@ fun rememberStatusGalleryEntry(onAttached: () -> Unit): () -> Unit {
     return {
         // Single-flight: while a picker is open (or its files are still preparing)
         // further taps are ignored, so a double-tap can never stack two galleries.
-        if (launching || picking) return
-        launching = true
-        runCatching {
-            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-        }.onFailure {
-            launching = false
-            NcToaster.show("Gallery not available")
+        if (!launching && !picking) {
+            launching = true
+            runCatching {
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            }.onFailure {
+                launching = false
+                NcToaster.show("Gallery not available")
+            }
         }
     }
 }
