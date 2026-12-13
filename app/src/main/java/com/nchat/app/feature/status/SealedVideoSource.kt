@@ -52,6 +52,10 @@ class SealedVideoSource(
     private var tagChecked = false
     private var opened = false
 
+    /** The transfer listeners are told about — media3's four-event shape. */
+    private var transferSpec: DataSpec? = null
+    private var transferIsNetwork = true
+
     /** Offline with a whole local copy from an older build: play it, but never
      *  mistake a truncated file for a completed one (no metadata is written). */
     private var assumedComplete = false
@@ -66,6 +70,8 @@ class SealedVideoSource(
         verifier = null
         tagChecked = false
         assumedComplete = false
+        transferSpec = dataSpec
+        transferIsNetwork = true
 
         readPos = dataSpec.position
         val raf = RandomAccessFile(cacheFile, "rw")
@@ -78,10 +84,13 @@ class SealedVideoSource(
         if (completed != null && fileLen >= completed) {
             totalPlain = completed
             opened = true
+            transferIsNetwork = false
+            listeners.forEach { it.onTransferInitializing(this, dataSpec, false) }
             listeners.forEach { it.onTransferStart(this, dataSpec, false) }
             return totalPlain
         }
 
+        listeners.forEach { it.onTransferInitializing(this, dataSpec, true) }
         try {
             sniff()
         } catch (e: IOException) {
@@ -92,6 +101,7 @@ class SealedVideoSource(
                 totalPlain = fileLen
                 assumedComplete = true
                 opened = true
+                transferIsNetwork = false
                 listeners.forEach { it.onTransferStart(this, dataSpec, false) }
                 return totalPlain
             }
@@ -121,6 +131,7 @@ class SealedVideoSource(
         listeners.forEach { it.onTransferStart(this, dataSpec, true) }
         return totalPlain
     }
+
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
@@ -166,7 +177,7 @@ class SealedVideoSource(
             }
         } catch (_: Exception) {
         } finally {
-            listeners.forEach { it.onTransferEnd(this) }
+            transferSpec?.let { spec -> listeners.forEach { it.onTransferEnd(this, spec, transferIsNetwork) } }
             runCatching { file?.close() }
             file = null
         }
@@ -258,7 +269,7 @@ class SealedVideoSource(
             }
         }
         readPos = position
-        listeners.forEach { it.onBytesTransferred(this, served) }
+        transferSpec?.let { spec -> listeners.forEach { it.onBytesTransferred(this, spec, transferIsNetwork, served) } }
         return served
     }
 
@@ -268,7 +279,7 @@ class SealedVideoSource(
         val n = raf.read(buffer, offset, length.toInt())
         if (n <= 0) return C.RESULT_END_OF_INPUT
         readPos += n
-        listeners.forEach { it.onBytesTransferred(this, n) }
+        transferSpec?.let { spec -> listeners.forEach { it.onBytesTransferred(this, spec, transferIsNetwork, n) } }
         return n
     }
 
