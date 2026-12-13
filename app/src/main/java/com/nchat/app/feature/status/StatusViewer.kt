@@ -778,6 +778,9 @@ private fun StatusVideo(
     // runs unchanged.
     var resolved by remember(statusId) { mutableStateOf(false) }
     var hasKey by remember(statusId) { mutableStateOf(false) }
+    // The clip's key, kept for the player: the streaming source opens each
+    // range with it, so the bytes on the player are never ciphertext.
+    var statusKey by remember(statusId) { mutableStateOf<ByteArray?>(null) }
     var localFile by remember(statusId) { mutableStateOf<java.io.File?>(null) }
     var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(statusId, ownerId, url) {
@@ -793,6 +796,7 @@ private fun StatusVideo(
                 ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
         }
         hasKey = key != null
+        statusKey = key
         // A sealed clip whose key never arrived must not be streamed as if it were
         // plaintext: the bytes on the wire are ciphertext, and playing them would
         // only burn bandwidth before failing. Fail honestly instead — the refresh
@@ -808,14 +812,10 @@ private fun StatusVideo(
                     localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                 }
             }
-            localFile = StatusMediaStore.fileOrNull(context, url, statusId, ownerId)
-            if (localFile == null) {
-                // One automatic retry: a flaky first fetch must not turn a sealed
-                // clip into a failure — and unlike the streaming fallback it can
-                // never be replaced by (the address on the wire is ciphertext).
-                delay(2_000)
-                localFile = StatusMediaStore.fileOrNull(context, url, statusId, ownerId)
-            }
+            // Phase D: no full download here — the player's source fetches,
+            // opens and caches each range as the clip plays. A complete local
+            // copy from an earlier view (or the author's own seed) is served
+            // by that source without touching the network at all.
         }
         resolved = true
     }
@@ -847,23 +847,33 @@ private fun StatusVideo(
                 })
                 // Source, then play: a player told to play before its source exists has
                 // nothing to start and needs another command.
-                if (local != null) {
-                    created.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(local)))
-                } else if (!hasKey) {
-                    // An older, plaintext status streams straight from its address.
-                    val http = MediaFiles.httpClient()
-                    if (http != null) created.setMediaSource(streamingSource(context, http, url))
+                val http = MediaFiles.httpClient()
+                val key = statusKey
+                when {
+                    key != null && http != null -> {
+                        // Phase D: a sealed clip plays while it downloads — each
+                        // range is fetched, opened with the key and cached
+                        // locally; the player never waits for the whole file and
+                        // never sees ciphertext. A complete local copy answers
+                        // without the network.
+                        created.setMediaSource(sealedStreamingSource(context, http, url, key))
+                    }
+                    key != null && local != null -> {
+                        // Sealed with no HTTP client but a complete local copy.
+                        created.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(local)))
+                    }
+                    local != null -> {
+                        created.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(local)))
+                    }
+                    http != null -> {
+                        // An older, plaintext status streams straight from its address.
+                        created.setMediaSource(streamingSource(context, http, url))
+                    }
                 }
                 created.playWhenReady = !paused
             }
-            // A sealed clip with no local copy cannot fall back to its address —
-            // that address holds ciphertext, and handing it to the player would
-            // only burn bandwidth before failing (owner decision: honest states).
-            if (local == null && hasKey) {
-                failed = true
-                failedCallback.value.invoke()
-            } else if (local == null && MediaFiles.httpClient() == null) {
-                // No file in hand and no authenticated client means nowhere to play
+            if (local == null && MediaFiles.httpClient() == null) {
+                // No local copy and no authenticated client means nowhere to play
                 // from: same outcome as a load error.
                 failed = true
                 failedCallback.value.invoke()
@@ -976,6 +986,25 @@ private fun resolveStatusMediaUrl(raw: String): String {
     val root = runCatching { com.nchat.app.data.ServiceLocator.serverUrl }.getOrNull()?.trim()?.trimEnd('/') ?: return trimmed
     if (root.isEmpty()) return trimmed
     return if (trimmed.startsWith("/")) root + trimmed else "$root/$trimmed"
+}
+
+/**
+ * Phase D: the sealed-clip source — plays while it downloads (see
+ * [SealedVideoSource]). Every range the player asks for is fetched with the
+ * app's authenticated client, opened with the status key and cached as
+ * plaintext for next time.
+ */
+private fun sealedStreamingSource(
+    context: android.content.Context,
+    http: OkHttpClient,
+    url: String,
+    key: ByteArray
+): androidx.media3.source.ProgressiveMediaSource {
+    val resolved = resolveStatusMediaUrl(url)
+    val cacheFile = StatusMediaStore.localFile(context, resolved)
+    return androidx.media3.source.ProgressiveMediaSource.Factory(
+        { SealedVideoSource(http, resolved, key, cacheFile) }
+    ).createMediaSource(MediaItem.fromUri(resolved))
 }
 
 /** Authenticated progressive source: network through the app's OkHttp client, cache in front. */

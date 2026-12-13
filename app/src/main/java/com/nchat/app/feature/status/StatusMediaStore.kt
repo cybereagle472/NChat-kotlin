@@ -36,9 +36,32 @@ object StatusMediaStore {
     suspend fun seed(context: android.content.Context, rawUrl: String, bytes: ByteArray) =
         withContext(Dispatchers.IO) {
             if (rawUrl.isBlank() || bytes.isEmpty()) return@withContext
-            runCatching { cacheFile(context, resolveStatusMediaUrl(rawUrl)).writeBytes(bytes) }
+            runCatching {
+                val file = cacheFile(context, resolveStatusMediaUrl(rawUrl))
+                file.writeBytes(bytes)
+                markComplete(file, bytes.size.toLong())
+            }
             trimToBudget(context)
         }
+
+    /** The local plaintext copy for [rawUrl] — where the streaming player reads and grows. */
+    fun localFile(context: android.content.Context, rawUrl: String): File =
+        cacheFile(context, resolveStatusMediaUrl(rawUrl))
+
+    /**
+     * The plaintext length of a completed local copy (Phase D): written the
+     * moment a file is whole — by a seed, a full open, or the streaming
+     * source finishing its download — so the player can serve it without
+     * ever touching the network again.
+     */
+    fun markComplete(file: File, totalBytes: Long) {
+        runCatching { File(file.path + ".meta").writeText(totalBytes.toString()) }
+    }
+
+    /** The recorded total of a completed copy, or null while it is partial/unknown. */
+    fun completedBytes(file: File): Long? = runCatching {
+        File(file.path + ".meta").takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
+    }.getOrNull()
 
     /** Drops the local copy of a deleted status's media. */
     suspend fun evict(context: android.content.Context, rawUrl: String?) =
@@ -67,8 +90,19 @@ object StatusMediaStore {
         val raw = MediaFiles.bytes(url).getOrElse { throw it }
         val key = E2eeResourceKeys.getStatus(statusId)
             ?: runCatching { E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
-        val opened = (key?.let { E2eeStatus.decryptMedia(it, raw) } ?: raw)
-        runCatching { file.writeBytes(opened) }
+        // Whole-file opens answer format v1 and v2 alike (Phase D): a chunked
+        // blob is opened record by record, an older one in a single pass. A
+        // blob that will not open is an error — the ciphertext itself is never
+        // handed to a caller (the honest failure the viewer already shows).
+        val opened = if (key == null) raw else {
+            val plain = if (E2eeStatus.isChunked(raw)) E2eeStatus.openChunkedWhole(key, raw)
+            else E2eeStatus.decryptMedia(key, raw)
+            plain ?: error("cannot open this sealed media")
+        }
+        runCatching {
+            file.writeBytes(opened)
+            markComplete(file, opened.size.toLong())
+        }
         trimToBudget(context)
         opened
     }

@@ -663,7 +663,12 @@ class RemoteStatusRepository(
         val sourceBytes = if (item.muted && item.contentType == "video") {
             stripAudioTrack(item.bytes) ?: item.bytes
         } else item.bytes
-        val uploadBytes = if (e2eeReady) com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, sourceBytes) ?: sourceBytes else sourceBytes
+        // Phase D: a video is sealed as chunked records so every viewer plays
+        // it while it downloads; photos and thumbnails stay whole-file.
+        val uploadBytes = if (e2eeReady) {
+            if (item.contentType == "video") com.nchat.app.network.E2eeStatus.sealChunked(e2eeKey, sourceBytes) ?: sourceBytes
+            else com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, sourceBytes) ?: sourceBytes
+        } else sourceBytes
         val uploadThumb = item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
             if (e2eeReady) com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, thumb) ?: thumb else thumb
         }

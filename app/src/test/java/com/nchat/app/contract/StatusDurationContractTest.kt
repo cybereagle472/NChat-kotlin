@@ -66,10 +66,14 @@ class StatusDurationContractTest {
         assertTrue("worker must consult read receipts on view", worker.contains("read_receipts FROM privacy_settings"))
         // A6: the adaptive profile is actually applied when preparing media.
         assertTrue("adaptiveProfile must be wired into prepare", preparer.contains("profileDimensions(adaptiveProfile("))
-        // A7: a sealed photo says the key is pending; a sealed clip never
-        // hands ciphertext to the player as a streaming fallback.
+        // A7 → D: a sealed photo says the key is pending; a sealed clip plays
+        // through the streaming source — no full download before play, no
+        // ciphertext fallback.
         assertTrue("sealed photo key-pending state missing", viewer.contains("keyPending"))
-        assertTrue("sealed video ciphertext guard missing", viewer.contains("if (local == null && hasKey)"))
+        assertTrue("sealed video must stream through the sealed source",
+            viewer.contains("sealedStreamingSource(context, http, url, key)"))
+        assertTrue("the viewer must no longer fully download a clip before playing",
+            !viewer.contains("fileOrNull(context, url, statusId, ownerId)"))
     }
 
     @Test
