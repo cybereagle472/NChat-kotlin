@@ -147,7 +147,8 @@ class NcNotifications(
         chatTitle: String? = null,
         avatarUrl: String? = null,
         highPriority: Boolean = true,
-        callId: String? = null
+        callId: String? = null,
+        statusId: String? = null
     ) {
         if (!canPost()) return
         ensureChannels()
@@ -166,10 +167,10 @@ class NcNotifications(
             .setShowWhen(true)
             .apply {
                 if (avatar != null) setLargeIcon(avatar)
-                // Every alert opens something specific: the chat, or — for a call — the call
-                // screen itself, which is what the user tapped for.
-                if (chatId != null || callId != null) {
-                    setContentIntent(openIntent(chatId, chatTitle ?: title, callId = callId))
+                // Every alert opens something specific: the chat, the exact status, or —
+                // for a call — the call screen itself, which is what the user tapped for.
+                if (chatId != null || callId != null || statusId != null) {
+                    setContentIntent(openIntent(chatId, chatTitle ?: title, callId = callId, statusId = statusId))
                 }
             }
 
@@ -183,7 +184,7 @@ class NcNotifications(
                 avatars[avatarUrl] = picture
                 main.post {
                     runCatching {
-                        showEvent(key, title, body, chatId, chatTitle, avatarUrl, highPriority, callId)
+                        showEvent(key, title, body, chatId, chatTitle, avatarUrl, highPriority, callId, statusId)
                     }
                 }
             }
@@ -561,7 +562,8 @@ class NcNotifications(
         chatId: String?,
         chatTitle: String,
         messageId: String? = null,
-        callId: String? = null
+        callId: String? = null,
+        statusId: String? = null
     ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -571,6 +573,7 @@ class NcNotifications(
             }
             if (messageId != null) putExtra(EXTRA_MESSAGE_ID, messageId)
             if (callId != null) putExtra(EXTRA_CALL_ID, callId)
+            if (statusId != null) putExtra(EXTRA_STATUS_ID, statusId)
         }
         return PendingIntent.getActivity(
             context,
@@ -628,6 +631,9 @@ class NcNotifications(
         const val EXTRA_CALL_AVATAR = "com.nchat.app.extra.CALL_AVATAR"
         const val EXTRA_AUTO_ANSWER = "com.nchat.app.extra.AUTO_ANSWER"
         const val EXTRA_CHAT_TITLE = "com.nchat.app.extra.CHAT_TITLE"
+
+        /** The status a notification was about, so tapping it opens that exact update. */
+        const val EXTRA_STATUS_ID = "com.nchat.app.extra.STATUS_ID"
         const val KEY_REPLY = "com.nchat.app.extra.REPLY_TEXT"
 
         /**

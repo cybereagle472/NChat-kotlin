@@ -164,7 +164,34 @@ class RemoteStatusRepository(
                         val dto = row?.let {
                             runCatching { NcJson.format.decodeFromJsonElement<StatusDto>(it) }.getOrNull()
                         }
-                        if (dto == null) refresh() else applyIncoming(dto)
+                        if (dto == null) {
+                            refresh()
+                        } else {
+                            applyIncoming(dto)
+                            /*
+                             * WhatsApp's "new status update" line: one silent notification
+                             * per friend's post (status category, no heads-up), carrying the
+                             * poster's name and avatar. Tapping opens that exact update —
+                             * the id travels through MainActivity into requestOpenStatus.
+                             * Never for my own posts, never for a muted author; the worker
+                             * only sends this event to friends who can actually see it.
+                             */
+                            if (dto.id.isNotBlank() &&
+                                dto.userId.isNotBlank() && dto.userId != myId &&
+                                dto.userId !in _mutedAuthors.value
+                            ) {
+                                runCatching {
+                                    com.nchat.app.data.ServiceLocator.notifications.showEvent(
+                                        key = "status-${dto.id}",
+                                        title = dto.fullName?.takeIf { it.isNotBlank() } ?: "NChat",
+                                        body = "Uploaded a status — tap to view",
+                                        avatarUrl = dto.avatarUrl,
+                                        highPriority = false,
+                                        statusId = dto.id
+                                    )
+                                }
+                            }
+                        }
                     }
                     // Somebody looked at *my* status: only my own rows changed.
                     "status:view" -> refreshMine()
@@ -173,8 +200,17 @@ class RemoteStatusRepository(
                     "status:deleted" -> {
                         val deletedId = event.string("status_id")
                         if (!deletedId.isNullOrBlank()) {
+                            val gone = _statuses.value.firstOrNull { it.id == deletedId }
                             _statuses.update { list -> list.filterNot { it.id == deletedId } }
                             saveCache(_statuses.value)
+                            gone?.let { update ->
+                                runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { context ->
+                                    scope.launch {
+                                        runCatching { com.nchat.app.feature.status.StatusMediaStore.evict(context, update.contentUrl) }
+                                        runCatching { com.nchat.app.feature.status.StatusMediaStore.evict(context, update.thumbnailUrl) }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -387,7 +423,15 @@ class RemoteStatusRepository(
                 _post.value = StatusPost.Failed(postError(err)); return@launch
             }
             val dto = result.getOrNull()?.status
-            if (e2eePayload != null && e2eeKeyId != null && dto != null && dto.id.isNotBlank()) {
+            // The media path refuses a response without a row ("the server did not
+            // confirm"); a text post must too. Quietly going Idle here used to mean:
+            // posted for the server, no id for the key store, no key for the hand-off,
+            // and a viewer with nothing to decrypt — a blank status for everyone.
+            if (dto == null || dto.id.isBlank()) {
+                _post.value = StatusPost.Failed("Couldn't post your status. Please try again.")
+                return@launch
+            }
+            if (e2eePayload != null && e2eeKeyId != null) {
                 // The author's own copy of the key is saved FIRST, unconditionally —
                 // the viewer opens what was just posted with no server round trip,
                 // and a friendless account can still read its own status.
@@ -395,14 +439,20 @@ class RemoteStatusRepository(
                 // The hand-off to friends runs alongside the UI, never in front of it.
                 scope.launch { runCatching { distributeStatusKey(dto.id, e2eeKey, audienceIds, privacy) } }
             }
-            if (dto != null) insertOptimistic(dto)
+            insertOptimistic(dto)
             pendingStatusKeys.remove(cid)
             _post.value = StatusPost.Idle
             refresh()
         }
     }
 
-    private suspend fun distributeStatusKey(statusId: String, key: ByteArray, audienceIds: List<String>, privacy: String = "contacts") {
+    private suspend fun distributeStatusKey(
+        statusId: String,
+        key: ByteArray,
+        audienceIds: List<String>,
+        privacy: String = "contacts",
+        attempt: Int = 0
+    ) {
         try {
             val allFriends = runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
             val recipients = when (privacy) {
@@ -410,7 +460,16 @@ class RemoteStatusRepository(
                 "only_share_with" -> audienceIds
                 else -> if (audienceIds.isNotEmpty()) audienceIds else allFriends
             }
-            if (recipients.isEmpty()) return
+            if (recipients.isEmpty()) {
+                // The friend graph can still be loading right after a cold start.
+                // Giving up here meant the key was never handed out and every
+                // viewer stayed blank forever — try again a few times instead.
+                if (attempt < 3) {
+                    kotlinx.coroutines.delay(8_000L)
+                    distributeStatusKey(statusId, key, audienceIds, privacy, attempt + 1)
+                }
+                return
+            }
             com.nchat.app.network.E2eeResourceKeys.distributeStatusKey(statusId, key, recipients)
         } catch (_: Exception) {}
     }
@@ -582,6 +641,17 @@ class RemoteStatusRepository(
             }
         }.getOrElse { throw it }
         val created = result.status ?: error("The server did not confirm the status")
+        // The author's own copy on disk the moment the server confirms: opening
+        // your own photo, thumbnail or video then needs no network at all —
+        // WhatsApp's behaviour (seed the plaintext, exactly what viewers get).
+        runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { context ->
+            scope.launch {
+                runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(context, media.url, sourceBytes) }
+                item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                    runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(context, thumbnailUrl ?: "", thumb) }
+                }
+            }
+        }
         if (e2eePayload != null && e2eeKeyId != null && created.id.isNotBlank()) {
             // The author's own copy of the key first — then the hand-off to
             // friends alongside the UI, never in front of the next pick.
@@ -692,7 +762,17 @@ class RemoteStatusRepository(
     }
 
     override fun delete(id: String) {
+        val gone = _statuses.value.firstOrNull { it.id == id }
         _statuses.update { list -> list.filterNot { it.id == id } }
+        // A deleted status's local copies go with it — disk and list together.
+        gone?.let { update ->
+            runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { context ->
+                scope.launch {
+                    runCatching { com.nchat.app.feature.status.StatusMediaStore.evict(context, update.contentUrl) }
+                    runCatching { com.nchat.app.feature.status.StatusMediaStore.evict(context, update.thumbnailUrl) }
+                }
+            }
+        }
         scope.launch {
             runCatching { api.deleteStatus(id) }
             refresh()

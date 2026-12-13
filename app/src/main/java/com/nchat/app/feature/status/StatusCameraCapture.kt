@@ -339,8 +339,11 @@ fun StatusCameraCapture(
         }
 
         // Bottom: the shutter — tap for photo, hold for video — flip to its right.
+        // Aligned explicitly: a Box places children at TopStart by default, which is
+        // what dropped this row onto the header when it was first written.
         Row(
             modifier = Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(bottom = 32.dp),

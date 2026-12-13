@@ -2,6 +2,7 @@ package com.nchat.app.network
 
 import com.nchat.app.data.ServiceLocator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -54,9 +55,29 @@ object E2eeResourceKeys {
         } catch (_: Exception) { return null }
     }
 
+    /** App-lifetime scope for the brief "the local seal was not up yet" heal below. */
+    private val healScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+
     fun putStatus(statusId: String, key: ByteArray) {
         statusCache[statusId] = key
-        persist("status_$statusId", key)
+        val name = "status_$statusId"
+        persist(name, key)
+        // The local seal comes up asynchronously after a cold start. A key stored
+        // before it was ready lives only in memory — and a restart would leave the
+        // author unable to open their own status, because the server holds no
+        // envelope for the author themselves. Keep trying briefly until the file
+        // exists; persist() is a no-op until the seal is there.
+        if (fileFor(name)?.isFile != true) {
+            healScope.launch {
+                repeat(30) {
+                    kotlinx.coroutines.delay(2_000)
+                    if (fileFor(name)?.isFile == true) return@launch
+                    persist(name, key)
+                }
+            }
+        }
     }
     fun getStatus(statusId: String): ByteArray? {
         statusCache[statusId]?.let { return it }

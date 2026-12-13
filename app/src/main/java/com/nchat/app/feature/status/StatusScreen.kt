@@ -142,6 +142,9 @@ fun StatusScreen(
     pendingStatusId: String? = null,
     /** Reports the pending open consumed (opened, or gone from the list). */
     onPendingStatusOpened: () -> Unit = {},
+    /** Re-reads mine + the feed when a viewer opens, so a row that arrived before
+     *  its key (or before the server answered) fills in live instead of blank. */
+    onRefresh: () -> Unit = {},
     friends: List<Friend> = emptyList(),
     modifier: Modifier = Modifier
 ) {
@@ -155,7 +158,12 @@ fun StatusScreen(
     // A viewing status is a full-screen state: the system back closes it (never
     // the app), and home hides the tab bar for as long as it is open.
     BackHandler(enabled = isViewing) { viewing = null }
-    LaunchedEffect(isViewing) { onViewingChange(isViewing) }
+    LaunchedEffect(isViewing) {
+        onViewingChange(isViewing)
+        // Fresh rows fold into the open run through the statuses effect below —
+        // a status whose key or payload arrived late fills in within a second.
+        if (isViewing) onRefresh()
+    }
     DisposableEffect(Unit) { onDispose { onViewingChange(false) } }
     // The compose speed-dial FAB — the one entry point for posting, now that
     // the button row is gone. Its handler composes after the viewer's, so back
@@ -163,6 +171,8 @@ fun StatusScreen(
     var fabOpen by remember { mutableStateOf(false) }
     BackHandler(enabled = fabOpen) { fabOpen = false }
     var menuFor by remember { mutableStateOf<StatusRun?>(null) }
+    /** Delete is confirmed by the owner before anything is removed (WhatsApp's ask). */
+    var pendingDelete by remember { mutableStateOf<StatusUpdate?>(null) }
 
     // A key can land while this run is on screen — the author's hand-off
     // finishes just after the row arrives. Fold the freshest decrypted copy of
@@ -372,8 +382,9 @@ fun StatusScreen(
                 startIndex = startIndex,
                 onViewed = onMarkViewed,
                 onDelete = { status ->
-                    onDeleteStatus(status.id)
-                    viewing = null
+                    // WhatsApp's contract: a tap on delete asks first — only a
+                    // confirmed delete reaches the repository and everyone else.
+                    pendingDelete = status
                 },
                 onClose = { viewing = null },
                 onReply = { status ->
@@ -423,6 +434,25 @@ fun StatusScreen(
                 }) { Text("View") }
             },
             dismissButton = { TextButton(onClick = { menuFor = null }) { Text("Close") } }
+        )
+    }
+
+    // The owner's confirmation before a delete: only "Delete" reaches the
+    // repository, which drops the row locally, tells the server, and the server
+    // broadcasts the removal to every friend who could see it.
+    pendingDelete?.let { status ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete this status?") },
+            text = { Text("It will be removed for everyone who can see it. This can't be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    onDeleteStatus(status.id)
+                    viewing = null
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } }
         )
     }
 

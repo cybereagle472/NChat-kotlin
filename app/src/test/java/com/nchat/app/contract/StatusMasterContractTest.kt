@@ -76,10 +76,53 @@ class StatusMasterContractTest {
         assertTrue("one Camera entry on the compose screen", screen.contains("Camera\") { withCameraPermission { showCamera = true } }"))
         // First-tap asks flow through the shared gate: native dialog, then Settings recovery.
         assertTrue("permission asks use the shared native gate", screen.contains("rememberPermissionRequester"))
+        // The dial's Camera opens the viewfinder itself — no composer stop in between.
+        assertTrue("dial Camera opens the viewfinder directly", screen.contains("if (directCamera) withCameraPermission"))
         assertTrue("gallery never stacks pickers", screen.contains("if (galleryLaunching || galleryPicking) return"))
         val permissions = read("app/src/main/java/com/nchat/app/core/permission/NcPermissions.kt")
         assertTrue("a refused-for-good permission opens Settings", permissions.contains("ACTION_APPLICATION_DETAILS_SETTINGS"))
         assertTrue("asks are recorded to tell first-ask from refused", permissions.contains("nc_permission_state"))
+    }
+
+    @Test
+    fun `gallery entry opens the picker directly and the status list stays fresh`() {
+        val entry = read("app/src/main/java/com/nchat/app/feature/status/StatusGalleryEntry.kt")
+        assertTrue("the FAB's gallery entry launches the system picker", entry.contains("PickMultipleVisualMedia"))
+        assertTrue("picks attach to the shared draft before the editor opens", entry.contains("session.addMedia"))
+        assertTrue("the editor opens only after a real attach", entry.contains("onAttached()"))
+        val home = read("app/src/main/java/com/nchat/app/ui/HomeScreen.kt")
+        assertTrue("home routes the gallery entry through the direct picker", home.contains("pickStatusGallery()"))
+        assertTrue("the status list refreshes on resume", home.contains("Lifecycle.Event.ON_RESUME"))
+        assertTrue("the status list polls while the Status tab is open", home.contains("delay(20_000)"))
+    }
+
+    @Test
+    fun `delete asks the owner first and own media opens without the network`() {
+        val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
+        assertTrue("delete is confirmed by the owner", screen.contains("Delete this status?"))
+        assertTrue("a confirmed delete reaches the repository", screen.contains("onDeleteStatus(status.id)"))
+        val store = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaStore.kt")
+        assertTrue("the author's copy is seeded at post time", store.contains("suspend fun seed"))
+        assertTrue("a deleted status drops its local copy", store.contains("suspend fun evict"))
+        val media = read("app/src/main/java/com/nchat/app/network/MediaFiles.kt")
+        assertTrue("startup sweeps by age, not by wiping", media.contains("24 * 60 * 60 * 1000L"))
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        assertTrue("posting seeds the local copy", repo.contains("StatusMediaStore.seed"))
+        assertTrue("delete evicts the local copy", repo.contains("StatusMediaStore.evict"))
+    }
+
+    @Test
+    fun `a friend's new status notifies and the tap lands on that exact update`() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        assertTrue("status:new raises a notification", repo.contains("Uploaded a status"))
+        assertTrue("never for my own posts", repo.contains("dto.userId != myId"))
+        val notifications = read("app/src/main/java/com/nchat/app/data/notifications/NcNotifications.kt")
+        assertTrue("the alert carries the status id", notifications.contains("EXTRA_STATUS_ID"))
+        assertTrue("the tap intent opens the status", notifications.contains("statusId != null"))
+        val main = read("app/src/main/java/com/nchat/app/MainActivity.kt")
+        assertTrue("MainActivity hands the id to the repository", main.contains("requestOpenStatus"))
+        val app = read("app/src/main/java/com/nchat/app/ui/NChatApp.kt")
+        assertTrue("the tap lands on the Status tab", app.contains("selectTab(HomeTab.Status)"))
     }
 
     @Test fun layoutIsCollage4AndVoiceIsReal() {
@@ -172,11 +215,11 @@ class StatusMasterContractTest {
 
     @Test fun storageAndVersionBumpRule() {
         val v = read("version.json")
-        assertTrue("version 1.0.113 raised on owner's word", v.contains("1.0.113") && v.contains("121"))
+        assertTrue("version 1.0.114 raised on owner's word", v.contains("1.0.114") && v.contains("122"))
         val gradle = read("app/build.gradle")
-        assertTrue("versionCode 121 in build.gradle", gradle.contains("versionCode 121"))
-        assertTrue("versionName 1.0.113 in build.gradle", gradle.contains("versionName \"1.0.113\""))
-        assertTrue("version.json and build.gradle agree", v.contains("121") && gradle.contains("121"))
+        assertTrue("versionCode 122 in build.gradle", gradle.contains("versionCode 122"))
+        assertTrue("versionName 1.0.114 in build.gradle", gradle.contains("versionName \"1.0.114\""))
+        assertTrue("version.json and build.gradle agree", v.contains("122") && gradle.contains("122"))
         val report = read("app/src/main/java/com/nchat/app/data/local/StorageReport.kt")
         assertTrue("storage scan lists files", report.contains("scan(") && report.contains("format("))
     }

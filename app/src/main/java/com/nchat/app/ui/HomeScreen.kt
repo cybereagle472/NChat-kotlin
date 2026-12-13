@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nchat.app.core.designsystem.NcBackdrop
@@ -56,6 +60,7 @@ import com.nchat.app.feature.groups.GroupsScreen
 import com.nchat.app.feature.history.HistoryScreen
 import com.nchat.app.feature.profile.ProfileViewScreen
 import com.nchat.app.feature.status.StatusScreen
+import com.nchat.app.feature.status.rememberStatusGalleryEntry
 import com.nchat.app.ui.components.NcBottomBar
 
 /** Small floating "Connecting…" / "Reconnecting…" chip (see [HomeScreen]). */
@@ -178,6 +183,31 @@ fun HomeScreen(
         if (statuses.isEmpty()) ServiceLocator.statusRepository.refresh()
         if (calls.isEmpty()) ServiceLocator.callRepository.refresh()
     }
+    // ── status freshness ────────────────────────────────────────────────────
+    // WhatsApp's contract with the reader: a status posted while the app is open
+    // shows up within seconds — on resume, the moment the Status tab opens, and
+    // on a short poll while it stays on screen. refresh() also pulls any status
+    // keys this account is missing, so the row arrives readable, not blank.
+    val pickStatusGallery = rememberStatusGalleryEntry {
+        navigator.push(NcScreen.StatusMediaCompose("gallery"))
+    }
+    val statusLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(statusLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) ServiceLocator.statusRepository.refresh()
+        }
+        statusLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { statusLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(navigator.tab) {
+        if (navigator.tab != HomeTab.Status) return@LaunchedEffect
+        ServiceLocator.statusRepository.refresh()
+        while (true) {
+            delay(20_000)
+            ServiceLocator.statusRepository.refresh()
+        }
+    }
+
     LaunchedEffect(chats.size, friendGraph.size, retryTick) {
         if (chats.isNotEmpty() || friendGraph.isNotEmpty()) {
             syncDiag = null
@@ -235,13 +265,21 @@ fun HomeScreen(
                         myAvatarUrl = me.avatarUrl,
                         // The composer is a set of separate screens, pushed one after another.
                         onComposeText = { navigator.push(NcScreen.StatusTextCompose) },
-                        onComposeMedia = { entry -> navigator.push(NcScreen.StatusMediaCompose(entry)) },
+                        onComposeMedia = { entry ->
+                            // Gallery goes straight to the system picker — the editor
+                            // appears only once there is something to edit (WhatsApp's
+                            // timing). Camera keeps its route: the composer opens its
+                            // own viewfinder directly.
+                            if (entry == "gallery") pickStatusGallery()
+                            else navigator.push(NcScreen.StatusMediaCompose(entry))
+                        },
                         onDeleteStatus = { id -> ServiceLocator.statusRepository.delete(id) },
                         mutedAuthorIds = mutedAuthors,
                         onMuteAuthor = { ServiceLocator.statusRepository.mute(it) },
                         onUnmuteAuthor = { ServiceLocator.statusRepository.unmute(it) },
                         loadViewers = { id -> ServiceLocator.statusRepository.viewers(id) },
                         onMarkViewed = { id -> ServiceLocator.statusRepository.markViewed(id) },
+                        onRefresh = { ServiceLocator.statusRepository.refresh() },
                         onViewingChange = { statusViewerOpen = it },
                         onReplyToAuthor = { status ->
                             // A status reply is a normal direct message with the update
