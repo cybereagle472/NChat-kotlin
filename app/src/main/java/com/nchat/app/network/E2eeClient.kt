@@ -184,6 +184,12 @@ class RosterMember(val userId: String, val identityKey: String?, val hasKey: Boo
 /** The envelope that hands a chain to one member, and the identity key it was sealed for. */
 class GroupKey(val recipientId: String, val recipientIdentity: String, val envelope: String)
 
+/** The Worker caps one status-key hand-off at 100 envelopes; keep client batches in lockstep. */
+internal const val MAX_STATUS_KEY_ENVELOPES_PER_REQUEST = 100
+
+internal fun statusKeyEnvelopeBatches(envelopes: List<GroupKey>): List<List<GroupKey>> =
+    envelopes.chunked(MAX_STATUS_KEY_ENVELOPES_PER_REQUEST)
+
 /** A sealed group message ready to send, and the id of the chain it was sealed with. */
 class GroupSealed(val envelope: String, val chainId: String)
 

@@ -32,6 +32,23 @@ import java.util.concurrent.atomic.AtomicInteger
 class E2eeClientTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test
+    fun statusKeyEnvelopeBatchesRespectWorkerLimitWithoutChangingOrder() {
+        val original = (0 until 205).map { index ->
+            GroupKey("recipient-$index", "identity-$index", "envelope-$index")
+        }
+        val batches = statusKeyEnvelopeBatches(original)
+
+        assertEquals(listOf(100, 100, 5), batches.map { it.size })
+        assertTrue(batches.all { it.isNotEmpty() && it.size <= MAX_STATUS_KEY_ENVELOPES_PER_REQUEST })
+        assertEquals(original.map { it.recipientId }, batches.flatten().map { it.recipientId })
+    }
+
+    @Test
+    fun emptyStatusKeyEnvelopeListProducesNoBatches() {
+        assertTrue(statusKeyEnvelopeBatches(emptyList()).isEmpty())
+    }
+
     private class MemoryVault : SecretVault {
         val entries = LinkedHashMap<String, String>()
 

@@ -83,6 +83,32 @@ function read(key: string, token?: string) {
   return SELF.fetch(`https://example.test/media/file/${key}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
 }
 
+describe('upload insert rollback', () => {
+  it('removes a non-sealed status object from R2 when its D1 row cannot be committed', async () => {
+    const owner = await signup('rollback');
+    const trigger = `fail_media_insert_${crypto.randomUUID().replaceAll('-', '')}`;
+    await env.DB.prepare(`CREATE TRIGGER ${trigger} BEFORE INSERT ON media_attachments
+      BEGIN SELECT RAISE(ABORT, 'injected attachment insert failure'); END`).run();
+
+    let response: Response | undefined;
+    try {
+      response = await upload(
+        owner.token,
+        { purpose: 'status' },
+        new File(['untracked status object'], 'story.jpg', { type: 'image/jpeg' }),
+      );
+    } finally {
+      await env.DB.prepare(`DROP TRIGGER ${trigger}`).run();
+    }
+
+    expect(response?.status).toBe(500);
+    expect((await env.MEDIA.list({ prefix: `${owner.id}/` })).objects).toHaveLength(0);
+    const attachments = await env.DB.prepare('SELECT COUNT(*) AS n FROM media_attachments WHERE uploader_id = ?')
+      .bind(owner.id).first<{ n: number }>();
+    expect(Number(attachments?.n ?? 0)).toBe(0);
+  });
+});
+
 describe('a sealed file for one person', () => {
   it('comes back exactly, to the two of them and to nobody else', async () => {
     const [alice, bob, carol] = await Promise.all([signup('alice'), signup('bob'), signup('carol')]);

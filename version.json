@@ -1,9 +1,9 @@
 {
-  "versionCode": 123,
-  "versionName": "1.0.115",
-  "releaseTag": "nchat-v1.0.115",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.115/nchat-ui-lab.apk",
+  "versionCode": 124,
+  "versionName": "1.0.116",
+  "releaseTag": "nchat-v1.0.116",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.116/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.115 — statuses play like WhatsApp (build 123).\n\n- No status ever waits for a full download again: every video — short clip or long story — starts playing the moment you open it and seeks instantly, exactly like WhatsApp, even on a slow connection.\n- Videos are sealed in a new chunked format so the player can read any part of them while the rest is still arriving; your existing statuses keep working unchanged.\n- Viewing a friend's status marks it as seen the moment you look at it, and views and read receipts only reach the other side once the status has really been seen — no more premature ticks.\n- Status videos upload at a quality that adapts to your connection instead of failing when the network is poor, and a failed post tells you plainly instead of disappearing.\n- Videos capped at 20 seconds like WhatsApp, muted friends get their own quiet section, and the audience you picked last time is remembered for the next post.\n- The status feed now loads in pages, so it stays instant even with hundreds of updates, and status storage on your phone is capped so it can never grow without bound.\n- Android versionCode 123 is higher than build 122, so eligible existing installs can receive this update. The package ID and signing certificate remain unchanged."
+  "releaseNotes": "NChat 1.0.116 — reliable progressive status playback (build 124).\n\n- Status videos now prepare the player before playback and can start after the first requested chunk arrives; thumbnail loading no longer holds up the clip.\n- Sealed video playback accepts verified byte ranges only. If the server ignores a range request, the app refuses to read the whole video before playback.\n- Older sealed video formats remain supported. Status deletion and upload-failure cleanup are safer, and status-key handoffs are split into retried batches.\n- Android versionCode 124 is higher than build 123, so eligible existing installs can receive this update. The package ID and signing certificate remain unchanged."
 }

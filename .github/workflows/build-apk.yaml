@@ -144,8 +144,8 @@ jobs:
           tag_name: nchat-phone-test-${{ github.sha }}
           name: NChat private phone test ${{ github.sha }}
           body: >-
-            Unpublished draft APK for the repository owner to sideload-test. The app version stays
-            at 1.0.115 (versionCode 123); this draft is not a public release.
+            Unpublished draft APK for the repository owner to sideload-test. The app version follows
+            version.json; this draft is not a public release.
           draft: true
           prerelease: true
           make_latest: false

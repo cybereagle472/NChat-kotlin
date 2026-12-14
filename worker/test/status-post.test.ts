@@ -155,6 +155,47 @@ describe('status creation hardening', () => {
     void id;
   });
 
+  it('a non-owner delete cannot clear a custom audience or its view history', async () => {
+    for (const privacy of ['only_share_with', 'contacts_except'] as const) {
+      const owner = await signup(`del-owner-${privacy}`);
+      const viewer = await signup(`del-viewer-${privacy}`);
+      const selected = privacy === 'only_share_with' ? viewer : await signup(`del-selected-${privacy}`);
+      const attacker = await signup(`del-attacker-${privacy}`);
+      await makeFriends(owner.id, viewer.id);
+      if (selected.id !== viewer.id) await makeFriends(owner.id, selected.id);
+
+      const created = await authPost(owner.token, '/status', {
+        content_type: 'text',
+        text_content: 'keep my audience and views',
+        privacy,
+        audience_ids: [selected.id],
+      });
+      expect(created.status).toBe(201);
+      const { status } = await created.json() as { status: { id: string } };
+      const statusId = status.id;
+
+      const viewed = await authPost(viewer.token, `/status/${statusId}/view`, {});
+      expect(viewed.status).toBe(200);
+
+      const deletion = await SELF.fetch(`https://example.test/status/${statusId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${attacker.token}`, 'CF-Connecting-IP': ip() },
+      });
+      expect(deletion.status).toBe(200);
+      await expect(deletion.json()).resolves.toMatchObject({ success: true, media_cleanup_pending: false });
+
+      expect(await env.DB.prepare('SELECT 1 FROM statuses WHERE id = ?').bind(statusId).first()).not.toBeNull();
+      expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM status_audience WHERE status_id = ?').bind(statusId)
+        .first<{ n: number }>()).toMatchObject({ n: 1 });
+      expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM status_views WHERE status_id = ?').bind(statusId)
+        .first<{ n: number }>()).toMatchObject({ n: 1 });
+      expect(await statusVisibleTo(env, owner.id, viewer.id, privacy, statusId)).toBe(true);
+      if (privacy === 'contacts_except') {
+        expect(await statusVisibleTo(env, owner.id, selected.id, privacy, statusId)).toBe(false);
+      }
+    }
+  });
+
   it('reports pending media cleanup after the status delete commits, then the sweep retries it', async () => {
     const owner = await signup('delmedia');
     const mediaKey = `status-cleanup/${crypto.randomUUID()}.jpg`;

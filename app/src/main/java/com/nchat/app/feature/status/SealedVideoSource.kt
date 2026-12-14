@@ -5,6 +5,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import com.nchat.app.network.E2eeStatus
+import com.nchat.app.network.StatusRangeResponse
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -302,20 +303,33 @@ class SealedVideoSource(
         fileLen += plaintext.size
     }
 
-    /** One Range GET: the bytes plus the file's total length. */
+    /** One Range GET: only the requested bytes plus the file's total length. */
     private fun rangeGet(start: Long, end: Long): Pair<ByteArray, Long>? {
+        if (start < 0 || end < start) throw IOException("invalid video byte range")
         val request = Request.Builder().url(url).header("Range", "bytes=$start-$end").build()
         val response = try { http.newCall(request).execute() } catch (_: Exception) { return null }
         try {
-            if (response.code != 206 && response.code != 200) return null
-            val total = response.header("Content-Range")
-                ?.substringAfter('/', "")
-                ?.toLongOrNull()
-                ?: response.body?.contentLength()?.takeIf { it >= 0 && response.code == 200 }?.plus(start + 1)
-                ?: -1L
-            val bytes = response.body?.bytes() ?: return null
-            if (total < 0) return null
-            return bytes to total
+            val body = response.body
+            return StatusRangeResponse.read(
+                statusCode = response.code,
+                contentRange = response.header("Content-Range"),
+                requestedStart = start,
+                requestedEnd = end,
+                contentLength = body?.contentLength() ?: -1L
+            ) { expectedBytes ->
+                val input = body?.byteStream() ?: return@read null
+                if (expectedBytes > Int.MAX_VALUE) throw IOException("video range is too large")
+                val bytes = ByteArray(expectedBytes.toInt())
+                var offset = 0
+                while (offset < bytes.size) {
+                    val count = input.read(bytes, offset, bytes.size - offset)
+                    if (count < 0) throw IOException("truncated range response body")
+                    if (count > 0) offset += count
+                }
+                // A malformed 206 must not make us buffer an unbounded body either.
+                if (input.read() != -1) throw IOException("range response body exceeds Content-Range")
+                bytes
+            }
         } finally {
             response.close()
         }
