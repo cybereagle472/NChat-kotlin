@@ -138,6 +138,24 @@ class StatusMasterContractTest {
     }
 
     @Test
+    fun `a capped status feed is not applied as a complete snapshot`() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        assertTrue("the page limit rejects a partial feed instead of evicting unseen rows",
+            repo.contains("if (cursor != null) throw IllegalStateException(\"Status feed exceeded the 40-page safety limit\")"))
+        assertTrue("cancellation is propagated rather than treated as an empty feed",
+            repo.contains("catch (cancelled: kotlinx.coroutines.CancellationException)"))
+    }
+
+    @Test
+    fun `status content key fragments are never sent to the worker`() {
+        val api = read("app/src/main/java/com/nchat/app/network/NChatApi.kt")
+        val statusApi = api.substringAfter("suspend fun createE2eeStatus(")
+            .substringBefore("suspend fun createE2eePoll(")
+        assertFalse("the status API has no key-fragment parameter", statusApi.contains("e2eeKeyId"))
+        assertFalse("the status payload does not contain key material", statusApi.contains("e2ee_key_id"))
+    }
+
+    @Test
     fun `delete reports pending server cleanup and evicts client image and video caches`() {
         val api = read("app/src/main/java/com/nchat/app/network/NChatApi.kt")
         val dto = read("app/src/main/java/com/nchat/app/network/Dtos.kt")

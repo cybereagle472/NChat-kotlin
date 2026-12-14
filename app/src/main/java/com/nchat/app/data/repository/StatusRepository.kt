@@ -347,11 +347,19 @@ class RemoteStatusRepository(
                 val snapshotVersion = synchronized(stateLock) {
                     if (activeAccountId == accountId && tokens.userId == accountId) statusMutationVersion else null
                 } ?: return@withLock
-                val mineResult = runCatching { api.myStatuses().statuses }
+                val mineResult: Result<List<com.nchat.app.network.StatusDto>> = try {
+                    Result.success(api.myStatuses().statuses)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    android.util.Log.w("StatusRepository", "Could not refresh own statuses", error)
+                    Result.failure(error)
+                }
                 // The feed arrives in pages of 50 (Phase C) — one bounded request
-                // at a time instead of one response carrying the whole day. The
-                // loop is capped so a misbehaving server can never spin forever.
-                val feedResult = runCatching {
+                // at a time instead of one response carrying the whole day. Never
+                // apply a capped partial snapshot: it could drop valid rows and
+                // evict media for statuses that simply fell beyond the page limit.
+                val feedResult: Result<List<com.nchat.app.network.StatusDto>> = try {
                     val collected = mutableListOf<com.nchat.app.network.StatusDto>()
                     var cursor: String? = ""
                     var pages = 0
@@ -361,10 +369,30 @@ class RemoteStatusRepository(
                         cursor = page.nextCursor
                         pages++
                     }
-                    collected
+                    if (cursor != null) throw IllegalStateException("Status feed exceeded the 40-page safety limit")
+                    Result.success(collected)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    android.util.Log.w("StatusRepository", "Could not load a complete status feed snapshot", error)
+                    Result.failure(error)
                 }
-                val mutedResult = runCatching { api.mutedStatusFeed().statuses }
-                val mutedAuthorsResult = runCatching { api.mutedStatuses().muted.toSet() }
+                val mutedResult: Result<List<com.nchat.app.network.StatusDto>> = try {
+                    Result.success(api.mutedStatusFeed().statuses)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    android.util.Log.w("StatusRepository", "Could not refresh muted statuses", error)
+                    Result.failure(error)
+                }
+                val mutedAuthorsResult: Result<Set<String>> = try {
+                    Result.success(api.mutedStatuses().muted.toSet())
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    android.util.Log.w("StatusRepository", "Could not refresh muted status authors", error)
+                    Result.failure(error)
+                }
                 if (!isCurrentAccount(accountId)) return@withLock
                 if (mineResult.isFailure || feedResult.isFailure) {
                     // Only failed requests use the cache. A valid empty server

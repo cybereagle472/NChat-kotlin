@@ -565,9 +565,10 @@ private fun statusImageRequest(context: android.content.Context, url: String): c
  * What the server holds for a new status is ciphertext: with the per-status key
  * on this device the bytes are fetched, opened and drawn from memory — the
  * screen never shows encrypted bytes. Without a key this is an older, plaintext
- * status and the authenticated Coil path runs unchanged. Its explicit cache key
- * lets a confirmed delete evict the image from memory and disk. [onReady] fires
- * when the real photo is on screen — that is what starts the segment's clock.
+ * status and the original Coil path (authenticated, disk-cached) runs
+ * unchanged. [onReady] fires when the real photo is on screen — that is what
+ * starts the segment's five-second clock — and also on error, so a failed photo
+ * still advances instead of trapping the viewer.
  */
 @Composable
 private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ownerId: String, expectKey: Boolean, onReady: () -> Unit, onSeen: () -> Unit = {}) {
