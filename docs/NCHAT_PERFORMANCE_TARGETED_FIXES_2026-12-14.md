@@ -28,3 +28,14 @@ The day cache is rebuilt per timeline build and captures that build's local time
 ## Rollback
 
 Revert the isolated C1-C3 source/test changes; no stored-file format or network contract changes require migration. Earlier prompt corrections and audit documents are independent. Next gate is Android build/device verification, followed by owner approval for any push/release.
+
+## Subsequent CI validation and owner-only download
+
+Owner authorized commit/push and an unpublished web-download APK, explicitly forbidding a version increase or rollout to everyone. Source commit `6472e0d7d73abbb4de8553c47cb1650e5c64203d` pushed only to the assigned branch.
+
+- Build NChat APK: https://github.com/cybereagle472/NChat-kotlin/actions/runs/49326515468 — success. Full Android unit-test step, signed release build, version/signature/content verification passed. Both public publish steps were skipped.
+- Encryption tests on Android: https://github.com/cybereagle472/NChat-kotlin/actions/runs/49326526248 — success (API 34 emulator). This is the existing workflow, not logged-in chat scrolling/voice device QA.
+- Unpublished draft verified with isDraft=true, isPrerelease=true and one uploaded `nchat-ui-lab.apk` (28,781,831 bytes): https://github.com/cybereagle472/NChat-kotlin/releases/tag/untagged-89e5653c04db38977a8e . Requires owner GitHub access; do not publish this draft.
+- Version remains 1.0.116 (124); version.json and app/build.gradle unchanged from base. No merge, Worker deployment or stable APK replacement. Real-phone chat/voice tests and measured speed comparison remain outstanding.
+
+This supersedes the earlier missing-Android-build gate only; lint and actual logged-in viewport/playback QA have not been established by these checks. Because this APK uses the same version and production identity, the owner should install over the current app if Android allows it, never uninstall/erase data to force installation. If the installed version is newer or Android rejects installation, stop and report that rather than risking local keys/history.
