@@ -174,21 +174,28 @@ object E2eeResourceKeys {
         if (recipientIds.isEmpty()) return
         val envelopes = sealForRecipients(recipientIds, E2eePayload.STATUS_KEY, key, "status", statusId)
         if (envelopes.isNotEmpty()) {
-            // Recipients read their key from these envelopes — a dropped request
-            // would leave their viewer with an unreadable status, so the hand-off
-            // is retried before it is given up on. The author's own copy is saved
-            // either way, below.
-            var delivered = false
-            for (attempt in 0 until 3) {
-                try {
-                    ServiceLocator.api.distributeStatusKeys(statusId, envelopes)
-                    delivered = true
-                    break
-                } catch (_: Exception) {
-                    if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
+            // The Worker accepts at most 100 envelopes per request. Upserts make
+            // each retry idempotent; process every bounded batch so one failed
+            // request does not prevent later recipients from receiving the key.
+            val batches = statusKeyEnvelopeBatches(envelopes)
+            for ((batchIndex, batch) in batches.withIndex()) {
+                var delivered = false
+                for (attempt in 0 until 3) {
+                    try {
+                        ServiceLocator.api.distributeStatusKeys(statusId, batch)
+                        delivered = true
+                        break
+                    } catch (_: Exception) {
+                        if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
+                    }
+                }
+                if (!delivered) {
+                    android.util.Log.w(
+                        "E2eeResourceKeys",
+                        "status key hand-off failed for batch ${batchIndex + 1}/${batches.size} after retries: $statusId"
+                    )
                 }
             }
-            if (!delivered) android.util.Log.w("E2eeResourceKeys", "status key hand-off failed after retries: $statusId")
         }
         putStatus(statusId, key)
     }

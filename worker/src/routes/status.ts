@@ -385,29 +385,37 @@ status.get('/:id/views', async (c) => {
   return c.json({ views: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })) });
 });
 
-status.delete('/:id', async (c) => {
+status.delete('/:id', limitStatus, async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
   const row = await c.env.DB.prepare(
     'SELECT content_url, thumbnail_url, privacy FROM statuses WHERE id = ? AND user_id = ?'
   ).bind(id, userId).first<{ content_url: string | null; thumbnail_url: string | null; privacy: string }>();
-  const keys = row ? [row.content_url, row.thumbnail_url].map((address) => localMediaKey(c.env, address))
-    .filter((parsed) => parsed.local && parsed.key).map((parsed) => parsed.key!) : [];
+  // Keep deletion idempotent and non-enumerating, but a missing or foreign
+  // status must be a true no-op: it must not touch rows keyed by a guessed id.
+  if (!row) return c.json({ success: true, media_cleanup_pending: false });
+
+  const keys = [row.content_url, row.thumbnail_url].map((address) => localMediaKey(c.env, address))
+    .filter((parsed) => parsed.local && parsed.key).map((parsed) => parsed.key!);
   const markLifecycle = keys.map((key) => c.env.DB.prepare(
     `UPDATE media_attachments SET media_type = 'status' WHERE file_path = ?1
      AND EXISTS (SELECT 1 FROM statuses WHERE id = ?2 AND user_id = ?3)`
   ).bind(key, id, userId));
   // Compute the audience while the audience rows still exist, so every device
   // that could see this status learns it is gone instead of keeping a ghost.
-  const friendIds = row ? await friendIdsOf(c.env, userId) : [];
-  const visibility = row
-    ? await Promise.all(friendIds.map((friendId) => statusVisibleTo(c.env, userId, friendId, row.privacy, id)))
-    : [];
+  const friendIds = await friendIdsOf(c.env, userId);
+  const visibility = await Promise.all(friendIds.map((friendId) => statusVisibleTo(c.env, userId, friendId, row.privacy, id)));
   await c.env.DB.batch([
     ...markLifecycle,
+    // Scope both child deletes to the still-owned parent and run them before
+    // deleting that parent. This is defense-in-depth if the handler changes.
+    c.env.DB.prepare(
+      'DELETE FROM status_audience WHERE status_id = ? AND EXISTS (SELECT 1 FROM statuses WHERE id = ? AND user_id = ?)'
+    ).bind(id, id, userId),
+    c.env.DB.prepare(
+      'DELETE FROM status_views WHERE status_id = ? AND EXISTS (SELECT 1 FROM statuses WHERE id = ? AND user_id = ?)'
+    ).bind(id, id, userId),
     c.env.DB.prepare('DELETE FROM statuses WHERE id = ? AND user_id = ?').bind(id, userId),
-    c.env.DB.prepare('DELETE FROM status_audience WHERE status_id = ?').bind(id),
-    c.env.DB.prepare('DELETE FROM status_views WHERE status_id = ?').bind(id),
   ]);
   let mediaCleanupPending = false;
   if (keys.length) {
@@ -421,15 +429,13 @@ status.delete('/:id', async (c) => {
       console.error(`[status] deferred media cleanup after deleting status ${id}`, error);
     }
   }
-  if (row) {
-    await Promise.all([
-      // The author's other devices drop it too.
-      broadcastToUser(c.env, userId, { type: 'status:deleted', status_id: id }),
-      ...friendIds
-        .filter((_, index) => visibility[index])
-        .map((friendId) => broadcastToUser(c.env, friendId, { type: 'status:deleted', status_id: id })),
-    ]);
-  }
+  await Promise.all([
+    // The author's other devices drop it too.
+    broadcastToUser(c.env, userId, { type: 'status:deleted', status_id: id }),
+    ...friendIds
+      .filter((_, index) => visibility[index])
+      .map((friendId) => broadcastToUser(c.env, friendId, { type: 'status:deleted', status_id: id })),
+  ]);
   return c.json({ success: true, media_cleanup_pending: mediaCleanupPending });
 });
 

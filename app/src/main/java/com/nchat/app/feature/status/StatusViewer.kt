@@ -810,7 +810,13 @@ private fun StatusVideo(
             delay(1_200)
             waited += 1_200
             key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
-                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+            // Check the local hand-off frequently, but do not issue a network
+            // key fetch on every tick while the viewer is waiting to start.
+            if (key == null && waited % 6_000 == 0) {
+                key = runCatching {
+                    com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId)
+                }.getOrNull()
+            }
         }
         hasKey = key != null
         statusKey = key
@@ -823,18 +829,21 @@ private fun StatusVideo(
             failedCallback.value.invoke()
             return@LaunchedEffect
         }
-        if (key != null) {
-            thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
-                StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
-                    localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }
-            }
-            // Phase D: no full download here — the player's source fetches,
-            // opens and caches each range as the clip plays. A complete local
-            // copy from an earlier view (or the author's own seed) is served
-            // by that source without touching the network at all.
-        }
+        // Start the player as soon as its key is known. Loading a poster is only
+        // a visual enhancement; it must not hold the video behind another
+        // network request.
         resolved = true
+    }
+
+    // The poster is fetched independently, so a slow/missing thumbnail can
+    // never delay the first authenticated range or the first video frame.
+    LaunchedEffect(statusId, ownerId, url, thumbnailUrl, statusKey) {
+        if (statusKey == null) return@LaunchedEffect
+        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
+            StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
+                localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }
+        }
     }
 
     // The effect is keyed on the clip, and a clip is its address: a feed refresh that fills in
@@ -862,10 +871,9 @@ private fun StatusVideo(
                         failedCallback.value.invoke()
                     }
                 })
-                // Source, then play: a player told to play before its source exists has
-                // nothing to start and needs another command.
                 val http = MediaFiles.httpClient()
                 val key = statusKey
+                var mediaSet = false
                 when {
                     key != null && http != null -> {
                         // Phase D: a sealed clip plays while it downloads — each
@@ -874,20 +882,29 @@ private fun StatusVideo(
                         // never sees ciphertext. A complete local copy answers
                         // without the network.
                         created.setMediaSource(sealedStreamingSource(context, http, url, key))
+                        mediaSet = true
                     }
                     key != null && local != null -> {
                         // Sealed with no HTTP client but a complete local copy.
                         created.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(local)))
+                        mediaSet = true
                     }
                     local != null -> {
                         created.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(local)))
+                        mediaSet = true
                     }
                     http != null -> {
                         // An older, plaintext status streams straight from its address.
                         created.setMediaSource(streamingSource(context, http, url))
+                        mediaSet = true
                     }
                 }
-                created.playWhenReady = !paused
+                if (mediaSet) {
+                    // setMediaSource/setMediaItem alone leaves ExoPlayer idle:
+                    // prepare is required before playback can request its first bytes.
+                    created.prepare()
+                    created.playWhenReady = !paused
+                }
             }
             if (local == null && MediaFiles.httpClient() == null) {
                 // No local copy and no authenticated client means nowhere to play
@@ -962,7 +979,7 @@ private fun StatusVideo(
         // Spinner while the source is unresolved (a sealed clip may be waiting
         // out the key hand-off), or once it is playing but not yet ready with
         // no poster to show.
-        if ((!ready && !failed && (hasKey || thumbnailUrl.isNullOrBlank())) || !resolved) {
+        if (!failed && ((!ready && (hasKey || thumbnailUrl.isNullOrBlank())) || !resolved)) {
             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
         }
     }

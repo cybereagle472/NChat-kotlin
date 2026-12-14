@@ -56,6 +56,37 @@ class StatusStreamContractTest {
     }
 
     @Test
+    fun thePlayerPreparesItsSourceBeforePlaybackAndPosterLoadingCannotBlockIt() {
+        val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
+        val setupStart = viewer.indexOf("val exo = ExoPlayer.Builder(context.applicationContext).build().also { created ->")
+        assertTrue("the status player setup exists", setupStart >= 0)
+        val setupEnd = viewer.indexOf("if (local == null && MediaFiles.httpClient() == null)", setupStart)
+        assertTrue("the setup has a bounded end", setupEnd > setupStart)
+        val setup = viewer.substring(setupStart, setupEnd)
+        val sourcePosition = setup.indexOf("created.setMediaSource")
+        val preparePosition = setup.indexOf("created.prepare()")
+        val playPosition = setup.indexOf("created.playWhenReady = !paused")
+        assertTrue("the player installs its source", sourcePosition >= 0)
+        assertTrue("the source is prepared before play", sourcePosition < preparePosition && preparePosition < playPosition)
+
+        val resolution = viewer.substringAfter("LaunchedEffect(statusId, ownerId, url) {")
+            .substringBefore("// The poster is fetched independently")
+        assertTrue("the player resolves as soon as key lookup finishes", resolution.contains("resolved = true"))
+        assertTrue("thumbnail download cannot block source setup", !resolution.contains("StatusMediaStore.bytesOrNull"))
+    }
+
+    @Test
+    fun sealedRangeReadsUseTheStrictResponseValidator() {
+        val source = read("app/src/main/java/com/nchat/app/feature/status/SealedVideoSource.kt")
+        val validator = read("app/src/main/java/com/nchat/app/network/StatusRangeResponse.kt")
+        assertTrue("the streaming source validates range headers before reading", source.contains("StatusRangeResponse.read("))
+        assertTrue("a full 200 response is refused", validator.contains("if (statusCode == 200)"))
+        assertTrue("only 206 responses supply video bytes", validator.contains("if (statusCode != 206) return null"))
+        assertTrue("the source reads a bounded body instead of buffering the whole response",
+            source.contains("ByteArray(expectedBytes.toInt())") && source.contains("input.read() != -1"))
+    }
+
+    @Test
     fun theServerServesByteRangesForProgressivePlayback() {
         val media = read("worker/src/routes/media.ts")
         assertTrue("the file route must answer ranges", media.contains("content-range"))

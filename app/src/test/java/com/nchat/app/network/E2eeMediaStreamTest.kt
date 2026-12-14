@@ -82,6 +82,98 @@ class E2eeMediaStreamTest {
         assertNull(E2eeStatus.openChunked(key(3), header, 0, first))
     }
 
+    // ------------------------------------------------------------ HTTP range responses
+
+    @Test
+    fun anIgnoredRangeResponseIsRejectedBeforeItsWholeBodyIsRead() {
+        var bodyRead = false
+        val error = runCatching {
+            StatusRangeResponse.read(
+                statusCode = 200,
+                contentRange = null,
+                requestedStart = 0,
+                requestedEnd = 63,
+                contentLength = -1
+            ) {
+                bodyRead = true
+                ByteArray(2 * 1024 * 1024)
+            }
+        }.exceptionOrNull()
+
+        assertTrue("a 200 must fail rather than become a full-video download", error is java.io.IOException)
+        assertFalse("the response body must not be touched", bodyRead)
+    }
+
+    @Test
+    fun aPartialResponseMustExactlyMatchTheRequestedRangeAndLength() {
+        var requestedBodyBytes = -1L
+        val result = StatusRangeResponse.read(
+            statusCode = 206,
+            contentRange = "bytes 20-25/100",
+            requestedStart = 20,
+            requestedEnd = 25,
+            contentLength = 6
+        ) { expectedBytes ->
+            requestedBodyBytes = expectedBytes
+            byteArrayOf(20, 21, 22, 23, 24, 25)
+        }
+
+        val opened = result ?: throw AssertionError("valid 206 response was rejected")
+        assertEquals(6L, requestedBodyBytes)
+        assertArrayEquals(byteArrayOf(20, 21, 22, 23, 24, 25), opened.first)
+        assertEquals(100L, opened.second)
+    }
+
+    @Test
+    fun aValidRangeClippedAtEndOfFileIsAccepted() {
+        val result = StatusRangeResponse.read(
+            statusCode = 206,
+            contentRange = "bytes 94-99/100",
+            requestedStart = 94,
+            requestedEnd = 120,
+            contentLength = 6
+        ) { expectedBytes -> ByteArray(expectedBytes.toInt()) }
+
+        assertEquals(100L, result?.second)
+        assertEquals(6, result?.first?.size)
+    }
+
+    @Test
+    fun rangeBodyMustMatchItsDeclaredWindow() {
+        val error = runCatching {
+            StatusRangeResponse.read(
+                statusCode = 206,
+                contentRange = "bytes 0-3/10",
+                requestedStart = 0,
+                requestedEnd = 3,
+                contentLength = -1
+            ) { byteArrayOf(1, 2, 3) }
+        }.exceptionOrNull()
+
+        assertTrue("truncated range body must fail", error is java.io.IOException)
+    }
+
+    @Test
+    fun shortOrShiftedPartialResponsesAreRejectedBeforeReadingTheBody() {
+        for (contentRange in listOf("bytes 0-31/100", "bytes 1-63/100", "not-a-range")) {
+            var bodyRead = false
+            val error = runCatching {
+                StatusRangeResponse.read(
+                    statusCode = 206,
+                    contentRange = contentRange,
+                    requestedStart = 0,
+                    requestedEnd = 63,
+                    contentLength = -1
+                ) {
+                    bodyRead = true
+                    ByteArray(64)
+                }
+            }.exceptionOrNull()
+            assertTrue("bad range $contentRange", error is java.io.IOException)
+            assertFalse("bad headers must be rejected before reading", bodyRead)
+        }
+    }
+
     // ------------------------------------------------------------ format v1
 
     @Test

@@ -83,12 +83,31 @@ async function parseUploadFields(
   return { purpose: normalized, sealedForUser: null, sealedForGroup: null };
 }
 
+/** Remove an upload object only when D1 confirms it has no attachment row. */
+async function removeUntrackedMediaObject(env: Env, key: string): Promise<void> {
+  try {
+    const tracked = await env.DB.prepare('SELECT 1 FROM media_attachments WHERE file_path = ?')
+      .bind(key).first();
+    if (tracked) return;
+  } catch (error) {
+    // If D1 cannot confirm the object is untracked, leave it for the bounded
+    // orphan sweep rather than risk deleting a row that committed ambiguously.
+    console.error('[media] could not verify attachment after a failed upload insert', error);
+    return;
+  }
+  try {
+    await env.MEDIA.delete(key);
+  } catch (error) {
+    // Preserve the original insert error; the daily R2 ghost sweep is the backstop.
+    console.error('[media] could not roll back untracked R2 upload object', error);
+  }
+}
+
 /**
  * Put the object in R2 and record it in `media_attachments` — the one ending
- * both upload paths share. A sealed file whose insert fails is removed again
- * (a file nobody is recorded as allowed to read must not stay behind), and a
- * server whose database predates the audience columns answers 501 exactly as
- * the single-shot route always has.
+ * both upload paths share. A failed insert is compensated when D1 confirms no
+ * row was committed; a database whose schema predates the audience columns
+ * still answers 501 for sealed uploads.
  */
 async function storeMediaObject(
   env: Env,
@@ -128,8 +147,8 @@ async function storeMediaObject(
       .run();
     return { id, key, media_type, file_name: meta.fileName, file_size: meta.size };
   } catch (err) {
+    await removeUntrackedMediaObject(env, key);
     if (sealed) {
-      await env.MEDIA.delete(key);
       // The database has not been given the audience columns (migration 0009).
       if (/sealed_for_(user|group)/.test(String(err))) {
         throw new UploadRefusal(501, 'Sealed files are not available on this server yet', 'e2ee_unavailable');
