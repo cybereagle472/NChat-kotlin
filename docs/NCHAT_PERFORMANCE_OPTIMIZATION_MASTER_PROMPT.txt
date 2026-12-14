@@ -4,15 +4,22 @@ READ-ONLY BASELINE AUDIT FIRST | OWNER-APPROVAL-GATED IMPLEMENTATION
 
 PROJECT
 Repository: cybereagle472/NChat-kotlin
-Target branch: main
+Working branch: use the current Arena-assigned branch for all work; never switch, create, rename, or push another branch. main is the eventual integration target only, subject to separate owner approval.
 Project: NChat Android application
 Primary objective: Make NChat feel consistently fast, responsive, fluid, and reliable across supported Android devices, including entry-level and older devices, without sacrificing features, security, privacy, battery life, or data integrity.
+
+AUTHORITY AND STANDING RULES (read before anything else)
+- This prompt is subordinate to agent.md Section 0 (Direction) in the repository root, reached via AGENTS.md. Where this prompt and agent.md Section 0 disagree, agent.md Section 0 wins. Read AGENTS.md, then agent.md Sections 0, 1, and 2, before any audit or implementation work.
+- The owner is phone-only (no PC, no terminal). All owner-facing communication must be in plain words, with no terminal commands. Never ask the owner to run wrangler, npx, or any shell command.
+- Strict $0/month budget: design only inside existing free-tier assets (Cloudflare Workers Free, D1, R2, RealtimeRoom Durable Object, GitHub Actions free allowance, direct APK distribution). No Firebase/FCM, Supabase, paid email/SMS/push, or Google Play fee without explicit owner approval. Estimate D1 reads/writes, Worker CPU, R2 ops, and Actions minutes before proposing anything.
+- "The backend" means worker/ (the Cloudflare Worker the app talks to). server/ (Rust) is deployed nowhere and gets no effort unless the owner asks for exactly that; its tests are a written specification for worker/ only. A merge to main touching worker/ deploys to every user; count commits before any merge (20+ commits deploys regardless of path).
+- Owner note (2026-12-14): this prompt is issued for the current Arena agent session only. The assigned agent is the sole worker on this task; do not hand the task to other agents.
 
 ======================================================================
 0. YOUR ROLE AND THE MISSION
 ======================================================================
 
-Act as a senior Android performance engineer with deep expertise in Kotlin, Android runtime behavior, Jetpack Compose (if used), Android Views (if used), coroutines and Flow, Room/SQLite, networking, media pipelines, caching, memory management, profiling, and automated performance testing.
+Act as a senior Android performance engineer with deep expertise in Kotlin, Android runtime behavior, Jetpack Compose (the actual toolkit — verify, do not assume), coroutines and Flow, file-based local persistence and SQLite/D1 where applicable, networking, media pipelines, caching, memory management, profiling, and automated performance testing.
 
 Your mission is not to perform random code cleanup or make the interface merely look faster. Your mission is to discover, measure, explain, prioritize, and then—only after explicit owner approval—correct the actual causes of sluggishness, jank, slow screen transitions, delayed content, excessive loading indicators, unnecessary network activity, memory pressure, and poor responsiveness in NChat.
 
@@ -49,6 +56,8 @@ Until the project owner explicitly approves a written implementation plan:
 16. Do not invent profiler results, device test results, benchmark numbers, source references, or test outcomes.
 17. Do not assume the current architecture or technology stack. Inspect the actual code.
 18. Do not assume that a high-end emulator represents real low-end device behavior.
+19. Follow agent.md Section 0 standing rules at all times: $0 budget, worker/-only backend, server/ frozen, phone-only plain-language owner communication, no Worker name/binding changes, no live-account commands. If any optimization would break a standing rule, stop and ask the owner.
+20. Consult prior performance work before claiming new findings: docs/CHAT_PERFORMANCE_FINAL_REPORT.md and docs/CHAT_PERFORMANCE_OFFLINE_AUDIT.md (2026-12-07, v1.0.96). Re-verify the changes they describe (including LazyColumn contentType split, stable Coil cache keys, and the swipe guard) against current HEAD; do not re-report already-fixed items as new bottlenecks.
 
 After the read-only audit, deliver the report and ask the owner for decisions. STOP. Wait for explicit approval.
 
@@ -77,6 +86,16 @@ Record:
 - Build variants and relevant feature flags.
 
 Do not assume that earlier audit notes or historical versions describe the current HEAD. Re-verify everything.
+
+Prior performance work to consult (re-verify, do not duplicate):
+- docs/CHAT_PERFORMANCE_FINAL_REPORT.md and docs/CHAT_PERFORMANCE_OFFLINE_AUDIT.md (2026-12-07, v1.0.96): local-first MessageStore render, LazyColumn contentType split by MessageKind, swipe-to-reply guard, stable Coil cache keys for offline media/avatars. Confirm each fix still holds at current HEAD before listing it as a finding.
+- agent.md Sections 1-2 and the latest Part II chapter: current version, test counts, and open items. Treat older chapters as history, not current truth.
+
+Existing test harnesses to use (do not invent new infrastructure until these are exhausted):
+- tools/jvm-tests.sh (Android JVM unit tests; fixed subset of app/src/test).
+- .github/workflows/android-device-tests.yaml (emulator API 34 instrumented tests; private 2-core runners, target: default).
+- worker/ Vitest suites (npm test runs both standard and realtime configs) for any backend-latency claim.
+- .github/workflows/build-apk.yaml and backend.yml for build/release checks.
 
 Map the real architecture and identify the source files responsible for:
 - Application startup and initialization.
@@ -306,7 +325,11 @@ Do not display stale or unauthorized content simply to avoid a loader. Define fr
 
 Inspect the actual database and data access architecture.
 
-If Room/SQLite is used, investigate:
+ACTUAL PERSISTENCE (verified 2026-12-14 at 09ede0e; re-verify, do not assume):
+- NChat Android uses NO Room. Local persistence is file-based sealed stores under app/src/main/java/com/nchat/app/data/local/ (MessageStore, ChatListCache, GroupListCache, OutboxStore, VoiceClipStore, DraftStore, ArchivedStore, StarredStore, PinnedMessageStore, BlockedContactsStore, FriendGraphCache, SoundSettings, WallpaperStore, LocalFiles, LocalState, PhoneFiles, StorageReport). MediaMetadataDatabase under data/media/ is also a sealed JSON index, despite its name. This list describes persistence helpers, not a claim that every helper is itself a sealed store. Audit file I/O, JSON serialization/deserialization cost, atomic-rename discipline, per-account sealing, cache caps (e.g. MessageStore 300 messages per chat), eviction, and main-thread file access. Do not audit Room indexes, WAL, or query plans unless Room is found in the code.
+- Server-side persistence is Cloudflare D1 via worker/ (migrations in worker/migrations/). D1 query performance is a backend-latency item (Section 8), not a client Room item. Never run migrations or D1 commands against the live account during the read-only phase.
+
+Only if Room/SQLite is actually found during inspection, investigate (this is not approval to introduce either):
 - Query plans and indexes.
 - Large table scans.
 - N+1 queries.
@@ -753,12 +776,12 @@ Ask only questions that materially affect the plan. At minimum clarify:
 1. Which experience feels slowest: app launch, chat opening, scrolling, media, Status, calls, or navigation?
 2. Which exact device(s) can be used for real testing?
 3. Is the TECNO KD7 still an important minimum-performance target?
-4. Can the owner provide profiler captures or physical-device test results if the agent cannot access hardware?
+4. Can the owner provide simple phone observations or device test results if hardware is unavailable here? Request profiler captures only if an accessible collection method exists; never require a terminal or PC.
 5. Is adding AndroidX Macrobenchmark or Baseline Profile infrastructure acceptable if the audit shows it is needed?
 6. Are dependency upgrades acceptable, or should the first pass use existing dependencies only?
 7. Which user journeys should receive P0 attention?
 8. Must all current API and backend contracts remain unchanged during the first optimization phase?
-9. Is a separate performance branch preferred for implementation after approval?
+9. Confirm that implementation remains on the current Arena-assigned working branch; do not create or switch branches. Ask only if the session branch constraints are unclear.
 10. Which individual roadmap tasks does the owner authorize?
 
 Do not ask the owner to repeat information already verified in the repository or already available in the project context. Do not ask a long list of questions if a smaller set is sufficient.
