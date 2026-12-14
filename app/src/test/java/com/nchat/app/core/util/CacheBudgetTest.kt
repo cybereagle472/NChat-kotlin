@@ -54,4 +54,24 @@ class CacheBudgetTest {
         assertTrue(!b.exists())
         assertTrue(c.exists())
     }
+
+    @Test fun authorSeedPublishesExactBytesAndCompletionBeforeReturning() {
+        val file = File(folder.root, "own-video")
+        val bytes = ByteArray(4096) { (it % 251).toByte() }
+        CompleteMediaSeed.write(file, bytes)
+        assertTrue(bytes.contentEquals(file.readBytes()))
+        assertEquals("4096", File(file.path + ".meta").readText())
+        assertTrue(folder.root.listFiles()!!.none { it.name.endsWith(".tmp") })
+    }
+
+    @Test fun failedSeedReplacementKeepsPreviousBytesAndCleansTemporaryFiles() {
+        val file = File(folder.root, "own-photo").apply { writeText("old") }
+        var failed = false
+        try { CompleteMediaSeed.write(file, byteArrayOf(1, 2, 3, 4)) { _, _ -> false } }
+        catch (expected: java.io.IOException) { failed = true }
+        assertTrue(failed)
+        assertEquals("old", file.readText())
+        assertTrue(!File(file.path + ".meta").exists())
+        assertTrue(folder.root.listFiles()!!.none { it.name.endsWith(".tmp") })
+    }
 }

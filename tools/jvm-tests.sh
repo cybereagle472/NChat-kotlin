@@ -49,7 +49,7 @@ APP_MAIN=(
   feature/chats/EncryptionMarks.kt feature/chats/ChatPreview.kt core/util/VideoPlan.kt
   feature/chats/ConversationTimeline.kt feature/chats/RestoreText.kt
   feature/settings/BackupText.kt feature/settings/LogOutText.kt
-  core/util/CacheBudget.kt
+  core/util/CacheBudget.kt core/util/CompleteMediaSeed.kt
 )
 APP_TESTS=(
   data/local/LocalStoresTest data/local/MessageStoreTest data/local/OutboxStoreTest

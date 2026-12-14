@@ -36,11 +36,8 @@ object StatusMediaStore {
     suspend fun seed(context: android.content.Context, rawUrl: String, bytes: ByteArray) =
         withContext(Dispatchers.IO) {
             if (rawUrl.isBlank() || bytes.isEmpty()) return@withContext
-            runCatching {
-                val file = cacheFile(context, resolveStatusMediaUrl(rawUrl))
-                file.writeBytes(bytes)
-                markComplete(file, bytes.size.toLong())
-            }
+            val file = cacheFile(context, resolveStatusMediaUrl(rawUrl))
+            com.nchat.app.core.util.CompleteMediaSeed.write(file, bytes)
             trimToBudget(context)
         }
 

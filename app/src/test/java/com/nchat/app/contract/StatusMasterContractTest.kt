@@ -284,4 +284,25 @@ class StatusMasterContractTest {
         val report = read("app/src/main/java/com/nchat/app/data/local/StorageReport.kt")
         assertTrue("storage scan lists files", report.contains("scan(") && report.contains("format("))
     }
+
+    @Test fun ownStatusSeedIsAwaitedBeforeReturningTheCreatedRow() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        val handoff = repo.substringAfter("check(created.id.isNotBlank())").substringBefore("pendingStatusKeys.remove(cid)")
+        val seed = handoff.substringBefore("if (created.id.isNotBlank())")
+        assertTrue("await the cache seed instead of launching it", seed.contains("StatusMediaStore.seed(context, media.url, sourceBytes)"))
+        assertFalse("no detached local seed job", seed.contains("scope.launch"))
+        assertTrue("cache failure must be observable", seed.contains("android.util.Log.w"))
+        assertTrue("do not swallow cancellation", seed.contains("throw cancelled"))
+        val store = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaStore.kt")
+        assertTrue("publish complete bytes and marker", store.contains("CompleteMediaSeed.write(file, bytes)"))
+    }
+
+    @Test fun photoPosterIsIndependentOfFullPhotoLoading() {
+        val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
+        val photo = viewer.substringAfter("private fun StatusPhoto").substringBefore("when (sealedStatus)")
+        assertTrue(photo.contains("LaunchedEffect(statusId, ownerId, url, thumbnailUrl, sealedStatus)"))
+        val fullEffect = photo.substringBefore("// A poster is optional")
+        assertFalse("no thumbnail request before full content", fullEffect.contains("StatusMediaStore.bytesOrNull(context, thumb"))
+        assertTrue(fullEffect.contains("StatusMediaStore.bytesOrNull(context, url"))
+    }
 }

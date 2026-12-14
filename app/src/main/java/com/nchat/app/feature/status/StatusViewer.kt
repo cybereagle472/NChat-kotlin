@@ -628,11 +628,6 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
         keyPending = false
         sealedStatus = key != null
         if (key != null) {
-            thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
-                StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
-                    localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }
-            }
             val bytes = StatusMediaStore.bytesOrNull(context, url, statusId, ownerId)
             val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
             if (bitmap != null) {
@@ -640,6 +635,16 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                 settle(error = false)
             } else {
                 settle(error = true)
+            }
+        }
+    }
+
+    // A poster is optional: fetch it independently, never before the full local photo.
+    LaunchedEffect(statusId, ownerId, url, thumbnailUrl, sealedStatus) {
+        if (sealedStatus != true || localImage != null) return@LaunchedEffect
+        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
+            StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
+                localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             }
         }
     }

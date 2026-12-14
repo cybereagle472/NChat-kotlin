@@ -924,16 +924,21 @@ class RemoteStatusRepository(
         }.getOrElse { throw it }
         val created = result.status ?: error("The server did not confirm the status")
         check(created.id.isNotBlank()) { "The server returned a status without an id" }
-        // The author's own copy on disk the moment the server confirms: opening
-        // your own photo, thumbnail or video then needs no network at all —
-        // WhatsApp's behaviour (seed the plaintext, exactly what viewers get).
-        runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { context ->
-            scope.launch {
-                runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(context, media.url, sourceBytes) }
-                item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
-                    runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(context, thumbnailUrl ?: "", thumb) }
+        // Await the local handoff before insertOptimistic/Idle can expose upload success.
+        // Reuse the exact prepared bytes (including requested audio removal), never ciphertext.
+        try {
+            com.nchat.app.feature.status.StatusMediaStore.seed(context, media.url, sourceBytes)
+            item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                thumbnailUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    com.nchat.app.feature.status.StatusMediaStore.seed(context, url, thumb)
                 }
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // The server already accepted this status: do not report a failed upload
+            // and invite a duplicate post merely because local storage is unavailable.
+            android.util.Log.w("StatusRepository", "Own status local preview could not be saved", error)
         }
         if (created.id.isNotBlank()) {
             // The author's own copy of the key first — then the hand-off to
