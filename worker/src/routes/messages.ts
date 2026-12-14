@@ -30,9 +30,13 @@ function isMissingStep5Schema(err: unknown): boolean {
     s.includes('no such column: expires_at') ||
     s.includes('no such column: view_once') ||
     s.includes('no such column: viewed_at') ||
+    s.includes('no such column: status_ref') ||
+    s.includes('no such column: status_type') ||
     s.includes('no column named expires_at') ||
     s.includes('no column named view_once') ||
-    s.includes('no column named viewed_at')
+    s.includes('no column named viewed_at') ||
+    s.includes('no column named status_ref') ||
+    s.includes('no column named status_type')
   );
 }
 
@@ -75,6 +79,8 @@ function messageJson(row: any) {
     duration: row.duration ?? undefined,
     client_message_id: row.client_message_id ?? undefined,
     reply_to: row.reply_to ?? undefined,
+    status_ref: row.status_ref ?? undefined,
+    status_type: row.status_type ?? undefined,
     delivered_at: row.delivered_at ?? undefined,
     expires_at: row.expires_at ?? undefined,
     view_once: viewOnce || undefined,
@@ -302,8 +308,11 @@ messages.post('/', limitSend, async (c) => {
   const userId = c.get('userId');
   const body = await c.req.json().catch(() => ({}));
   const { receiver_id, content = '', type = 'text', client_message_id } = body;
-  if ((body.content != null && typeof body.content !== 'string') || body.content === null || exceedsTextLimits(body, {receiver_id:512, content: type === 'e2ee' ? SEALED_CONTENT_BYTES : TEXT_CONTENT_BYTES, type:512, client_message_id:512, media_url:2048, thumbnail_url:65536, fileName:512, fileSize:512, duration:512, reply_to:512, recipient_identity_key:512})) return c.json({ error: 'Invalid or oversized message' }, 400);
+  if ((body.content != null && typeof body.content !== 'string') || body.content === null || exceedsTextLimits(body, {receiver_id:512, content: type === 'e2ee' ? SEALED_CONTENT_BYTES : TEXT_CONTENT_BYTES, type:512, client_message_id:512, media_url:2048, thumbnail_url:65536, fileName:512, fileSize:512, duration:512, reply_to:512, status_ref:512, status_type:32, recipient_identity_key:512})) return c.json({ error: 'Invalid or oversized message' }, 400);
   if (typeof receiver_id !== 'string' || !receiver_id) return c.json({ error: 'receiver_id is required' }, 400);
+  // A status quote names the update it answers and what kind it is — nothing else.
+  if (body.status_ref != null && (typeof body.status_ref !== 'string' || !body.status_ref)) return c.json({ error: 'Invalid or oversized message' }, 400);
+  if (body.status_type != null && !['text', 'image', 'video'].includes(body.status_type as string)) return c.json({ error: 'Unknown status type' }, 400);
   if (typeof type !== 'string' || !DIRECT_MESSAGE_TYPES.has(type)) return c.json({ error: 'Unknown message type' }, 400);
   const viewOnce = body.view_once === true;
   if (viewOnce && !VIEW_ONCE_ALLOWED_TYPES.has(type)) {
@@ -363,6 +372,8 @@ messages.post('/', limitSend, async (c) => {
     duration: body.duration ?? null,
     client_message_id: client_message_id ?? null,
     reply_to: body.reply_to ?? null,
+    status_ref: body.status_ref ?? null,
+    status_type: body.status_type ?? null,
     expires_at,
     view_once: viewOnce ? 1 : 0,
     viewed_at: null,
@@ -378,13 +389,13 @@ messages.post('/', limitSend, async (c) => {
   let inserted: D1Result;
   try {
     const write = c.env.DB.prepare(
-      `INSERT INTO messages (id, sender_id, receiver_id, content, type, media_url, thumbnail_url, file_name, file_size, duration, client_message_id, reply_to, expires_at, view_once, created_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+      `INSERT INTO messages (id, sender_id, receiver_id, content, type, media_url, thumbnail_url, file_name, file_size, duration, client_message_id, reply_to, status_ref, status_type, expires_at, view_once, created_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17
        WHERE EXISTS (SELECT 1 FROM friendships f WHERE
          (f.user1_id = ?2 AND f.user2_id = ?3) OR (f.user1_id = ?3 AND f.user2_id = ?2))
        AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE
          (b.user_id = ?2 AND b.blocked_user_id = ?3) OR (b.user_id = ?3 AND b.blocked_user_id = ?2))
-       AND ${attachmentProofGuard('?2', '?16')}`
+       AND ${attachmentProofGuard('?2', '?18')}`
     ).bind(
       id,
       userId,
@@ -398,6 +409,8 @@ messages.post('/', limitSend, async (c) => {
       body.duration ?? null,
       client_message_id ?? null,
       body.reply_to ?? null,
+      body.status_ref ?? null,
+      body.status_type ?? null,
       expires_at,
       viewOnce ? 1 : 0,
       created_at,

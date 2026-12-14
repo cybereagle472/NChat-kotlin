@@ -6,7 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +36,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nchat.app.core.designsystem.NcBackdrop
@@ -46,6 +52,7 @@ import kotlinx.coroutines.delay
 import com.nchat.app.data.model.Chat
 import com.nchat.app.data.model.Friend
 import com.nchat.app.data.model.FriendRelation
+import com.nchat.app.data.model.StatusQuote
 import com.nchat.app.feature.chats.ChatsScreen
 import com.nchat.app.feature.chats.ChatsViewModel
 import com.nchat.app.feature.discover.DiscoverScreen
@@ -53,6 +60,7 @@ import com.nchat.app.feature.groups.GroupsScreen
 import com.nchat.app.feature.history.HistoryScreen
 import com.nchat.app.feature.profile.ProfileViewScreen
 import com.nchat.app.feature.status.StatusScreen
+import com.nchat.app.feature.status.rememberStatusGalleryEntry
 import com.nchat.app.ui.components.NcBottomBar
 
 /** Small floating "Connecting…" / "Reconnecting…" chip (see [HomeScreen]). */
@@ -80,6 +88,8 @@ private fun ReconnectPill(label: String, modifier: Modifier = Modifier) {
 fun HomeScreen(
     navigator: NcNavigator,
     onOpenChat: (Chat) -> Unit,
+    /** Replying to a status: opens that person's chat with the update quoted. */
+    onReplyToStatus: (Chat, StatusQuote) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -90,7 +100,9 @@ fun HomeScreen(
     val groups by ServiceLocator.chatRepository.groups.collectAsStateWithLifecycle()
     val groupEncryptedSince by ServiceLocator.chatRepository.groupEncryptedSince.collectAsStateWithLifecycle()
     val statuses by ServiceLocator.statusRepository.statuses.collectAsStateWithLifecycle()
-    val postState by ServiceLocator.statusRepository.post.collectAsStateWithLifecycle()
+    val mutedStatuses by ServiceLocator.statusRepository.mutedFeed.collectAsStateWithLifecycle()
+    // A chat asked for one specific update to open (its quote was tapped in a message).
+    val pendingStatusId by ServiceLocator.statusRepository.pendingOpenStatusId.collectAsStateWithLifecycle()
     val calls by ServiceLocator.callRepository.history.collectAsStateWithLifecycle()
     val friendGraph by ServiceLocator.friendRepository.friends.collectAsStateWithLifecycle()
     val blockedIds by ServiceLocator.friendRepository.blockedIds.collectAsStateWithLifecycle()
@@ -112,6 +124,7 @@ fun HomeScreen(
     val me by ServiceLocator.profileRepository.profile.collectAsStateWithLifecycle()
     val pendingSent by ServiceLocator.friendRepository.pendingSent.collectAsStateWithLifecycle()
     val friendActionError by ServiceLocator.friendRepository.actionError.collectAsStateWithLifecycle()
+    val statusDeleteFeedback by ServiceLocator.statusRepository.deleteFeedback.collectAsStateWithLifecycle()
     val friendSearchError by ServiceLocator.friendRepository.searchError.collectAsStateWithLifecycle()
     val friendSearchLoading by ServiceLocator.friendRepository.searchLoading.collectAsStateWithLifecycle()
 
@@ -124,7 +137,6 @@ fun HomeScreen(
      */
     var syncDiag by remember { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableStateOf(0) }
-    var statusComposing by remember { mutableStateOf(false) }
     // The realtime socket coming up means the account is reachable again: pull everything once
     // more instead of leaving the user on the empty state they were shown while it was down.
     val connection by ServiceLocator.connection.collectAsStateWithLifecycle()
@@ -173,6 +185,31 @@ fun HomeScreen(
         if (statuses.isEmpty()) ServiceLocator.statusRepository.refresh()
         if (calls.isEmpty()) ServiceLocator.callRepository.refresh()
     }
+    // ── status freshness ────────────────────────────────────────────────────
+    // WhatsApp's contract with the reader: a status posted while the app is open
+    // shows up within seconds — on resume, the moment the Status tab opens, and
+    // on a short poll while it stays on screen. refresh() also pulls any status
+    // keys this account is missing, so the row arrives readable, not blank.
+    val pickStatusGallery = rememberStatusGalleryEntry {
+        navigator.push(NcScreen.StatusMediaCompose("gallery"))
+    }
+    val statusLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(statusLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) ServiceLocator.statusRepository.refresh()
+        }
+        statusLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { statusLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(navigator.tab) {
+        if (navigator.tab != HomeTab.Status) return@LaunchedEffect
+        ServiceLocator.statusRepository.refresh()
+        while (true) {
+            delay(20_000)
+            ServiceLocator.statusRepository.refresh()
+        }
+    }
+
     LaunchedEffect(chats.size, friendGraph.size, retryTick) {
         if (chats.isNotEmpty() || friendGraph.isNotEmpty()) {
             syncDiag = null
@@ -193,6 +230,12 @@ fun HomeScreen(
             ServiceLocator.friendRepository.clearActionError()
         }
     }
+    LaunchedEffect(statusDeleteFeedback) {
+        statusDeleteFeedback?.let {
+            NcToaster.show(it)
+            ServiceLocator.statusRepository.clearDeleteFeedback()
+        }
+    }
     val mutedAuthors by ServiceLocator.statusRepository.mutedAuthors.collectAsStateWithLifecycle()
     var profileTarget by remember { mutableStateOf<ProfileTarget?>(null) }
     BackHandler(enabled = profileTarget != null) { profileTarget = null }
@@ -201,6 +244,9 @@ fun HomeScreen(
     val groupsListState = rememberLazyListState()
     val discoverListState = rememberLazyListState()
     val historyListState = rememberLazyListState()
+    // While a status is being viewed the screen is the status: the tab bar steps
+    // aside the way it does behind any pushed screen, and comes back on close.
+    var statusViewerOpen by remember { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
         NcBackdrop(modifier = Modifier.fillMaxSize()) {
@@ -225,41 +271,44 @@ fun HomeScreen(
                         listState = statusListState,
                         friends = friends,
                         myAvatarUrl = me.avatarUrl,
-                        postState = postState,
-                        onComposingChange = { statusComposing = it },
-                        onCreateText = { text, background, font, privacy, audienceIds ->
-                            ServiceLocator.statusRepository.createText(text, background, font, privacy, audienceIds)
+                        // The composer is a set of separate screens, pushed one after another.
+                        onComposeText = { navigator.push(NcScreen.StatusTextCompose) },
+                        onComposeMedia = { entry ->
+                            // Gallery goes straight to the system picker — the editor
+                            // appears only once there is something to edit (WhatsApp's
+                            // timing). Camera keeps its route: the composer opens its
+                            // own viewfinder directly.
+                            if (entry == "gallery") pickStatusGallery()
+                            else navigator.push(NcScreen.StatusMediaCompose(entry))
                         },
-                        onCreateMedia = { bytes, mimeType, contentType, caption, fileName, durationMs, privacy, audienceIds, thumbnailBytes ->
-                            ServiceLocator.statusRepository.createMedia(
-                                bytes = bytes,
-                                mimeType = mimeType,
-                                contentType = contentType,
-                                caption = caption,
-                                fileName = fileName,
-                                durationMs = durationMs,
-                                privacy = privacy,
-                                audienceIds = audienceIds,
-                                thumbnailBytes = thumbnailBytes
-                            )
-                        },
-                        onClearPostError = { ServiceLocator.statusRepository.clearPostError() },
                         onDeleteStatus = { id -> ServiceLocator.statusRepository.delete(id) },
                         mutedAuthorIds = mutedAuthors,
+                        mutedStatuses = mutedStatuses,
                         onMuteAuthor = { ServiceLocator.statusRepository.mute(it) },
                         onUnmuteAuthor = { ServiceLocator.statusRepository.unmute(it) },
                         loadViewers = { id -> ServiceLocator.statusRepository.viewers(id) },
                         onMarkViewed = { id -> ServiceLocator.statusRepository.markViewed(id) },
+                        onRefresh = { ServiceLocator.statusRepository.refresh() },
+                        onViewingChange = { statusViewerOpen = it },
                         onReplyToAuthor = { status ->
-                            // A status reply is a normal direct message: open that person's chat.
-                            onOpenChat(
-                                ServiceLocator.chatRepository.openChat(
-                                    personId = status.authorId,
-                                    title = status.authorName,
-                                    isOnline = false
+                            // A status reply is a normal direct message with the update
+                            // quoted above the composer — WhatsApp's status reply.
+                            val chat = ServiceLocator.chatRepository.openChat(
+                                personId = status.authorId,
+                                title = status.authorName,
+                                isOnline = false
+                            )
+                            onReplyToStatus(
+                                chat,
+                                StatusQuote(
+                                    statusId = status.id,
+                                    type = status.contentType,
+                                    authorName = status.authorName
                                 )
                             )
-                        }
+                        },
+                        pendingStatusId = pendingStatusId,
+                        onPendingStatusOpened = { ServiceLocator.statusRepository.clearPendingOpenStatus() }
                     )
 
                     HomeTab.Groups -> GroupsScreen(
@@ -366,7 +415,11 @@ fun HomeScreen(
                 }
             }
 
-            androidx.compose.animation.AnimatedVisibility(visible = !statusComposing, enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(
+                visible = !statusViewerOpen,
+                enter = slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(150))
+            ) {
                 NcBottomBar(
                     selected = navigator.tab,
                     onSelect = navigator::selectTab

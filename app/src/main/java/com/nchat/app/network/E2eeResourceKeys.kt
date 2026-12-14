@@ -2,6 +2,7 @@ package com.nchat.app.network
 
 import com.nchat.app.data.ServiceLocator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -54,9 +55,29 @@ object E2eeResourceKeys {
         } catch (_: Exception) { return null }
     }
 
+    /** App-lifetime scope for the brief "the local seal was not up yet" heal below. */
+    private val healScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+
     fun putStatus(statusId: String, key: ByteArray) {
         statusCache[statusId] = key
-        persist("status_$statusId", key)
+        val name = "status_$statusId"
+        persist(name, key)
+        // The local seal comes up asynchronously after a cold start. A key stored
+        // before it was ready lives only in memory — and a restart would leave the
+        // author unable to open their own status, because the server holds no
+        // envelope for the author themselves. Keep trying briefly until the file
+        // exists; persist() is a no-op until the seal is there.
+        if (fileFor(name)?.isFile != true) {
+            healScope.launch {
+                repeat(30) {
+                    kotlinx.coroutines.delay(2_000)
+                    if (fileFor(name)?.isFile == true) return@launch
+                    persist(name, key)
+                }
+            }
+        }
     }
     fun getStatus(statusId: String): ByteArray? {
         statusCache[statusId]?.let { return it }
@@ -153,7 +174,21 @@ object E2eeResourceKeys {
         if (recipientIds.isEmpty()) return
         val envelopes = sealForRecipients(recipientIds, E2eePayload.STATUS_KEY, key, "status", statusId)
         if (envelopes.isNotEmpty()) {
-            try { ServiceLocator.api.distributeStatusKeys(statusId, envelopes) } catch (_: Exception) {}
+            // Recipients read their key from these envelopes — a dropped request
+            // would leave their viewer with an unreadable status, so the hand-off
+            // is retried before it is given up on. The author's own copy is saved
+            // either way, below.
+            var delivered = false
+            for (attempt in 0 until 3) {
+                try {
+                    ServiceLocator.api.distributeStatusKeys(statusId, envelopes)
+                    delivered = true
+                    break
+                } catch (_: Exception) {
+                    if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
+                }
+            }
+            if (!delivered) android.util.Log.w("E2eeResourceKeys", "status key hand-off failed after retries: $statusId")
         }
         putStatus(statusId, key)
     }
@@ -166,19 +201,27 @@ object E2eeResourceKeys {
         return key
     }
 
-    suspend fun fetchStatusKeysBatch(statusIds: List<String>): Map<String, ByteArray> {
-        if (statusIds.isEmpty()) return emptyMap()
-        val missing = statusIds.filter { getStatus(it) == null }
-        if (missing.isNotEmpty()) {
-            val envelopeMap = try { ServiceLocator.api.fetchStatusKeys(missing) } catch (_: Exception) { null }
-            val keys = envelopeMap?.keys ?: emptyList()
-            for (k in keys) {
-                // Need ownerId to reveal — but batch doesn't return owner. We need to fetch per-status owner from status feed.
-                // For now, try reveal with empty owner and rely on later per-item fetch that has owner.
-                // This batch is best-effort; individual fetch will fill gaps.
+    /**
+     * Opens every missing key of one feed in a single request, instead of one
+     * round trip per status — that per-status walk is what made a contact's
+     * list take seconds to show anything readable. [items] pairs each status id
+     * with its author's id (the peer the envelope was sealed on).
+     */
+    suspend fun fetchStatusKeysBatch(items: List<Pair<String, String>>): Int {
+        if (items.isEmpty()) return 0
+        return try {
+            val owners = items.toMap()
+            val dto = ServiceLocator.api.fetchStatusKeys(items.map { it.first })
+            var opened = 0
+            for (entry in dto.keys) {
+                val owner = owners[entry.statusId] ?: continue
+                revealEnvelope(owner, entry.statusId, entry.envelope)?.let {
+                    putStatus(entry.statusId, it)
+                    opened++
+                }
             }
-        }
-        return statusIds.mapNotNull { id -> getStatus(id)?.let { id to it } }.toMap()
+            opened
+        } catch (_: Exception) { 0 }
     }
 
     suspend fun distributePollKey(pollId: String, key: ByteArray, recipientIds: List<String>) {

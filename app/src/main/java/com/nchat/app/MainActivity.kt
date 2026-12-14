@@ -115,6 +115,17 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(NcNotifications.EXTRA_AUTO_ANSWER)
         }
 
+        /*
+         * A tapped status notification: the exact update on the Status tab. The
+         * repository holds the pending id; NChatApp turns it into the tab switch
+         * and StatusScreen opens the update itself — same one-place handling as
+         * the chat target above, cleared once honoured.
+         */
+        intent.getStringExtra(NcNotifications.EXTRA_STATUS_ID)?.let { statusId ->
+            if (statusId.isNotBlank()) ServiceLocator.statusRepository.requestOpenStatus(statusId)
+            intent.removeExtra(NcNotifications.EXTRA_STATUS_ID)
+        }
+
         val chatId = intent.getStringExtra(NcNotifications.EXTRA_CHAT_ID) ?: return
         val title = intent.getStringExtra(NcNotifications.EXTRA_CHAT_TITLE).orEmpty()
         val messageId = intent.getStringExtra(NcNotifications.EXTRA_MESSAGE_ID)

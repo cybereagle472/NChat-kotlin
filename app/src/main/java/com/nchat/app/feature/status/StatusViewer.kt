@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -24,17 +26,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +50,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -100,8 +101,9 @@ private const val STATUS_DURATION_MS = 5_000
  * advances while the clip is playing, like WhatsApp. (It used to download the whole clip
  * first, which on a slow connection meant a long spinner before anything played.)
  *
- * Sound is on by default and can be muted with the speaker button; muting is remembered for the
- * whole session, because a status is watched in a row and nobody wants to mute five clips.
+ * The clip's own audio plays as it arrives; there is no mute control here. An author who wants
+ * a silent status mutes it while composing, and that upload carries no audio at all — muting
+ * belongs to the person posting (WhatsApp's rule), not to whoever watches.
  *
  * Watching your **own** status shows an eye with that segment's view count (bottom-left,
  * WhatsApp-style): each update — text, photo or video — lists who saw *it*, via [loadViewers].
@@ -115,8 +117,6 @@ fun StatusViewer(
     onDelete: (StatusUpdate) -> Unit = {},
     /** Replying to somebody's status opens your chat with them — the message is a normal one. */
     onReply: (StatusUpdate) -> Unit = {},
-    /** Add another status from inside own viewer (spec C). */
-    onAddUpdate: () -> Unit = {},
     /** Who watched one of my updates, by its own id (`GET /status/:id/views`). */
     loadViewers: suspend (String) -> List<com.nchat.app.data.model.StatusViewer> = { emptyList() }
 ) {
@@ -129,19 +129,30 @@ fun StatusViewer(
     val progress = remember { Animatable(0f) }
     var paused by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
-    var muted by remember { mutableStateOf(false) }
     val dismissThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.toPx() }
     val current = statuses.getOrNull(index) ?: return
     /** Video segments take their progress from the player, not from the timer. */
     var videoProgress by remember(current.id) { mutableFloatStateOf(0f) }
     /** A photo's clock starts when the photo is on screen, not while it is still arriving. */
     var photoReady by remember(current.id) { mutableStateOf(false) }
+    // Success-only "really on screen" flags — a view is counted from these, not
+    // from the segment opening (owner decision 6A).
+    var photoSeen by remember(current.id) { mutableStateOf(false) }
+    var videoSeen by remember(current.id) { mutableStateOf(false) }
 
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var viewers by remember { mutableStateOf<List<com.nchat.app.data.model.StatusViewer>>(emptyList()) }
+    var viewersLoading by remember { mutableStateOf(false) }
     LaunchedEffect(viewersFor) {
         val target = viewersFor ?: return@LaunchedEffect
+        // Never another segment's names, and never the empty-list-with-count
+        // fallback while the real list is still on its way: show a spinner for
+        // the wait, the names the instant they exist (the repository answers
+        // from its warm cache without a round trip).
+        viewers = emptyList()
+        viewersLoading = true
         viewers = loadViewers(target.id)
+        viewersLoading = false
     }
 
     val url = current.contentUrl
@@ -180,10 +191,16 @@ fun StatusViewer(
     // A new item starts unread-to-read and from the beginning. The reset is keyed on the
     // update's own id, so re-reading the same update later in the run starts it over too.
     LaunchedEffect(current.id) {
-        onViewed(current.id)
+        // Text is seen the moment its segment is on screen; photo and video report
+        // a view only when the content actually renders (owner decision 6A —
+        // "a view counts when they see it"). The server also gates views on the
+        // read-receipts setting of both people.
+        if (!isVideo && !isPhoto) onViewed(current.id)
         progress.snapTo(0f)
         videoProgress = 0f
         photoReady = false
+        photoSeen = false
+        videoSeen = false
     }
 
     // The photo's “it is on screen” arrives asynchronously and may land after the viewer moved
@@ -191,6 +208,16 @@ fun StatusViewer(
     val markPhotoReady = rememberUpdatedState<() -> Unit> {
         if (statuses.getOrNull(indexState.value)?.id == current.id) photoReady = true
     }
+    // Success-only twin of the flag above: a failed picture is not a view.
+    val markPhotoSeen = rememberUpdatedState<() -> Unit> {
+        if (statuses.getOrNull(indexState.value)?.id == current.id) photoSeen = true
+    }
+    LaunchedEffect(photoSeen) { if (photoSeen) onViewed(current.id) }
+    // First frame of a clip is the moment it is really seen.
+    val markVideoSeen = rememberUpdatedState<() -> Unit> {
+        if (statuses.getOrNull(indexState.value)?.id == current.id) videoSeen = true
+    }
+    LaunchedEffect(videoSeen) { if (videoSeen) onViewed(current.id) }
 
     // A viewer opened just before the 24-hour boundary must not keep the status visible past it.
     LaunchedEffect(current.id, current.expiresAt) {
@@ -225,17 +252,16 @@ fun StatusViewer(
                         tryAwaitRelease()
                         paused = false
                     },
-                    onTap = { offset ->
-                        val width = size.width.toFloat()
-                        when {
-                            offset.x <= width * 0.3f -> rewind()
-                            offset.x >= width * 0.7f -> advance()
-                            else -> {
-                                // Center tap toggles pause for photo/video — show control
-                                if (isVideo || isPhoto) paused = !paused
+                            onTap = { offset ->
+                                val width = size.width.toFloat()
+                                when {
+                                    offset.x <= width * 0.3f -> rewind()
+                                    offset.x >= width * 0.7f -> advance()
+                                    // Center tap does nothing, like WhatsApp: hold is the
+                                    // only pause gesture, and it shows no button.
+                                    else -> Unit
+                                }
                             }
-                        }
-                    }
                 )
             }
             .pointerInput(index) {
@@ -265,20 +291,26 @@ fun StatusViewer(
                 url = url.orEmpty(),
                 thumbnailUrl = current.thumbnailUrl,
                 paused = paused,
-                muted = muted,
                 statusId = current.id,
+                ownerId = current.authorId,
+                expectKey = current.e2ee,
                 // The clip's own length is the segment's clock. Both callbacks hold their
                 // latest value so a long clip's recomposition can never replay an old one.
                 onProgress = { fraction -> progressUpdate.value.invoke(fraction) },
                 onFinished = { finishUpdate.value.invoke() },
-                onFailed = { failureUpdate.value.invoke() }
+                onFailed = { failureUpdate.value.invoke() },
+                onSeen = { markVideoSeen.value.invoke() }
             )
 
             isPhoto -> key(current.id) {
                 StatusPhoto(
                     url = url.orEmpty(),
                     thumbnailUrl = current.thumbnailUrl,
-                    onReady = { markPhotoReady.value.invoke() }
+                    statusId = current.id,
+                    ownerId = current.authorId,
+                    expectKey = current.e2ee,
+                    onReady = { markPhotoReady.value.invoke() },
+                    onSeen = { markPhotoSeen.value.invoke() }
                 )
             }
 
@@ -293,64 +325,9 @@ fun StatusViewer(
             )
         }
 
-        // Professional WhatsApp-like pause indicator — visible only when paused
-        if (paused) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.25f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.92f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Pause,
-                        contentDescription = "Paused",
-                        tint = Color.Black,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-            }
-        }
-
-        // WhatsApp-like video HUD: bottom bar with mute + time (like WhatsApp status)
-        if (isVideo) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 86.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color.Black.copy(alpha = 0.35f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                    contentDescription = if (muted) "Unmute" else "Mute",
-                    tint = Color.White,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clickable { muted = !muted }
-                )
-                Text(
-                    text = if (current.durationMs > 0) {
-                        val pos = (videoProgress * current.durationMs).toLong()
-                        "${formatVideoTime(pos)} / ${formatVideoTime(current.durationMs)}"
-                    } else {
-                        if (muted) "Muted" else "Sound on"
-                    },
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
+        // No pause button, ever: holding anywhere freezes the story (the timer and
+        // the player both respect `paused`) and releasing continues it — WhatsApp's
+        // gesture, without a control drawn over the content.
 
         val caption = current.caption.takeIf {
             it.isNotBlank() && !it.equals("Photo", ignoreCase = true) &&
@@ -412,31 +389,8 @@ fun StatusViewer(
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            // Add update from inside own viewer (spec C)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = NcSpace.md, bottom = 32.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0x993B82F6))
-                    .clickable { onAddUpdate() }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Add update",
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "Add update",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
+            // (No “Add update” button here — a viewing screen is for viewing;
+            // adding happens from the list, where the composer entry points live.)
         }
 
         // Reply: the same thing WhatsApp's bottom text field does, minus the field. A status is
@@ -549,32 +503,13 @@ fun StatusViewer(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+                // When it was posted — WhatsApp shows the time, never a countdown
+                // of the hours the status has left.
                 Text(
-                    text = buildString {
-                        append(relativeTime(current.timestamp))
-                        remainingLabel(current.expiresAt)?.let { append(" · ").append(it) }
-                    },
+                    text = relativeTime(current.timestamp),
                     color = Color.White.copy(alpha = 0.75f),
                     fontSize = 11.sp
                 )
-            }
-
-            if (isVideo) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .clickable { muted = !muted },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                        contentDescription = if (muted) "Unmute" else "Mute",
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
             }
 
             if (current.isMine) {
@@ -605,6 +540,7 @@ fun StatusViewer(
         StatusViewersDialog(
             count = viewers.size.takeIf { it > 0 } ?: target.viewCount,
             viewers = viewers,
+            loading = viewersLoading,
             onDismiss = {
                 viewersFor = null
                 paused = false
@@ -613,16 +549,33 @@ fun StatusViewer(
     }
 }
 
+private fun statusImageRequest(context: android.content.Context, url: String): coil.request.ImageRequest {
+    val stableKey = com.nchat.app.network.MediaCacheKeys.stableKey(url)
+    return coil.request.ImageRequest.Builder(context)
+        .data(url)
+        .memoryCacheKey(stableKey)
+        .diskCacheKey(stableKey)
+        .crossfade(false)
+        .build()
+}
+
 /**
- * A photo status through Coil (the app's authenticated, disk-cached loader).
+ * A photo status.
  *
- * While the full photo arrives, the poster's thumbnail (when one was sent) fills the screen,
- * so a slow connection shows a soft preview instead of black; [onReady] fires when the real
- * photo is on screen — that is what starts the segment's five-second clock — and also on
- * error, so a failed photo still advances instead of trapping the viewer.
+ * What the server holds for a new status is ciphertext: with the per-status key
+ * on this device the bytes are fetched, opened and drawn from memory — the
+ * screen never shows encrypted bytes. Without a key this is an older, plaintext
+ * status and the authenticated Coil path runs unchanged. Its explicit cache key
+ * lets a confirmed delete evict the image from memory and disk. [onReady] fires
+ * when the real photo is on screen — that is what starts the segment's clock.
  */
 @Composable
-private fun StatusPhoto(url: String, thumbnailUrl: String?, onReady: () -> Unit) {
+private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ownerId: String, expectKey: Boolean, onReady: () -> Unit, onSeen: () -> Unit = {}) {
+    val context = LocalContext.current
+    val fullImageRequest = remember(context, url) { statusImageRequest(context, url) }
+    val thumbnailRequest = remember(context, thumbnailUrl) {
+        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { statusImageRequest(context, it) }
+    }
     // Loading can report several states; the clock starts once and the toast is said once.
     var settled by remember(url) { mutableStateOf(false) }
     var state by remember(url) { mutableStateOf<AsyncImagePainter.State?>(null) }
@@ -631,55 +584,168 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, onReady: () -> Unit)
         settled = true
         if (error) NcToaster.show("Couldn't load this status")
         onReady()
+        // A view counts when the picture is actually on screen (owner decision 6A) —
+        // a failed load is not a view.
+        if (!error) onSeen()
     }
-    // `onState` belongs to the slot-less overload, so the three situations are drawn from the
-    // one content slot: the thumbnail (or a spinner) while the full picture loads, the picture
-    // when it is here, and a sentence — over the thumbnail if there is one — if it failed.
-    SubcomposeAsyncImage(
-        model = url,
-        contentDescription = null,
-        contentScale = ContentScale.Fit,
-        modifier = Modifier.fillMaxSize(),
-        onState = { reported ->
-            state = reported
-            when (reported) {
-                is AsyncImagePainter.State.Success -> settle(error = false)
-                is AsyncImagePainter.State.Error -> settle(error = true)
-                else -> Unit
+
+    // Null: still finding out whether this status carries a key. True: it does —
+    // read it through the store. False: an older, plaintext status — Coil below.
+    var sealedStatus by remember(statusId) { mutableStateOf<Boolean?>(null) }
+    // A sealed photo past the wait says so honestly and keeps looking for the key
+    // (it lands late all the time) — it never falls through to the plaintext
+    // loader, which could only feed it ciphertext to fail on.
+    var keyPending by remember(statusId) { mutableStateOf(false) }
+    var keyAttempt by remember(statusId) { mutableStateOf(0) }
+    var localImage by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(statusId, ownerId, url, keyAttempt) {
+        var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+            ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        // The author's key hand-off lands just after the row does: a status that
+        // declares itself sealed waits for it, instead of treating the ciphertext
+        // as an old plaintext picture and failing on it. After the first 15s the
+        // state becomes visible ("key pending"); from then on the local store is
+        // checked continuously and the network is asked every 6th beat, so the
+        // photo heals itself the moment the key arrives — no restart needed.
+        var waited = 0
+        while (key == null && expectKey) {
+            if (waited >= STATUS_KEY_WAIT_MS && !keyPending) {
+                keyPending = true
+                // The pending state is a real display state: let the segment's
+                // clock run through it (the viewer still swipes manually, and
+                // the auto-advance does not hang on a key that never comes).
+                onReady()
+            }
+            delay(1_200)
+            waited += 1_200
+            key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+            if (key == null && waited % 6_000 == 0) {
+                key = runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
             }
         }
-    ) {
-        when (val current = state) {
-            is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
-            is AsyncImagePainter.State.Error -> {
-                if (!thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = thumbnailUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+        keyPending = false
+        sealedStatus = key != null
+        if (key != null) {
+            thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
+                StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
+                    localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                 }
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            }
+            val bytes = StatusMediaStore.bytesOrNull(context, url, statusId, ownerId)
+            val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+            if (bitmap != null) {
+                localImage = bitmap
+                settle(error = false)
+            } else {
+                settle(error = true)
+            }
+        }
+    }
+
+    when (sealedStatus) {
+        null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (keyPending) {
+                // Honest state: the status is sealed and its key has not reached
+                // this phone yet — never a blank picture pretending to be broken.
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Waiting for the encryption key…",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = { keyAttempt++ }) { Text("Retry") }
+                }
+            } else {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+            }
+        }
+        false -> {
+            // `onState` belongs to the slot-less overload, so the three situations are drawn
+            // from the one content slot: the thumbnail (or a spinner) while the full picture
+            // loads, the picture when it is here, and a sentence if it failed.
+            SubcomposeAsyncImage(
+                model = fullImageRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+                onState = { reported ->
+                    state = reported
+                    when (reported) {
+                        is AsyncImagePainter.State.Success -> settle(error = false)
+                        is AsyncImagePainter.State.Error -> settle(error = true)
+                        else -> Unit
+                    }
+                }
+            ) {
+                when (val current = state) {
+                    is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
+                    is AsyncImagePainter.State.Error -> {
+                        if (!thumbnailUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = thumbnailRequest ?: thumbnailUrl,
+                                contentDescription = null,
+                                // The poster keeps its own ratio, letterboxed like WhatsApp —
+                                // never cropped and zoomed past the screen.
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Couldn't load this status",
+                                color = Color.White.copy(alpha = 0.8f),
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                    else -> {
+                        if (!thumbnailUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = thumbnailRequest ?: thumbnailUrl,
+                                contentDescription = null,
+                                // While the picture arrives, the poster shows at its true
+                                // ratio (letterboxed), not cropped to fill the screen.
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else -> {
+            val bitmap = localImage
+            when {
+                bitmap != null -> Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                !settled -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (localThumb != null) {
+                        Image(
+                            bitmap = localThumb!!,
+                            contentDescription = null,
+                            // Letterboxed at the photo's own ratio while it decrypts.
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                }
+                else -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "Couldn't load this status",
                         color = Color.White.copy(alpha = 0.8f),
                         fontSize = 13.sp
                     )
-                }
-            }
-            else -> {
-                if (!thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = thumbnailUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
-                    }
                 }
             }
         }
@@ -700,32 +766,93 @@ private fun StatusVideo(
     url: String,
     thumbnailUrl: String?,
     paused: Boolean,
-    muted: Boolean,
     statusId: String,
+    ownerId: String,
+    expectKey: Boolean,
     onProgress: (Float) -> Unit,
     onFinished: () -> Unit,
-    onFailed: () -> Unit
+    onFailed: () -> Unit,
+    onSeen: () -> Unit = {}
 ) {
     // The player lives across recompositions; these holders keep its callbacks current
     // without restarting it (restarting would seek to zero every time a state changed).
     val progressCallback = rememberUpdatedState(onProgress)
     val finishedCallback = rememberUpdatedState(onFinished)
+    val seenCallback = rememberUpdatedState(onSeen)
     val failedCallback = rememberUpdatedState(onFailed)
     val context = LocalContext.current
+    val fallbackThumbnailRequest = remember(context, thumbnailUrl) {
+        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { statusImageRequest(context, it) }
+    }
     var player by remember(statusId) { mutableStateOf<ExoPlayer?>(null) }
     var ready by remember(statusId) { mutableStateOf(false) }
     var failed by remember(statusId) { mutableStateOf(false) }
 
+    // Resolve the source once: with the per-status key the clip is downloaded, opened
+    // and played from a local file — the bytes on the player are never ciphertext.
+    // Without a key this is an older, plaintext status and the original streaming path
+    // runs unchanged.
+    var resolved by remember(statusId) { mutableStateOf(false) }
+    var hasKey by remember(statusId) { mutableStateOf(false) }
+    // The clip's key, kept for the player: the streaming source opens each
+    // range with it, so the bytes on the player are never ciphertext.
+    var statusKey by remember(statusId) { mutableStateOf<ByteArray?>(null) }
+    var localFile by remember(statusId) { mutableStateOf<java.io.File?>(null) }
+    var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(statusId, ownerId, url) {
+        var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+            ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        // Same race as the photo: a sealed clip waits briefly for the key that is
+        // still being handed over before it would stream ciphertext as a movie.
+        var waited = 0
+        while (key == null && expectKey && waited < STATUS_KEY_WAIT_MS) {
+            delay(1_200)
+            waited += 1_200
+            key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
+                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+        }
+        hasKey = key != null
+        statusKey = key
+        // A sealed clip whose key never arrived must not be streamed as if it were
+        // plaintext: the bytes on the wire are ciphertext, and playing them would
+        // only burn bandwidth before failing. Fail honestly instead — the refresh
+        // that runs when the viewer opens may deliver the key for the next attempt.
+        if (expectKey && key == null) {
+            failed = true
+            failedCallback.value.invoke()
+            return@LaunchedEffect
+        }
+        if (key != null) {
+            thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
+                StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
+                    localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
+            }
+            // Phase D: no full download here — the player's source fetches,
+            // opens and caches each range as the clip plays. A complete local
+            // copy from an earlier view (or the author's own seed) is served
+            // by that source without touching the network at all.
+        }
+        resolved = true
+    }
+
     // The effect is keyed on the clip, and a clip is its address: a feed refresh that fills in
     // a better URL for the same update must reopen the source, not keep playing the old one.
-    DisposableEffect(statusId, url) {
-        val http = MediaFiles.httpClient()
-        val exo = http?.let { client ->
-            ExoPlayer.Builder(context.applicationContext).build().also { created ->
-                created.volume = if (muted) 0f else 1f
+    // It waits for the resolution above, so a sealed clip never starts down the streaming path.
+    DisposableEffect(statusId, url, resolved) {
+        if (!resolved) {
+            onDispose { }
+        } else {
+            val local = localFile
+            val exo = ExoPlayer.Builder(context.applicationContext).build().also { created ->
                 created.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
-                        if (state == Player.STATE_READY) ready = true
+                        if (state == Player.STATE_READY) {
+                            // First frame: the clip is really on screen — the moment
+                            // a view counts (owner decision 6A).
+                            if (!ready) seenCallback.value.invoke()
+                            ready = true
+                        }
                         if (state == Player.STATE_ENDED) finishedCallback.value.invoke()
                     }
 
@@ -736,33 +863,49 @@ private fun StatusVideo(
                 })
                 // Source, then play: a player told to play before its source exists has
                 // nothing to start and needs another command.
-                created.setMediaSource(streamingSource(context, client, url))
+                val http = MediaFiles.httpClient()
+                val key = statusKey
+                when {
+                    key != null && http != null -> {
+                        // Phase D: a sealed clip plays while it downloads — each
+                        // range is fetched, opened with the key and cached
+                        // locally; the player never waits for the whole file and
+                        // never sees ciphertext. A complete local copy answers
+                        // without the network.
+                        created.setMediaSource(sealedStreamingSource(context, http, url, key))
+                    }
+                    key != null && local != null -> {
+                        // Sealed with no HTTP client but a complete local copy.
+                        created.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(local)))
+                    }
+                    local != null -> {
+                        created.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(local)))
+                    }
+                    http != null -> {
+                        // An older, plaintext status streams straight from its address.
+                        created.setMediaSource(streamingSource(context, http, url))
+                    }
+                }
                 created.playWhenReady = !paused
             }
-        }
-        player = exo
-        onDispose {
-            exo?.release()
-            player = null
-        }
-    }
-
-    // No authenticated client means nowhere to stream from: same outcome as a load error.
-    LaunchedEffect(statusId) {
-        if (MediaFiles.httpClient() == null) {
-            failed = true
-            failedCallback.value.invoke()
+            if (local == null && MediaFiles.httpClient() == null) {
+                // No local copy and no authenticated client means nowhere to play
+                // from: same outcome as a load error.
+                failed = true
+                failedCallback.value.invoke()
+            }
+            player = exo
+            onDispose {
+                exo.release()
+                player = null
+            }
         }
     }
 
-    // Pause/play and mute, applied to the player that is already up.
+    // Pause/play, applied to the player that is already up.
     LaunchedEffect(paused) {
         val view = player ?: return@LaunchedEffect
         if (paused) view.pause() else view.play()
-    }
-
-    LaunchedEffect(muted) {
-        runCatching { player?.volume = if (muted) 0f else 1f }
     }
 
     // Progress from the player's own position: it holds still while buffering or paused,
@@ -781,14 +924,24 @@ private fun StatusVideo(
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        // The poster's thumbnail fills the screen until the first frames arrive.
-        if (!ready && !thumbnailUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = thumbnailUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
+        // The poster's thumbnail fills the screen until the first frames arrive — the opened
+        // one when this status is sealed, the remote one for an older plaintext status.
+        if (!ready) {
+            val thumb = localThumb
+            when {
+                thumb != null -> Image(
+                    bitmap = thumb,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                !hasKey && !thumbnailUrl.isNullOrBlank() -> AsyncImage(
+                    model = fallbackThumbnailRequest ?: thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
         val active = player
         if (active != null && !failed) {
@@ -805,7 +958,10 @@ private fun StatusVideo(
                 update = { playerView -> playerView.player = active }
             )
         }
-        if (!ready && !failed && thumbnailUrl.isNullOrBlank()) {
+        // Spinner while the source is unresolved (a sealed clip may be waiting
+        // out the key hand-off), or once it is playing but not yet ready with
+        // no poster to show.
+        if ((!ready && !failed && (hasKey || thumbnailUrl.isNullOrBlank())) || !resolved) {
             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
         }
     }
@@ -827,7 +983,25 @@ private fun statusVideoCache(context: android.content.Context): SimpleCache {
     }
 }
 
+/** Remove cached ranges for this URL, including entries created before stable keys were used. */
+internal fun evictStatusVideoCache(context: android.content.Context, rawUrl: String) {
+    if (rawUrl.isBlank()) return
+    val resolved = resolveStatusMediaUrl(rawUrl)
+    val cache = statusVideoCache(context)
+    cache.removeResource(resolved)
+    val stable = com.nchat.app.network.MediaCacheKeys.stableKey(resolved)
+    if (stable != resolved) cache.removeResource(stable)
+}
+
 private const val STATUS_VIDEO_CACHE_BYTES = 128L * 1024 * 1024
+
+/**
+ * How long a sealed status waits for its key before giving up. The row can arrive
+ * ahead of the hand-off (the key is distributed right after the post), and the
+ * viewer now re-reads the list on open — 15s gives both time to land while the
+ * poster holds the screen, instead of streaming ciphertext as a movie.
+ */
+private const val STATUS_KEY_WAIT_MS = 15_000
 
 /** Resolve a status media URL that may be relative (\"/media/file/...\") to an absolute one. */
 private fun resolveStatusMediaUrl(raw: String): String {
@@ -838,6 +1012,25 @@ private fun resolveStatusMediaUrl(raw: String): String {
     val root = runCatching { com.nchat.app.data.ServiceLocator.serverUrl }.getOrNull()?.trim()?.trimEnd('/') ?: return trimmed
     if (root.isEmpty()) return trimmed
     return if (trimmed.startsWith("/")) root + trimmed else "$root/$trimmed"
+}
+
+/**
+ * Phase D: the sealed-clip source — plays while it downloads (see
+ * [SealedVideoSource]). Every range the player asks for is fetched with the
+ * app's authenticated client, opened with the status key and cached as
+ * plaintext for next time.
+ */
+private fun sealedStreamingSource(
+    context: android.content.Context,
+    http: OkHttpClient,
+    url: String,
+    key: ByteArray
+): ProgressiveMediaSource {
+    val resolved = resolveStatusMediaUrl(url)
+    val cacheFile = StatusMediaStore.localFile(context, resolved)
+    return ProgressiveMediaSource.Factory(
+        { SealedVideoSource(http, resolved, key, cacheFile) }
+    ).createMediaSource(MediaItem.fromUri(resolved))
 }
 
 /** Authenticated progressive source: network through the app's OkHttp client, cache in front. */
@@ -855,6 +1048,7 @@ private fun streamingSource(
         CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstream)
+            .setCacheKeyFactory { spec -> com.nchat.app.network.MediaCacheKeys.stableKey(spec.uri.toString()) }
             .setCacheWriteDataSinkFactory(null) // don't cache failed partials
     } else {
         upstream
@@ -885,11 +1079,4 @@ private fun relativeTime(timestamp: Long): String {
         minutes < 1_440L -> "${minutes / 60L} h ago"
         else -> "${minutes / 1_440L} d ago"
     }
-}
-
-private fun formatVideoTime(ms: Long): String {
-    val totalSec = (ms / 1000).coerceAtLeast(0)
-    val m = totalSec / 60
-    val s = totalSec % 60
-    return "%d:%02d".format(m, s)
 }

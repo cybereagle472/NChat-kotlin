@@ -148,6 +148,14 @@ data class Message(
     val replyToId: String? = null,
     val replyAuthor: String? = null,
     val replyText: String? = null,
+    /**
+     * A quoted status (`status_ref` on the wire): the id of the status update this
+     * message answers, and [statusType] its kind for the quote card. Only the
+     * reference travels — see [StatusQuote].
+     */
+    val statusRef: String? = null,
+    /** `text`, `image` or `video` — what the quote card says. */
+    val statusType: String? = null,
     val isEdited: Boolean = false,
     val forwarded: Boolean = false,
     val systemEvent: Boolean = false,
@@ -373,6 +381,24 @@ data class Chat(
     val muted: Boolean = false
 )
 
+/**
+ * A status quoted into a chat: what the composer shows above the input and what the
+ * message keeps so the other side can tap back into that exact update.
+ *
+ * Only the reference travels with the message (`status_ref`) — the status itself
+ * (picture, text, key) is fetched from the status store, so nothing private is
+ * copied into the message row.
+ */
+@Immutable
+data class StatusQuote(
+    /** The status update being answered — its `id`. */
+    val statusId: String,
+    /** `text`, `image` or `video`: the label on the quote card. */
+    val type: String = "text",
+    /** Who posted it, for the strip above the composer. */
+    val authorName: String = ""
+)
+
 /** Status (24h story) entry — cached for offline. */
 @Serializable
 @Immutable
@@ -412,7 +438,14 @@ data class StatusUpdate(
     /** Text status font: `sans`, `serif` or `mono` (`font_style`). */
     val fontStyle: String? = null,
     /** Length of a video status in milliseconds, when the author's device sent one. */
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    /**
+     * True when the row carries an `e2ee_payload` — its bytes and text are
+     * ciphertext that needs the per-status key. A viewer uses this to wait for
+     * a key that is still being handed over (the hand-off lands just after the
+     * row does) instead of treating a sealed status as an old plaintext one.
+     */
+    val e2ee: Boolean = false
 )
 
 /** One person who watched a status (`GET /status/:id/views`). */
@@ -473,6 +506,9 @@ data class OutboxEntry(
     val fileName: String? = null,
     val fileSize: String? = null,
     val replyTo: String? = null,
+    /** A quoted status travelling with this message (see [Message.statusRef]). */
+    val statusRef: String? = null,
+    val statusType: String? = null,
     /**
      * A recorded voice clip that still has to be uploaded, as an absolute path inside
      * `filesDir/voice-out` (see `VoiceClipStore`).

@@ -56,13 +56,15 @@ class StatusChunkedContractTest {
             "the old Text/Photo/Video button row is back",
             screen.contains("listOf(\"Text\", \"Photo\", \"Video\").forEach")
         )
-        // Sheet now offers Camera/Text/Gallery — not image/video flat buttons
-        assertTrue("no create sheet", screen.contains("private fun StatusCreateSheet"))
-        assertTrue("no text choice", screen.contains("onChoose(null)"))
-        assertTrue("no gallery choice", screen.contains("onChoose(\"gallery\")"))
-        assertTrue("no camera choice", screen.contains("onChoose(\"camera\")"))
-        assertTrue("camera choice does not open the camera", screen.contains("if (initialMediaKind == \"camera\") takePhoto()"))
-        assertFalse("old image/video choices must be gone from sheet", screen.contains("onChoose(\"image\")") && screen.contains("onChoose(\"video\")") && !screen.contains("onChoose(\"video:"))
+        // The mixed composer and its dead sheet strings are gone; the list opens
+        // the separate editor screens instead.
+        assertFalse("create sheet must be gone", screen.contains("private fun StatusCreateSheet"))
+        assertFalse("onChoose strings must be gone", screen.contains("onChoose(\"camera\")"))
+        assertFalse("camera entry hack must be gone", screen.contains("initialMediaKind"))
+        assertFalse("the mixed composer must be gone", screen.contains("private fun StatusComposer("))
+        assertTrue("text quick action", screen.contains("openTextComposer()"))
+        assertTrue("photo quick action opens the camera entry", screen.contains("openMediaComposer(\"camera\")"))
+        assertTrue("video quick action opens the gallery entry", screen.contains("openMediaComposer(\"gallery\")"))
     }
 
     @Test
@@ -76,11 +78,14 @@ class StatusChunkedContractTest {
         assertTrue("viewer does not use ExoPlayer", viewer.contains("ExoPlayer.Builder"))
         assertTrue("viewer does not use the authenticated client", viewer.contains("MediaFiles.httpClient()"))
         assertTrue("viewer does not cache playback", viewer.contains("SimpleCache("))
-        // A photo must not wait for a whole-file download any more.
+        // A photo must not wait for a whole-file download any more. (A sealed status is
+        // the exception by design: its bytes are ciphertext, so they are fetched whole,
+        // opened with the key and drawn from memory — never streamed to the screen.)
         assertFalse(
             "photo still goes through the whole-file download",
             viewer.contains("MediaFiles.ephemeralFile")
         )
+        assertTrue("viewer does not open sealed media", viewer.contains("StatusMediaStore"))
         // The bar follows the player, not the wall clock.
         assertTrue("video progress is not player-position based", viewer.contains("view.currentPosition.toFloat() / duration.toFloat()"))
     }

@@ -132,6 +132,8 @@ data class MessageDto(
     @Serializable(with = LenientString::class) val duration: String? = null,
     @SerialName("client_message_id") val clientMessageId: String? = null,
     @SerialName("reply_to") val replyTo: String? = null,
+    @SerialName("status_ref") val statusRef: String? = null,
+    @SerialName("status_type") val statusType: String? = null,
     @SerialName("delivered_at") val deliveredAt: String? = null,
     @SerialName("expires_at") val expiresAt: String? = null,
     @SerialName("view_once") val viewOnce: Boolean = false,
@@ -267,7 +269,6 @@ data class StatusDto(
     @SerialName("view_count") val viewCount: Int = 0,
     @SerialName("viewed_by_me") val viewedByMe: Boolean = false,
     @SerialName("e2ee_payload") val e2eePayload: String? = null,
-    @SerialName("e2ee_key_id") val e2eeKeyId: String? = null,
     // `GET /status/feed` flattens the author onto the row instead of nesting a profile.
     @SerialName("full_name") val fullName: String? = null,
     val username: String? = null,
@@ -275,10 +276,21 @@ data class StatusDto(
 )
 
 @Serializable
-data class StatusesEnvelope(val statuses: List<StatusDto> = emptyList())
+data class StatusesEnvelope(
+    val statuses: List<StatusDto> = emptyList(),
+    /** Phase C: null on the last page (and from a server that predates cursors). */
+    val nextCursor: String? = null
+)
 
 @Serializable
 data class StatusEnvelope(val status: StatusDto? = null)
+
+/** `DELETE /status/:id` — the row is gone even when its R2 media still needs cleanup. */
+@Serializable
+data class StatusDeleteResponse(
+    val success: Boolean = false,
+    @SerialName("media_cleanup_pending") val mediaCleanupPending: Boolean = false,
+)
 
 @Serializable
 data class StatusViewDto(
@@ -536,4 +548,4 @@ data class CallKeysEnvelope(val keys: List<CallKeyDto> = emptyList())
 @Serializable
 data class CallKeyDto(@SerialName("sender_id") val senderId: String = "", val envelope: String = "")
 @Serializable
-data class E2eeStatusPayloadDto(@SerialName("e2ee_payload") val e2eePayload: String? = null, @SerialName("e2ee_key_id") val e2eeKeyId: String? = null)
+data class E2eeStatusPayloadDto(@SerialName("e2ee_payload") val e2eePayload: String? = null)

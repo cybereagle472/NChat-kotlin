@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nchat.app.core.designsystem.NChatTheme
 import com.nchat.app.core.designsystem.NcToastHost
 import com.nchat.app.core.designsystem.NcToaster
+import com.nchat.app.core.navigation.HomeTab
 import com.nchat.app.core.navigation.NcNavigator
 import com.nchat.app.core.navigation.NcScreen
 import com.nchat.app.data.ServiceLocator
@@ -46,6 +47,9 @@ import com.nchat.app.feature.chats.CallOverlay
 import com.nchat.app.feature.chats.GroupCallInviteDialog
 import com.nchat.app.feature.chats.GroupCallOverlay
 import com.nchat.app.feature.chats.rememberCallPermissionGate
+import com.nchat.app.feature.status.StatusMediaComposeScreen
+import com.nchat.app.feature.status.StatusPreviewScreen
+import com.nchat.app.feature.status.StatusTextComposeScreen
 import kotlinx.coroutines.delay
 
 /** Where the app is in the reference's launch flow. */
@@ -172,6 +176,18 @@ private fun HomeRoot() {
         )
     }
 
+    /*
+     * A status notification tapped in the shade (`NcNotifications` → `MainActivity`
+     * → `requestOpenStatus`): land on the Status tab. StatusScreen consumes the
+     * pending id itself — it opens the exact update (or clears the request when
+     * the status is gone) — so this effect only ever picks the tab, and picking
+     * the tab for the chat-quote flow's own request is a harmless no-op.
+     */
+    val pendingStatusId by ServiceLocator.statusRepository.pendingOpenStatusId.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingStatusId) {
+        if (pendingStatusId != null) navigator.selectTab(HomeTab.Status)
+    }
+
     // A call alert tapped in the shade or answered from IncomingCallActivity: bring the call screen back.
     val pendingCall by ServiceLocator.pendingCall.collectAsStateWithLifecycle()
     val callGate = rememberCallPermissionGate()
@@ -215,6 +231,11 @@ private fun HomeRoot() {
                     onOpenChat = { chat ->
                         navigator.push(NcScreen.Conversation(chat.id, chat.title))
                     },
+                    // A status reply opens that person's chat with the update quoted
+                    // above the composer — the WhatsApp way to answer a status.
+                    onReplyToStatus = { chat, quote ->
+                        navigator.push(NcScreen.Conversation(chat.id, chat.title, statusQuote = quote))
+                    },
                     onOpenSettings = { navigator.push(NcScreen.Settings) },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -226,6 +247,12 @@ private fun HomeRoot() {
                     modifier = Modifier.fillMaxSize(),
                     autoCallVideo = screen.autoCallVideo,
                     focusMessageId = screen.focusMessageId,
+                    statusQuote = screen.statusQuote,
+                    // Tapping a status quote in a message: home with that update opened.
+                    onOpenStatus = { statusId ->
+                        ServiceLocator.statusRepository.requestOpenStatus(statusId)
+                        navigator.selectTab(HomeTab.Status)
+                    },
                     onOpenBackup = { navigator.push(NcScreen.Backup) }
                 )
 
@@ -235,6 +262,24 @@ private fun HomeRoot() {
                 )
 
                 is NcScreen.Backup -> BackupPane(onBack = { navigator.pop() })
+
+                // The status composer as its own screens: write, arrange, then look before
+                // posting — never one mixed composer.
+                is NcScreen.StatusTextCompose -> StatusTextComposeScreen(
+                    onBack = { navigator.pop() },
+                    onNext = { navigator.push(NcScreen.StatusPreview) }
+                )
+
+                is NcScreen.StatusMediaCompose -> StatusMediaComposeScreen(
+                    onBack = { navigator.pop() },
+                    onNext = { navigator.push(NcScreen.StatusPreview) }
+                )
+
+                is NcScreen.StatusPreview -> StatusPreviewScreen(
+                    onBack = { navigator.pop() },
+                    // Posting returns to the Status tab with its fresh list.
+                    onPosted = { navigator.selectTab(HomeTab.Status) }
+                )
             }
         }
 

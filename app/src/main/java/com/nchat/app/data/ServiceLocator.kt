@@ -677,7 +677,10 @@ object ServiceLocator {
             scope = appScope,
             cache = chatCache,
             onPhone = accountOnPhone,
-            syncKeys = { syncE2eeKeys() }
+            syncKeys = { syncE2eeKeys() },
+            wipeStatusCaches = { uid ->
+                com.nchat.app.feature.status.StatusMediaStore.wipe(requireContext(), uid)
+            }
         )
     }
 
