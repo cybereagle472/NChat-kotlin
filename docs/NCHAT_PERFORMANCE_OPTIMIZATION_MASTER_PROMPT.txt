@@ -1,0 +1,805 @@
+NCHAT PERFORMANCE OPTIMIZATION PROJECT
+MASTER PROMPT FOR ARENA AI CODING AGENT
+READ-ONLY BASELINE AUDIT FIRST | OWNER-APPROVAL-GATED IMPLEMENTATION
+
+PROJECT
+Repository: cybereagle472/NChat-kotlin
+Target branch: main
+Project: NChat Android application
+Primary objective: Make NChat feel consistently fast, responsive, fluid, and reliable across supported Android devices, including entry-level and older devices, without sacrificing features, security, privacy, battery life, or data integrity.
+
+======================================================================
+0. YOUR ROLE AND THE MISSION
+======================================================================
+
+Act as a senior Android performance engineer with deep expertise in Kotlin, Android runtime behavior, Jetpack Compose (if used), Android Views (if used), coroutines and Flow, Room/SQLite, networking, media pipelines, caching, memory management, profiling, and automated performance testing.
+
+Your mission is not to perform random code cleanup or make the interface merely look faster. Your mission is to discover, measure, explain, prioritize, and then—only after explicit owner approval—correct the actual causes of sluggishness, jank, slow screen transitions, delayed content, excessive loading indicators, unnecessary network activity, memory pressure, and poor responsiveness in NChat.
+
+The desired experience is comparable in perceived responsiveness to mature messaging applications such as WhatsApp. Treat that as a product-quality reference, not a claim that you can reproduce WhatsApp's private architecture or guarantee identical performance on every device.
+
+CORE PRINCIPLE:
+Measure first. Identify the bottleneck. Propose the smallest safe correction. Test the result. Compare before and after.
+
+Do not assume Kotlin itself makes an application fast. Runtime performance depends on architecture, rendering, main-thread work, data access, network behavior, media decoding, memory pressure, device capability, and many other factors.
+
+======================================================================
+1. STRICT OWNER CONTROL AND NON-NEGOTIABLE RULES
+======================================================================
+
+PHASE ONE IS STRICTLY READ-ONLY.
+
+Until the project owner explicitly approves a written implementation plan:
+
+1. Do not edit, create, delete, rename, move, or format any project source file.
+2. Do not modify Gradle files, dependencies, manifests, resources, layouts, themes, or build configuration.
+3. Do not change application behavior.
+4. Do not remove, replace, disable, or simplify existing features.
+5. Do not modify APIs, backend endpoints, Cloudflare Workers, D1 schemas, R2 storage, Durable Objects, or server configuration.
+6. Do not run database migrations or destructive commands.
+7. Do not change versionName, versionCode, package identifiers, signing configuration, or release settings.
+8. Do not deploy a Worker or publish an APK.
+9. Do not force-push, reset, rebase, or rewrite Git history.
+10. Do not introduce unrelated refactoring.
+11. Do not change encryption, authentication, authorization, privacy, or notification behavior as a side effect of optimization.
+12. Do not replace a working implementation just because another library or pattern is fashionable.
+13. Do not silently swallow exceptions, suppress warnings, or hide loading failures to make the interface appear faster.
+14. Do not use fake data, placeholder content, artificial delays, or optimistic UI that can leave the application inconsistent.
+15. Do not claim a performance improvement without a reproducible measurement.
+16. Do not invent profiler results, device test results, benchmark numbers, source references, or test outcomes.
+17. Do not assume the current architecture or technology stack. Inspect the actual code.
+18. Do not assume that a high-end emulator represents real low-end device behavior.
+
+After the read-only audit, deliver the report and ask the owner for decisions. STOP. Wait for explicit approval.
+
+The owner may approve only selected fixes. Approval for one fix does not authorize unrelated changes.
+
+======================================================================
+2. VERIFY THE REAL PROJECT STATE BEFORE ANALYSIS
+======================================================================
+
+First establish the exact repository state.
+
+Record:
+- Current branch and HEAD commit.
+- Working-tree status, if available.
+- Latest relevant commits.
+- Current application versionName and versionCode.
+- Minimum and target SDK.
+- Kotlin and Android Gradle Plugin versions.
+- Actual UI toolkit: Jetpack Compose, XML Views, or a mixture.
+- Actual navigation architecture.
+- Actual dependency injection and application initialization approach.
+- Actual persistence layer and database.
+- Actual networking stack.
+- Actual image and video loading libraries.
+- Actual background work and synchronization mechanisms.
+- Build variants and relevant feature flags.
+
+Do not assume that earlier audit notes or historical versions describe the current HEAD. Re-verify everything.
+
+Map the real architecture and identify the source files responsible for:
+- Application startup and initialization.
+- Home screen and primary navigation.
+- Chat list and conversation screen.
+- Group conversations.
+- Message rendering and scrolling.
+- Media thumbnails and full-screen media viewer.
+- Contacts and profile pictures.
+- Status feed and Status viewer.
+- Audio/video calling screens and call lifecycle.
+- Notifications and background services.
+- Local database and repositories.
+- Network clients, APIs, WebSockets, and reconnect handling.
+- Caching and file storage.
+- Image/video processing.
+- Search and pagination.
+- Any admin or account-management screens that materially affect normal app startup.
+
+Follow actual call paths from UI to ViewModel/repository/database/network and back. Do not rely only on filenames or text search.
+
+If a subsystem cannot be inspected, mark it UNKNOWN and explain why.
+
+======================================================================
+3. DEFINE WHAT "FAST AND SMOOTH" MEANS
+======================================================================
+
+Evaluate NChat using measurable user journeys, not vague impressions.
+
+At minimum, investigate these journeys:
+
+A. Cold launch: application process is not already running.
+B. Warm launch: process exists and app returns to foreground.
+C. Home screen first meaningful content.
+D. Chat list initial display.
+E. Open an already cached conversation.
+F. Open a conversation that requires network data.
+G. Scroll a long conversation containing text, images, videos, documents, and voice notes.
+H. Send a text message.
+I. Receive a message while the conversation is open.
+J. Open a group conversation.
+K. Open the Status feed.
+L. Open a previously viewed media item.
+M. Open a new image or video.
+N. Navigate between major screens.
+O. Return to the app after backgrounding it.
+P. Reconnect after losing internet.
+Q. Open the app on a memory-constrained device.
+R. Start and return from an audio/video call, where safe to test.
+
+For each journey, distinguish:
+- Time to first response.
+- Time to first meaningful content.
+- Time until content is fully usable.
+- Main-thread blocking.
+- Frame rendering and jank.
+- Network wait.
+- Database wait.
+- Media decode/render wait.
+- Memory allocation and garbage collection.
+- Battery/network cost.
+
+Do not collapse all delays into one "loading time". Identify which layer owns each delay.
+
+Use Android's actual performance definitions and available platform tooling. A 60 Hz display has a frame budget of approximately 16.7 ms per frame; higher-refresh displays have a tighter frame budget. Do not promise 60/90/120 FPS on every device. Measure frame-time distribution and jank on each test device.
+
+Propose targets only after establishing a baseline and device capability. Targets must be realistic, device-specific, and tied to a named journey.
+
+======================================================================
+4. PERFORMANCE PROFILING AND BASELINE
+======================================================================
+
+Determine which profiling and benchmarking tools are compatible with the repository's current build setup.
+
+Consider, where applicable:
+- Android Studio CPU Profiler.
+- Android Studio Memory Profiler.
+- Android Studio Energy Profiler.
+- System Trace / Perfetto.
+- Android FrameTimeline and frame metrics.
+- Jetpack Compose Layout Inspector and recomposition diagnostics, only if Compose is used.
+- StrictMode in a controlled debug configuration.
+- AndroidX Macrobenchmark.
+- Jetpack Benchmark for suitable microbenchmarks.
+- Baseline Profile generation and validation.
+- Startup profiling.
+- Network inspection and request timing.
+- SQLite/Room query inspection and query plans.
+- Leak detection in debug/test builds, if compatible.
+- APK/AAB size and startup-related initialization inspection.
+
+Do not add dependencies or change build files during the read-only phase.
+
+If a recommended tool cannot currently be run, explain the exact prerequisite and provide a manual alternative. The project owner is phone-first and may not have a usable Android Studio workstation, so distinguish:
+1. Tests the agent can run in the current environment.
+2. Tests requiring Android Studio or a computer.
+3. Tests requiring a physical Android device.
+4. Tests requiring two authenticated accounts.
+5. Tests requiring a production-like backend.
+
+Create a baseline report with:
+- Device model.
+- Android version/API level.
+- RAM class if known.
+- CPU/GPU details if available.
+- Screen refresh rate if known.
+- Build type and app version.
+- Test conditions.
+- Number of repetitions.
+- Median and p90/p95 where meaningful.
+- Cold/warm state.
+- Network condition.
+- Battery and thermal condition if known.
+
+Never compare results from different devices or test conditions as if they were equivalent.
+
+======================================================================
+5. UI RENDERING, JANK, AND INTERACTION AUDIT
+======================================================================
+
+Inspect the actual rendering architecture before suggesting changes.
+
+If Jetpack Compose is used, investigate:
+- Unnecessary recompositions.
+- Unstable parameters and avoidable state invalidation.
+- Excessive composition scope.
+- Expensive work inside composable functions.
+- Missing or incorrect stable keys in lazy lists.
+- LazyColumn/LazyRow item composition and content types.
+- Nested scrolling and gesture handling.
+- Large or deeply nested layout trees.
+- Repeated allocations during composition.
+- State collection and lifecycle awareness.
+- Image loading and placeholder transitions.
+- Animations that trigger excessive work.
+- Overuse of derived state or effects.
+- Main-thread work inside composables.
+- Incorrect use of remember or rememberSaveable.
+- Excessive recomposition caused by broad state holders.
+
+If XML Views or RecyclerView are used, investigate:
+- View hierarchy depth.
+- Overdraw.
+- RecyclerView adapter and DiffUtil behavior.
+- ViewHolder reuse and binding work.
+- Layout inflation cost.
+- Main-thread image work.
+- Excessive requestLayout/invalidate calls.
+- Nested scrolling and touch handling.
+- Animation and transition cost.
+- View leaks and lifecycle misuse.
+
+If the app mixes Compose and Views, inspect the boundary and interop costs.
+
+Across all UI systems, investigate:
+- Main-thread disk/network work.
+- Blocking locks.
+- Large JSON parsing on the main thread.
+- Synchronous database operations.
+- Expensive formatting and sorting during rendering.
+- Repeated object creation.
+- Excessive logging in hot paths.
+- Repeated navigation initialization.
+- Unnecessary screen reconstruction.
+- Loading states that replace already available cached content.
+- Touch latency and accidental gesture interception.
+
+Do not remove animations indiscriminately. Identify whether an animation causes measurable jank or delays interaction.
+
+Expected user experience:
+- Taps should receive immediate visual acknowledgement.
+- Cached content should appear without waiting for an unnecessary network round trip.
+- Scrolling should remain stable during image loading and incoming messages.
+- Opening one screen should not trigger unrelated work across the application.
+- Background work must not block user interaction.
+
+======================================================================
+6. CHAT LIST, MESSAGE TIMELINE, AND SCROLL PERFORMANCE
+======================================================================
+
+Treat messaging as a critical performance path.
+
+Inspect:
+- Chat list query and sorting strategy.
+- Conversation opening sequence.
+- Message pagination.
+- Local-first rendering.
+- Message diffing and updates.
+- Incoming message insertion.
+- Outgoing message state transitions.
+- Scroll position restoration.
+- Jump-to-latest behavior.
+- Reply previews.
+- Reactions.
+- Link previews.
+- Attachments and media rows.
+- Long conversation behavior.
+- Group chat message volume.
+- Search indexing and search execution.
+- Read/delivery receipt updates.
+- Typing and presence updates.
+
+Check whether every incoming event causes the entire screen or message list to refresh.
+
+Check whether message updates are granular and stable.
+
+Check for N+1 database queries, repeated joins, unbounded result loading, expensive sorting, missing indexes, and duplicate data transformations.
+
+Investigate swipe-to-reply and other gesture handling for conflicts with fast scrolling. Do not weaken gesture behavior without tests.
+
+Investigate whether chat opening waits unnecessarily for:
+- Profile pictures.
+- Presence.
+- Message receipts.
+- Remote media.
+- Group metadata.
+- Network refresh.
+- Encryption metadata.
+
+A cached conversation should render promptly while background synchronization continues, provided the data is valid and security rules are respected.
+
+Do not display stale or unauthorized content simply to avoid a loader. Define freshness and cache validity explicitly.
+
+======================================================================
+7. DATABASE, REPOSITORY, COROUTINES, AND FLOW
+======================================================================
+
+Inspect the actual database and data access architecture.
+
+If Room/SQLite is used, investigate:
+- Query plans and indexes.
+- Large table scans.
+- N+1 queries.
+- Transactions.
+- Pagination.
+- WAL configuration where applicable.
+- Main-thread access.
+- Database initialization and migrations.
+- Duplicate writes.
+- Unnecessary full-table observation.
+- Large entity graphs.
+- Blob/media storage inside the database, if any.
+- Database growth and cleanup.
+- Query invalidation behavior.
+
+Inspect coroutines and Flow:
+- Correct dispatcher usage.
+- Main-safe repository methods.
+- Blocking calls inside suspend functions.
+- Unbounded coroutine launches.
+- Duplicate collectors.
+- Incorrect lifecycle scopes.
+- Jobs that survive longer than intended.
+- Cancellation propagation.
+- Retry loops.
+- Flow buffering and conflation.
+- Excessive emissions.
+- StateFlow/SharedFlow usage in high-frequency paths.
+- Exception handling and error visibility.
+
+Do not blindly replace Dispatchers.IO/Default usage or introduce arbitrary dispatcher switches. Identify the operation and required execution context.
+
+Investigate whether large JSON parsing, encryption, compression, sorting, and media processing happen on the main thread.
+
+Recommend bounded concurrency and backpressure where required.
+
+Do not turn failures into empty successful results. Performance improvements must preserve observable errors and recoverability.
+
+======================================================================
+8. NETWORK, REALTIME, AND BACKEND LATENCY
+======================================================================
+
+NChat uses a backend architecture that must be inspected as it currently exists. Do not assume the exact backend topology until verified.
+
+Investigate:
+- API request count per user journey.
+- Duplicate requests.
+- Sequential requests that could safely be parallelized.
+- Requests that should be avoided when cached data is fresh.
+- Payload size.
+- JSON serialization/deserialization.
+- Connection reuse.
+- Timeouts.
+- Retry policies and retry storms.
+- Pagination.
+- WebSocket connection lifecycle.
+- Reconnect loops.
+- Authentication refresh.
+- Presence and typing event frequency.
+- Background synchronization.
+- Worker response time, if applicable.
+- D1 query performance, if applicable.
+- R2 upload/download behavior, if applicable.
+- Durable Object event routing, if applicable.
+
+Separate client-side waiting from server-side latency.
+
+Do not optimize by weakening authorization, skipping required validation, reducing encryption, or exposing data to broader audiences.
+
+For each slow request, report:
+- Endpoint or event type.
+- Caller.
+- Trigger.
+- Frequency.
+- Request and response size if known.
+- Client processing time.
+- Server processing time if available.
+- Retry behavior.
+- User-visible effect.
+
+Avoid speculative parallel requests that increase server load or produce race conditions.
+
+======================================================================
+9. IMAGE, VIDEO, DOCUMENT, AND VOICE MEDIA PIPELINE
+======================================================================
+
+Media is a major source of perceived slowness and memory pressure.
+
+Inspect:
+- Image loading library and configuration.
+- Thumbnail generation.
+- Image decode size.
+- Sampling and downscaling.
+- Bitmap memory use.
+- Video thumbnail generation.
+- Video playback initialization.
+- Progressive loading support.
+- Disk and memory cache policies.
+- Cache key correctness.
+- Cache invalidation.
+- Media download scheduling.
+- Pause/resume behavior.
+- Upload processing.
+- Compression CPU cost.
+- Temporary file cleanup.
+- Large file handling.
+- EXIF/orientation handling.
+- Animated images, if supported.
+- Document preview generation.
+- Voice note waveform or playback processing.
+
+Use appropriately sized thumbnails for list rows instead of decoding full-resolution media into small UI surfaces.
+
+Avoid decoding large images on the main thread.
+
+Avoid retaining multiple full-resolution bitmaps unnecessarily.
+
+Do not reduce media quality blindly. Any compression change must preserve the product's quality expectations and be tested against representative media.
+
+Inspect whether media cache is shared safely across screens and whether private media is protected.
+
+Ensure cache eviction does not delete user-owned originals or files that have not been safely uploaded.
+
+Do not redesign the media folder structure or storage contract as an unapproved side effect.
+
+======================================================================
+10. MEMORY, BATTERY, STARTUP, AND BACKGROUND WORK
+======================================================================
+
+Investigate:
+- Memory leaks.
+- Activity/Fragment/Compose lifecycle retention.
+- Context leaks.
+- Large bitmap retention.
+- Excessive caches.
+- Unbounded in-memory collections.
+- Repeated object allocation.
+- Garbage collection pauses.
+- Native memory usage.
+- WebSocket and service lifetime.
+- Background polling.
+- Wake locks.
+- WorkManager scheduling.
+- Duplicate background jobs.
+- Excessive location or sensor access, if present.
+- Battery/network use while idle.
+- Startup initializers.
+- Dependency initialization cost.
+- Unnecessary eager loading.
+- Heavy work before first frame.
+- Main application process startup.
+
+Do not move all initialization to background indiscriminately. Identify which components are required before first use and which can be lazy-loaded safely.
+
+Do not delay security-critical initialization or show an interactive state before required protections are ready.
+
+Check memory behavior on lower-RAM devices and under memory pressure.
+
+======================================================================
+11. LOW-END DEVICE AND REAL-WORLD TESTING
+======================================================================
+
+NChat must not be optimized only for flagship devices.
+
+Include a low-end compatibility test profile based on the owner's known device class:
+- TECNO KD7.
+- Android 10.
+- 4 GB RAM class.
+- Older hardware and limited performance headroom.
+
+Verify the current device details if actual testing is available. Do not assume the profile is unchanged or that the agent has physical access to this device.
+
+Also test, where possible:
+- A modern mid-range Android device.
+- A higher-refresh-rate device.
+- Android 10 or the minimum supported Android version.
+- Low memory conditions.
+- Slow or unstable mobile internet.
+- Offline-to-online transitions.
+- Long conversations.
+- Large group conversations.
+- Media-heavy conversations.
+- Repeated navigation.
+- Extended app sessions.
+- Background/foreground transitions.
+
+Use realistic test accounts and test data. Never access or alter real user content without authorization.
+
+Record thermal state and battery level where possible. A hot device can throttle CPU/GPU and distort results.
+
+If physical device testing is unavailable, mark it NOT TESTED. Do not substitute an emulator result and call it physical-device verification.
+
+======================================================================
+12. ACCESSIBILITY, CORRECTNESS, AND SECURITY MUST SURVIVE
+======================================================================
+
+Performance changes must preserve:
+- Existing features and user workflows.
+- Message delivery and ordering.
+- Offline queue behavior.
+- Encryption and key handling.
+- Authentication and authorization.
+- Contact and audience privacy.
+- Notification delivery.
+- Calling behavior.
+- Status behavior.
+- File integrity.
+- Accessibility semantics.
+- Touch target behavior.
+- Screen reader labels.
+- Font scaling.
+- Dark/light theme behavior.
+- Localization and RTL layout.
+- Existing supported Android versions.
+
+Do not make text smaller, remove content, disable animations globally, reduce image quality, or hide loading/error states just to improve benchmark numbers.
+
+A faster but incorrect, insecure, inaccessible, or unreliable application is not an acceptable optimization.
+
+======================================================================
+13. BENCHMARK DESIGN AND SUCCESS CRITERIA
+======================================================================
+
+Create repeatable benchmarks for the critical journeys.
+
+For each benchmark define:
+- Exact setup.
+- Device and OS.
+- App build and commit.
+- Data volume.
+- Network condition.
+- Cache state.
+- Number of runs.
+- Warm-up policy.
+- Measurement tool.
+- Metric.
+- Baseline.
+- Target.
+- Result.
+- Variance and limitations.
+
+Prefer median and p90/p95 for latency distributions when enough samples exist. Report sample size. Do not present a single best run as the normal result.
+
+For UI rendering, report frame-time distribution and jank rather than only average FPS.
+
+For startup, distinguish cold, warm, and hot startup where supported by the measurement tool.
+
+For memory, report peak and steady-state memory under a defined workload.
+
+For network, report request count and latency separately.
+
+For battery, use controlled repeated workloads and clearly state measurement limitations.
+
+Do not set arbitrary targets before baseline measurement. Propose targets based on measured current behavior and the device class.
+
+A proposed success criterion should be concrete, for example:
+- Reduced p95 chat-open latency under the same conditions.
+- Reduced dropped/janky frames during a defined scroll workload.
+- Lower peak memory while scrolling a media-heavy conversation.
+- Fewer redundant API requests per screen entry.
+- No regression in message delivery, encryption, or offline recovery.
+
+======================================================================
+14. PRIORITIZED BOTTLENECK REPORT
+======================================================================
+
+Classify every finding:
+
+P0 - CRITICAL:
+Severe user-facing freeze/crash, data corruption, security/privacy regression, or a performance defect that makes a core workflow unusable.
+
+P1 - HIGH:
+Major delay or jank in core messaging, launch, chat opening, scrolling, media, or calling workflows.
+
+P2 - MEDIUM:
+Noticeable but limited delays, excess work, or memory/battery inefficiency.
+
+P3 - LOW:
+Minor optimizations with low user impact or speculative benefit.
+
+For every finding provide:
+1. Finding ID.
+2. Priority.
+3. User journey affected.
+4. Exact file path.
+5. Class/function/composable.
+6. Line range, only if verified.
+7. Evidence.
+8. Root cause.
+9. Measured impact or clearly labeled unmeasured risk.
+10. Proposed correction.
+11. Expected benefit.
+12. Regression risk.
+13. Required tests.
+14. Rollback approach.
+
+Separate:
+- Confirmed by source inspection.
+- Confirmed by profiler/benchmark.
+- Reproduced on a device.
+- Suspected but not verified.
+- Unknown due to missing access.
+
+Do not inflate priority or claim certainty without evidence.
+
+======================================================================
+15. PROPOSED OPTIMIZATION ROADMAP
+======================================================================
+
+After the audit, propose a staged roadmap. Do not implement it yet.
+
+STAGE A: MEASUREMENT FOUNDATION
+Establish reproducible baseline journeys, profiler captures, and benchmark methodology.
+
+STAGE B: CORE UI RESPONSIVENESS
+Correct proven main-thread blocking, unnecessary rendering work, list instability, and interaction delays.
+
+STAGE C: CHAT AND DATABASE
+Optimize measured query bottlenecks, message pagination, data mapping, and local-first rendering.
+
+STAGE D: MEDIA EXPERIENCE
+Optimize thumbnail sizing, decoding, caching, playback initialization, and media memory behavior.
+
+STAGE E: NETWORK AND REALTIME
+Reduce proven redundant requests, fix avoidable sequential waits, and improve synchronization without weakening correctness.
+
+STAGE F: STARTUP AND MEMORY
+Reduce unnecessary startup work, memory leaks, allocation pressure, and background resource consumption.
+
+STAGE G: LOW-END DEVICE VALIDATION
+Repeat critical journeys on the low-end profile and verify that improvements are not limited to flagship hardware.
+
+STAGE H: REGRESSION AND RELEASE READINESS
+Run existing tests, new performance tests, feature regression tests, and release checks.
+
+For each stage list:
+- Exact bottlenecks it addresses.
+- Exact files likely involved.
+- Dependencies.
+- Risks.
+- Test coverage.
+- Measurable acceptance criteria.
+- Rollback plan.
+
+Do not assume every stage is needed. The evidence decides.
+
+======================================================================
+16. IMPLEMENTATION RULES AFTER OWNER APPROVAL
+======================================================================
+
+Only after the owner reviews the audit and explicitly approves specific tasks may implementation begin.
+
+When approved:
+
+1. Work only on the approved scope.
+2. Inspect current code again before editing.
+3. Preserve existing public APIs and behavior unless the owner approves a contract change.
+4. Make small, reviewable changes.
+5. Avoid broad rewrites.
+6. Do not combine unrelated optimizations in one patch.
+7. Add or update tests for each behavior change.
+8. Record baseline and post-change measurements under the same conditions.
+9. Run relevant unit tests.
+10. Run instrumentation tests where available.
+11. Run build and lint checks supported by the repository.
+12. Test low-end behavior where possible.
+13. Report every modified file and why it changed.
+14. Report any test that could not be run.
+15. Never claim success based only on compilation.
+16. Do not deploy or publish without separate explicit approval.
+17. Do not change versionName/versionCode unless separately approved.
+18. Do not push commits unless separately approved.
+
+If a new issue appears outside the approved scope, stop and ask the owner.
+
+If the approved fix requires a database migration, API contract change, Worker deployment, dependency upgrade, or data migration, explain it and obtain separate approval before proceeding.
+
+======================================================================
+17. REQUIRED READ-ONLY FINAL REPORT
+======================================================================
+
+Deliver the audit in this exact structure:
+
+1. EXECUTIVE SUMMARY
+   Overall performance state and the most important bottlenecks.
+
+2. VERIFIED PROJECT STATE
+   Branch, commit, version, SDK, architecture, and build details.
+
+3. ACTUAL ARCHITECTURE MAP
+   UI, ViewModels, repositories, database, network, media, and backend paths.
+
+4. TEST ENVIRONMENT
+   Devices, OS versions, build variants, tools, and access limitations.
+
+5. BASELINE RESULTS
+   Measured journeys, sample sizes, medians, p90/p95, jank, memory, and request counts where available.
+
+6. UI AND RENDERING AUDIT
+   Compose/Views findings based on the actual toolkit.
+
+7. CHAT AND SCROLL AUDIT
+   Chat opening, list rendering, long conversations, message updates, and gestures.
+
+8. DATABASE AND COROUTINE AUDIT
+   Query behavior, indexing, threading, Flow, cancellation, and lifecycle.
+
+9. NETWORK AND REALTIME AUDIT
+   Request count, latency, WebSocket behavior, reconnect, and background work.
+
+10. MEDIA AUDIT
+    Image/video/document/voice loading, decoding, cache, and memory.
+
+11. STARTUP, MEMORY, AND BATTERY AUDIT
+    Initialization, leaks, allocations, background activity, and resource usage.
+
+12. LOW-END DEVICE ASSESSMENT
+    What is verified, what remains untested, and likely constraints.
+
+13. PRIORITIZED BOTTLENECKS
+    P0/P1/P2/P3 with evidence.
+
+14. WHATSAPP EXPERIENCE GAP
+    Observable user-experience comparison, without claims about proprietary internals.
+
+15. RECOMMENDED ROADMAP
+    Staged fixes with exact scope and acceptance criteria.
+
+16. OWNER DECISIONS REQUIRED
+    Clear questions and choices that require the owner's input.
+
+17. IMPLEMENTATION APPROVAL CHECKLIST
+    List each proposed task separately so the owner can approve or reject each one.
+
+18. UNVERIFIED ITEMS
+    Explicitly state what could not be inspected, measured, or reproduced.
+
+======================================================================
+18. OWNER QUESTIONS BEFORE ANY CODE CHANGE
+======================================================================
+
+Ask only questions that materially affect the plan. At minimum clarify:
+
+1. Which experience feels slowest: app launch, chat opening, scrolling, media, Status, calls, or navigation?
+2. Which exact device(s) can be used for real testing?
+3. Is the TECNO KD7 still an important minimum-performance target?
+4. Can the owner provide profiler captures or physical-device test results if the agent cannot access hardware?
+5. Is adding AndroidX Macrobenchmark or Baseline Profile infrastructure acceptable if the audit shows it is needed?
+6. Are dependency upgrades acceptable, or should the first pass use existing dependencies only?
+7. Which user journeys should receive P0 attention?
+8. Must all current API and backend contracts remain unchanged during the first optimization phase?
+9. Is a separate performance branch preferred for implementation after approval?
+10. Which individual roadmap tasks does the owner authorize?
+
+Do not ask the owner to repeat information already verified in the repository or already available in the project context. Do not ask a long list of questions if a smaller set is sufficient.
+
+======================================================================
+19. FINAL STOP CONDITION
+======================================================================
+
+YOUR FIRST DELIVERABLE IS THE READ-ONLY PERFORMANCE AUDIT.
+
+After completing it:
+- Present the evidence.
+- Present the baseline and limitations.
+- Present the bottleneck priorities.
+- Present the staged correction plan.
+- Ask the necessary owner questions.
+- Wait.
+
+DO NOT MODIFY ANY FILE UNTIL THE OWNER EXPLICITLY APPROVES THE SPECIFIC IMPLEMENTATION TASKS.
+
+Do not interpret silence, general enthusiasm, or a request for an audit as implementation approval.
+
+Do not deploy, publish, or release anything without separate explicit approval.
+
+======================================================================
+FINAL ENGINEERING PRINCIPLE
+======================================================================
+
+NChat must become faster because its actual bottlenecks are measured and corrected, not because code was randomly rewritten.
+
+Prioritize:
+1. Responsiveness.
+2. Smooth rendering.
+3. Fast local-first access.
+4. Efficient media handling.
+5. Reliable synchronization.
+6. Low memory and battery overhead.
+7. Compatibility with older and lower-end Android devices.
+8. Preservation of every existing feature, security guarantee, and data contract.
+
+Measure before.
+Change only with approval.
+Test after.
+Prove the improvement.
