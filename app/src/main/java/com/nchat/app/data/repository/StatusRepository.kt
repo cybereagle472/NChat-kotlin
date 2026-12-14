@@ -513,10 +513,12 @@ class RemoteStatusRepository(
                     try {
                         temp.writeBytes(sealed)
                         if (!temp.renameTo(file)) throw java.io.IOException("Could not replace the sealed status cache")
+                        Unit
                     } finally {
                         if (temp.exists()) temp.delete()
                     }
                 }
+                Unit
             } catch (error: Exception) {
                 android.util.Log.w("StatusRepository", "Could not save the sealed status cache", error)
             }
