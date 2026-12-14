@@ -42,10 +42,17 @@ class NativeAlignmentTest(unittest.TestCase):
 
     def test_passes_when_aligned_and_fails_in_strict_mode_when_not(self):
         aligned = self._apk(16384)
-        self.assertEqual(alignment.main(["x", str(aligned), "--strict"]), 0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(alignment.main(["x", str(aligned), "--strict"]), 0)
+
         unaligned = self._apk(4096)
-        self.assertEqual(alignment.main(["x", str(unaligned)]), 0)          # informational
-        self.assertEqual(alignment.main(["x", str(unaligned), "--strict"]), 1)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(alignment.main(["x", str(unaligned)]), 0)     # informational
+        self.assertIn("::warning title=Native alignment::", output.getvalue())
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(alignment.main(["x", str(unaligned), "--strict"]), 1)
 
     def test_reports_each_under_aligned_64_bit_library(self):
         tmp = Path(tempfile.mkdtemp()) / "app.apk"
