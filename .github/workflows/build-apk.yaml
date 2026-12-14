@@ -135,16 +135,22 @@ jobs:
           PY
       - name: Prepare stable APK filename
         run: cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/nchat-ui-lab.apk
-      - name: Upload one-off phone-test APK
-        # Normal builds do not consume Actions artifact storage. An explicitly marked non-main
-        # push may stage one short-lived APK so it can be moved to the owner's private download.
+      - name: Create private draft phone-test download
+        # Draft releases are not published to public users. This only runs for an explicitly
+        # marked non-main push and never changes the stable release tag or latest APK.
         if: github.ref != 'refs/heads/main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[private-test-apk]')
-        uses: actions/upload-artifact@v4
+        uses: softprops/action-gh-release@v2
         with:
-          name: nchat-phone-test-${{ github.sha }}
-          path: app/build/outputs/apk/release/nchat-ui-lab.apk
-          retention-days: 1
-          if-no-files-found: error
+          tag_name: nchat-phone-test-${{ github.sha }}
+          name: NChat private phone test ${{ github.sha }}
+          body: >-
+            Unpublished draft APK for the repository owner to sideload-test. The app version stays
+            at 1.0.115 (versionCode 123); this draft is not a public release.
+          draft: true
+          prerelease: true
+          make_latest: false
+          files: app/build/outputs/apk/release/nchat-ui-lab.apk
+          fail_on_unmatched_files: true
       - name: Decide whether this main build publishes a release
         id: release-policy
         env:
