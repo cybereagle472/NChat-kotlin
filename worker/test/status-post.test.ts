@@ -1,5 +1,6 @@
 import { applyD1Migrations, env, SELF } from 'cloudflare:test';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { runExpiredStatusCleanup } from '../src/lib/media-cleanup';
 import { statusVisibleTo } from '../src/lib/privacy';
 
 beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
@@ -60,22 +61,53 @@ describe('status creation hardening', () => {
     expect(list.statuses).toHaveLength(1);
   });
 
-  it('mine returns the ciphertext payload so the author can open their own status', async () => {
-    const { token } = await signup('e2eemine');
-    const created = await authPost(token, '/status', {
-      content_type: 'text', e2ee_payload: 'ciphertext-blob', e2ee_key_id: 'kid-1',
+  it('keeps the ciphertext but never stores or returns the status key fragment', async () => {
+    const author = await signup('e2eemine');
+    const viewer = await signup('e2eviewer');
+    await makeFriends(author.id, viewer.id);
+    const clientId = `cid-${crypto.randomUUID().slice(0, 8)}`;
+    const fragment = 'A'.repeat(32);
+    const created = await authPost(author.token, '/status', {
+      content_type: 'text', e2ee_payload: 'ciphertext-blob', e2ee_key_id: fragment, client_id: clientId,
     });
     expect(created.status).toBe(201);
+    const createdBody = await created.json() as { status: Record<string, unknown> };
+    expect(createdBody.status.e2ee_payload).toBe('ciphertext-blob');
+    expect('e2ee_key_id' in createdBody.status).toBe(false);
+    expect(JSON.stringify(createdBody)).not.toContain(fragment);
 
-    // The author's viewer decrypts e2ee_payload with the key saved on this device;
-    // an answer without it renders an empty backdrop instead of the text.
-    const mine = await SELF.fetch('https://example.test/status/mine', {
-      headers: { Authorization: `Bearer ${token}`, 'CF-Connecting-IP': ip() },
+    const createdId = String(createdBody.status.id);
+    const stored = await env.DB.prepare('SELECT e2ee_key_id FROM statuses WHERE id = ?')
+      .bind(createdId).first<{ e2ee_key_id: string | null }>();
+    expect(stored?.e2ee_key_id).toBeNull();
+
+    // Simulate a pre-fix row: legacy responses and idempotent replays must also
+    // remove the fragment, even though older versions stored it in D1.
+    await env.DB.prepare('UPDATE statuses SET e2ee_key_id = ? WHERE id = ?').bind(fragment, createdId).run();
+    const replay = await authPost(author.token, '/status', {
+      content_type: 'text', e2ee_payload: 'ciphertext-blob', e2ee_key_id: fragment, client_id: clientId,
     });
-    const list = (await mine.json()) as { statuses: Array<{ e2ee_payload?: string; e2ee_key_id?: string }> };
-    expect(list.statuses).toHaveLength(1);
-    expect(list.statuses[0].e2ee_payload).toBe('ciphertext-blob');
-    expect(list.statuses[0].e2ee_key_id).toBe('kid-1');
+    expect(replay.status).toBe(200);
+    const replayBody = await replay.json() as { status: Record<string, unknown> };
+    expect('e2ee_key_id' in replayBody.status).toBe(false);
+    expect(JSON.stringify(replayBody)).not.toContain(fragment);
+
+    // The author can still decrypt the payload; no key-derived field is returned.
+    const mine = await SELF.fetch('https://example.test/status/mine', {
+      headers: { Authorization: `Bearer ${author.token}`, 'CF-Connecting-IP': ip() },
+    });
+    const mineBody = await mine.json() as { statuses: Array<Record<string, unknown>> };
+    expect(mineBody.statuses).toHaveLength(1);
+    expect(mineBody.statuses[0].e2ee_payload).toBe('ciphertext-blob');
+    expect('e2ee_key_id' in mineBody.statuses[0]).toBe(false);
+
+    const feed = await SELF.fetch('https://example.test/status/feed', {
+      headers: { Authorization: `Bearer ${viewer.token}`, 'CF-Connecting-IP': ip() },
+    });
+    const feedBody = await feed.json() as { statuses: Array<Record<string, unknown>> };
+    expect(feedBody.statuses).toHaveLength(1);
+    expect('e2ee_key_id' in feedBody.statuses[0]).toBe(false);
+    expect(JSON.stringify(feedBody)).not.toContain(fragment);
   });
 
   it('rejects a video that does not state its duration', async () => {
@@ -121,6 +153,44 @@ describe('status creation hardening', () => {
       .bind(status.id).first<{ n: number }>();
     expect(audience?.n ?? 0).toBe(0);
     void id;
+  });
+
+  it('reports pending media cleanup after the status delete commits, then the sweep retries it', async () => {
+    const owner = await signup('delmedia');
+    const mediaKey = `status-cleanup/${crypto.randomUUID()}.jpg`;
+    await env.MEDIA.put(mediaKey, 'private status bytes');
+    await env.DB.prepare(
+      `INSERT INTO media_attachments (id, uploader_id, file_path, file_name, file_size, mime_type, media_type)
+       VALUES (?, ?, ?, 'status.jpg', 20, 'image/jpeg', 'image')`
+    ).bind(crypto.randomUUID(), owner.id, mediaKey).run();
+
+    const created = await authPost(owner.token, '/status', {
+      content_type: 'image', content_url: `https://example.test/media/file/${mediaKey}`,
+    });
+    expect(created.status).toBe(201);
+    const { status } = await created.json() as { status: { id: string } };
+
+    const failedDelete = vi.spyOn(env.MEDIA, 'delete').mockRejectedValueOnce(new Error('temporary R2 outage'));
+    let deletion: Response;
+    try {
+      deletion = await SELF.fetch(`https://example.test/status/${status.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${owner.token}`, 'CF-Connecting-IP': ip() },
+      });
+    } finally {
+      failedDelete.mockRestore();
+    }
+
+    expect(deletion!.status).toBe(200);
+    await expect(deletion!.json()).resolves.toMatchObject({ success: true, media_cleanup_pending: true });
+    await expect(env.DB.prepare('SELECT 1 FROM statuses WHERE id = ?').bind(status.id).first()).resolves.toBeNull();
+    await expect(env.DB.prepare('SELECT media_type FROM media_attachments WHERE file_path = ?').bind(mediaKey)
+      .first<{ media_type: string }>()).resolves.toMatchObject({ media_type: 'status' });
+    expect(await env.MEDIA.head(mediaKey)).not.toBeNull();
+
+    await runExpiredStatusCleanup(env);
+    expect(await env.MEDIA.head(mediaKey)).toBeNull();
+    await expect(env.DB.prepare('SELECT 1 FROM media_attachments WHERE file_path = ?').bind(mediaKey).first()).resolves.toBeNull();
   });
 });
 

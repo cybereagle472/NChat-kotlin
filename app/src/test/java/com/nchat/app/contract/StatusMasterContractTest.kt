@@ -109,6 +109,67 @@ class StatusMasterContractTest {
         val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
         assertTrue("posting seeds the local copy", repo.contains("StatusMediaStore.seed"))
         assertTrue("delete evicts the local copy", repo.contains("StatusMediaStore.evict"))
+        assertTrue("delete removes the completion sidecar too", store.contains("File(file.path + \".meta\")"))
+    }
+
+    @Test
+    fun `status delete errors are visible and cache updates include muted rows`() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        val home = read("app/src/main/java/com/nchat/app/ui/HomeScreen.kt")
+        assertTrue("a failed delete is not silently reported as success", repo.contains("Could not confirm status deletion") && repo.contains("_deleteFeedback.value"))
+        assertTrue("confirmed deletes tombstone ids against stale feed responses", repo.contains("deletedStatusIds += id"))
+        assertTrue("delete events remove the muted-feed copy", repo.contains("_mutedFeed.update { list -> list.filterNot { it.id == deletedId } }"))
+        assertTrue("delete events persist the remaining main feed", repo.contains("saveCache(accountId)"))
+        assertTrue("the user sees delete and cleanup feedback", home.contains("statusDeleteFeedback") && home.contains("clearDeleteFeedback()"))
+    }
+
+    @Test
+    fun `status list cache is encrypted or discarded`() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        assertTrue("cache writes stop without the account's local seal", repo.contains("val seal = cacheSeal(accountId)") && repo.contains("if (seal == null)"))
+        assertFalse("cache never writes plaintext JSON", repo.contains("file.writeText(json)"))
+        assertTrue("legacy unsealed cache is rejected", repo.contains("if (!com.nchat.app.network.LocalSeal.isSealed(raw))"))
+        assertTrue("legacy unsealed cache is removed", repo.contains("Could not remove an unsealed status cache"))
+        assertTrue("cache path is bound to a signed-in account", repo.contains("statusCacheFile(accountId)") && repo.contains("if (accountId.isBlank()) return null"))
+        assertFalse("signed-out accounts do not share a cache file", repo.contains("\"signed-out\""))
+        assertTrue("switching accounts clears in-memory status rows", repo.contains("activeAccountId = accountId") && repo.contains("_statuses.value = emptyList()"))
+        assertTrue("expired and deleted cache rows are purged from disk only after applying the cache", repo.contains("if (cacheApplied && valid.size != cached.size) saveCache(accountId)"))
+        assertTrue("an unavailable cache can retry without overwriting a live mutation", repo.contains("cacheLoadAttempted = false") && repo.contains("statusMutationVersion == cacheLoadVersion"))
+    }
+
+    @Test
+    fun `a capped status feed is not applied as a complete snapshot`() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        assertTrue("the page limit rejects a partial feed instead of evicting unseen rows",
+            repo.contains("if (cursor != null) throw IllegalStateException(\"Status feed exceeded the 40-page safety limit\")"))
+        assertTrue("cancellation is propagated rather than treated as an empty feed",
+            repo.contains("catch (cancelled: kotlinx.coroutines.CancellationException)"))
+    }
+
+    @Test
+    fun `status content key fragments are never sent to the worker`() {
+        val api = read("app/src/main/java/com/nchat/app/network/NChatApi.kt")
+        val statusApi = api.substringAfter("suspend fun createE2eeStatus(")
+            .substringBefore("suspend fun createE2eePoll(")
+        assertFalse("the status API has no key-fragment parameter", statusApi.contains("e2eeKeyId"))
+        assertFalse("the status payload does not contain key material", statusApi.contains("e2ee_key_id"))
+    }
+
+    @Test
+    fun `delete reports pending server cleanup and evicts client image and video caches`() {
+        val api = read("app/src/main/java/com/nchat/app/network/NChatApi.kt")
+        val dto = read("app/src/main/java/com/nchat/app/network/Dtos.kt")
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        val images = read("app/src/main/java/com/nchat/app/network/MediaImages.kt")
+        val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
+        val worker = read("worker/src/routes/status.ts")
+        val workerTest = read("worker/test/status-post.test.ts")
+        assertTrue("API parses and requires the delete confirmation", api.contains("decode<StatusDeleteResponse>") && api.contains("server did not confirm status deletion"))
+        assertTrue("response includes the server cleanup state", dto.contains("media_cleanup_pending") && dto.contains("mediaCleanupPending"))
+        assertTrue("pending cleanup is shown after successful deletion", repo.contains("response.mediaCleanupPending") && repo.contains("server media cleanup is pending"))
+        assertTrue("delete evicts Coil memory and disk keys", images.contains("memoryCache?.remove") && images.contains("diskCache?.remove"))
+        assertTrue("delete evicts the video cache by a stable URL", repo.contains("evictStatusVideoCache") && viewer.contains("setCacheKeyFactory"))
+        assertTrue("worker marks cleanup pending and has a retry regression test", worker.contains("media_cleanup_pending") && workerTest.contains("then the sweep retries it"))
     }
 
     @Test

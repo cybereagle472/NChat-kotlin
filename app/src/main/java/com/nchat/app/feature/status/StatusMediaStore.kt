@@ -63,11 +63,16 @@ object StatusMediaStore {
         File(file.path + ".meta").takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
     }.getOrNull()
 
-    /** Drops the local copy of a deleted status's media. */
+    /** Drops the local copy and its completion marker when a status is deleted. */
     suspend fun evict(context: android.content.Context, rawUrl: String?) =
         withContext(Dispatchers.IO) {
             if (rawUrl.isNullOrBlank()) return@withContext
-            runCatching { cacheFile(context, resolveStatusMediaUrl(rawUrl)).delete() }
+            val file = cacheFile(context, resolveStatusMediaUrl(rawUrl))
+            listOf(file, File(file.path + ".meta")).forEach { cached ->
+                if (cached.exists() && !cached.delete()) {
+                    throw java.io.IOException("Could not remove a deleted status cache entry")
+                }
+            }
         }
 
     /**

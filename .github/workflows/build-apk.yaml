@@ -26,6 +26,9 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          # The main-branch release policy compares this push with the previous main commit.
+          fetch-depth: 0
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -132,14 +135,29 @@ jobs:
           PY
       - name: Prepare stable APK filename
         run: cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/nchat-ui-lab.apk
-      # No `upload-artifact` step on purpose.
-      #
-      # The APK leaves this job as a release asset (and as a Cloudflare R2 object); the artifact
-      # copy was a third, redundant 25 MB that counted against the account's Actions storage. When
-      # that storage filled up, this step failed *after* the tests had passed and turned a healthy
-      # build into a red one — the worst kind of failure, because it says nothing about the code.
+      - name: Create private draft phone-test download
+        # Draft releases are not published to public users. This only runs for an explicitly
+        # marked non-main push and never changes the stable release tag or latest APK.
+        if: github.ref != 'refs/heads/main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[private-test-apk]')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nchat-phone-test-${{ github.sha }}
+          name: NChat private phone test ${{ github.sha }}
+          body: >-
+            Unpublished draft APK for the repository owner to sideload-test. The app version stays
+            at 1.0.115 (versionCode 123); this draft is not a public release.
+          draft: true
+          prerelease: true
+          make_latest: false
+          files: app/build/outputs/apk/release/nchat-ui-lab.apk
+          fail_on_unmatched_files: true
+      - name: Decide whether this main build publishes a release
+        id: release-policy
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: python3 .github/scripts/release_policy.py
       - name: Publish release to Cloudflare R2
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.release-policy.outputs.publish == 'true'
         env:
           NCHAT_API_BASE: ${{ vars.NCHAT_API_BASE || secrets.NCHAT_API_BASE }}
           NCHAT_RELEASE_SECRET: ${{ secrets.NCHAT_RELEASE_SECRET || secrets.RELEASE_UPLOAD_SECRET }}
@@ -150,7 +168,7 @@ jobs:
           fi
           python3 .github/scripts/publish_cf_release.py version.json app/build/outputs/apk/release/nchat-ui-lab.apk
       - name: Publish latest release asset
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.release-policy.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release-metadata.outputs.tag }}

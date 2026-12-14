@@ -3,6 +3,7 @@ package com.nchat.app.network
 import android.content.Context
 import coil.ImageLoader
 import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import coil.request.ErrorResult
 import coil.request.ImageResult
 import kotlinx.coroutines.runBlocking
@@ -70,6 +71,16 @@ object MediaImages {
                     .build()
             }
             .build()
+    }
+
+    /** Remove both the current stable key and the older full-URL key for a deleted status image. */
+    fun evict(loader: ImageLoader, url: String) {
+        if (url.isBlank()) return
+        val stable = MediaCacheKeys.stableKey(url)
+        listOf(stable, url).distinct().forEach { key ->
+            loader.memoryCache?.remove(MemoryCache.Key(key))
+            loader.diskCache?.remove(key)
+        }
     }
 }
 

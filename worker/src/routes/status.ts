@@ -28,6 +28,13 @@ async function friendIdsOf(env: Env, userId: string): Promise<string[]> {
   return (results ?? []).map((r) => r.friend_id);
 }
 
+/** Never expose the legacy key-derived identifier; it contains key material. */
+function stripStatusKeyId<T extends Record<string, unknown>>(row: T): Omit<T, 'e2ee_key_id'> {
+  const safe: Record<string, unknown> = { ...row };
+  delete safe.e2ee_key_id;
+  return safe as Omit<T, 'e2ee_key_id'>;
+}
+
 status.post('/', limitSend, async (c) => {
   const userId = c.get('userId');
   const body = await c.req.json().catch(() => ({}));
@@ -41,14 +48,14 @@ status.post('/', limitSend, async (c) => {
   if (clientId) {
     const existing = await c.env.DB.prepare('SELECT * FROM statuses WHERE user_id = ? AND client_id = ?')
       .bind(userId, clientId).first();
-    if (existing) return c.json({ status: existing, replayed: true }, 200);
+    if (existing) return c.json({ status: stripStatusKeyId(existing), replayed: true }, 200);
   }
   // E2EE fields: e2ee_payload is ciphertext (caption + media pointers) encrypted with per-status key
   if (exceedsTextLimits(body, {text_content:4096, caption:4096, content_url:2048, thumbnail_url:65536, content_type:512, background_color:512, font_style:512, privacy:512, e2ee_payload:131072, e2ee_key_id:512, client_id:64})) return c.json({ error: 'Status field too long' }, 400);
   const e2eePayload = typeof body.e2ee_payload === 'string' ? body.e2ee_payload : null;
-  const e2eeKeyId = typeof body.e2ee_key_id === 'string' ? body.e2ee_key_id : null;
+  // Older clients may still send e2ee_key_id. It is a fragment of the content
+  // key, so keep the field only for request-size compatibility and never store it.
   if (e2eePayload && e2eePayload.length > 131072) return c.json({ error: 'e2ee_payload too large' }, 400);
-  if (e2eeKeyId && !/^[A-Za-z0-9+/=_-]{1,512}$/.test(e2eeKeyId)) return c.json({ error: 'Invalid e2ee_key_id' }, 400);
   const privacy = body.privacy ?? 'contacts';
   const contentType = String(body.content_type ?? 'text');
   if (!['text', 'image', 'photo', 'video', 'audio'].includes(contentType)) {
@@ -119,7 +126,7 @@ status.post('/', limitSend, async (c) => {
   let hasE2ee = false;
   try { await c.env.DB.prepare('SELECT e2ee_payload FROM statuses LIMIT 1').first(); hasE2ee = true; } catch { hasE2ee = false; }
   if (hasE2ee) {
-    write = c.env.DB.prepare(e2eeInsert).bind(...baseBind, JSON.stringify(proofs), e2eePayload, e2eeKeyId);
+    write = c.env.DB.prepare(e2eeInsert).bind(...baseBind, JSON.stringify(proofs), e2eePayload, null);
   } else {
     write = c.env.DB.prepare(legacyInsert).bind(...baseBind, JSON.stringify(proofs));
   }
@@ -144,13 +151,15 @@ status.post('/', limitSend, async (c) => {
     if (clientId) {
       const existing = await c.env.DB.prepare('SELECT * FROM statuses WHERE user_id = ? AND client_id = ?')
         .bind(userId, clientId).first();
-      if (existing) return c.json({ status: existing, replayed: true }, 200);
+      if (existing) return c.json({ status: stripStatusKeyId(existing), replayed: true }, 200);
     }
     throw error;
   }
   if (!inserted.meta.changes) return c.json({ error: 'Cannot attach this file' }, 403);
 
-  const row = await c.env.DB.prepare('SELECT * FROM statuses WHERE id = ?').bind(id).first();
+  const row = await c.env.DB.prepare('SELECT * FROM statuses WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!row) throw new Error('Inserted status row could not be read');
+  const publicRow = stripStatusKeyId(row);
 
   // Let every friend's open app know a new status just went up — this is
   // what makes the "recent updates" list (and the ring around an avatar)
@@ -166,12 +175,12 @@ status.post('/', limitSend, async (c) => {
       const [profile] = await applyPrivacyToList(c.env, friendId, [{ id: userId, avatar_url: poster?.avatar_url }]);
       return broadcastToUser(c.env, friendId, {
         type: 'status:new',
-        status: { ...row, full_name: poster?.full_name, username: poster?.username, avatar_url: profile.avatar_url }
+        status: { ...publicRow, full_name: poster?.full_name, username: poster?.username, avatar_url: profile.avatar_url }
       });
     })
   );
 
-  return c.json({ status: row }, 201);
+  return c.json({ status: publicRow }, 201);
 });
 
 status.get('/mine', async (c) => {
@@ -182,7 +191,7 @@ status.get('/mine', async (c) => {
   const mineQuery = (e2ee: boolean) =>
     `SELECT s.id, s.user_id, s.content_type, s.content_url, s.text_content, s.background_color,
             s.font_style, s.thumbnail_url, s.duration, s.caption, s.privacy, s.created_at, s.expires_at${e2ee ? `,
-            s.e2ee_payload, s.e2ee_key_id` : ''},
+            s.e2ee_payload` : ''},
             (SELECT COUNT(*) FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id != s.user_id) as view_count
      FROM statuses s
      WHERE s.user_id = ? AND datetime(s.expires_at) > datetime('now')
@@ -275,7 +284,7 @@ status.get('/feed', async (c) => {
     return privacy === 'contacts_except' ? !listed.has(userId) : listed.has(userId);
   });
   const profiles = await applyPrivacyToList(c.env, userId, rows.map(row => ({ id: row.user_id, avatar_url: row.avatar_url })));
-  return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })), nextCursor });
+  return c.json({ statuses: rows.map((row, i) => ({ ...stripStatusKeyId(row), avatar_url: profiles[i].avatar_url })), nextCursor });
 });
 
 status.post('/:id/view', limitStatus, async (c) => {
@@ -400,7 +409,18 @@ status.delete('/:id', async (c) => {
     c.env.DB.prepare('DELETE FROM status_audience WHERE status_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM status_views WHERE status_id = ?').bind(id),
   ]);
-  if (keys.length) await deleteUnreferencedMediaKeys(c.env, keys);
+  let mediaCleanupPending = false;
+  if (keys.length) {
+    try {
+      await deleteUnreferencedMediaKeys(c.env, keys);
+    } catch (error) {
+      // The D1 marker committed with the delete, so the frequent cleanup sweep
+      // can retry the R2/D1 removal. A transient R2 error must not suppress the
+      // deletion event or make the client believe the committed delete failed.
+      mediaCleanupPending = true;
+      console.error(`[status] deferred media cleanup after deleting status ${id}`, error);
+    }
+  }
   if (row) {
     await Promise.all([
       // The author's other devices drop it too.
@@ -410,7 +430,7 @@ status.delete('/:id', async (c) => {
         .map((friendId) => broadcastToUser(c.env, friendId, { type: 'status:deleted', status_id: id })),
     ]);
   }
-  return c.json({ success: true });
+  return c.json({ success: true, media_cleanup_pending: mediaCleanupPending });
 });
 
 // Mute/unmute a contact's status updates (hides them from /feed).
@@ -480,7 +500,7 @@ status.get('/muted-feed', async (c) => {
     return privacy === 'contacts_except' ? !listed.has(userId) : listed.has(userId);
   });
   const profiles = await applyPrivacyToList(c.env, userId, rows.map(row => ({ id: row.user_id, avatar_url: row.avatar_url })));
-  return c.json({ statuses: rows.map((row, i) => ({ ...row, avatar_url: profiles[i].avatar_url })) });
+  return c.json({ statuses: rows.map((row, i) => ({ ...stripStatusKeyId(row), avatar_url: profiles[i].avatar_url })) });
 });
 
 export default status;

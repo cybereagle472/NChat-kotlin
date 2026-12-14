@@ -22,7 +22,10 @@ class StatusStreamContractTest {
         val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
         val crypto = read("app/src/main/java/com/nchat/app/network/E2eeStatus.kt")
         assertTrue("video uploads must use the chunked seal",
-            repo.contains("item.contentType == \"video\") com.nchat.app.network.E2eeStatus.sealChunked"))
+            repo.contains("if (item.contentType == \"video\")") && repo.contains("E2eeStatus.sealChunked"))
+        assertTrue("media encryption failure must stop the post rather than upload original bytes",
+            repo.contains("?: error(\"Could not encrypt status video\")") &&
+                repo.contains("?: error(\"Could not encrypt status media\")"))
         assertTrue("128 KiB records", crypto.contains("CHUNKED_CHUNK_BYTES = 128 * 1024"))
         assertTrue("v2 magic must be detectable", crypto.contains("0x4E, 0x43, 0x53, 0x32"))
         assertTrue("whole-open helper for non-streaming callers", crypto.contains("fun openChunkedWhole"))

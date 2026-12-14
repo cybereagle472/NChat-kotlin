@@ -549,6 +549,16 @@ fun StatusViewer(
     }
 }
 
+private fun statusImageRequest(context: android.content.Context, url: String): coil.request.ImageRequest {
+    val stableKey = com.nchat.app.network.MediaCacheKeys.stableKey(url)
+    return coil.request.ImageRequest.Builder(context)
+        .data(url)
+        .memoryCacheKey(stableKey)
+        .diskCacheKey(stableKey)
+        .crossfade(false)
+        .build()
+}
+
 /**
  * A photo status.
  *
@@ -563,6 +573,10 @@ fun StatusViewer(
 @Composable
 private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ownerId: String, expectKey: Boolean, onReady: () -> Unit, onSeen: () -> Unit = {}) {
     val context = LocalContext.current
+    val fullImageRequest = remember(context, url) { statusImageRequest(context, url) }
+    val thumbnailRequest = remember(context, thumbnailUrl) {
+        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { statusImageRequest(context, it) }
+    }
     // Loading can report several states; the clock starts once and the toast is said once.
     var settled by remember(url) { mutableStateOf(false) }
     var state by remember(url) { mutableStateOf<AsyncImagePainter.State?>(null) }
@@ -653,7 +667,7 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
             // from the one content slot: the thumbnail (or a spinner) while the full picture
             // loads, the picture when it is here, and a sentence if it failed.
             SubcomposeAsyncImage(
-                model = url,
+                model = fullImageRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
@@ -671,7 +685,7 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                     is AsyncImagePainter.State.Error -> {
                         if (!thumbnailUrl.isNullOrBlank()) {
                             AsyncImage(
-                                model = thumbnailUrl,
+                                model = thumbnailRequest ?: thumbnailUrl,
                                 contentDescription = null,
                                 // The poster keeps its own ratio, letterboxed like WhatsApp —
                                 // never cropped and zoomed past the screen.
@@ -690,7 +704,7 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                     else -> {
                         if (!thumbnailUrl.isNullOrBlank()) {
                             AsyncImage(
-                                model = thumbnailUrl,
+                                model = thumbnailRequest ?: thumbnailUrl,
                                 contentDescription = null,
                                 // While the picture arrives, the poster shows at its true
                                 // ratio (letterboxed), not cropped to fill the screen.
@@ -768,6 +782,9 @@ private fun StatusVideo(
     val seenCallback = rememberUpdatedState(onSeen)
     val failedCallback = rememberUpdatedState(onFailed)
     val context = LocalContext.current
+    val fallbackThumbnailRequest = remember(context, thumbnailUrl) {
+        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { statusImageRequest(context, it) }
+    }
     var player by remember(statusId) { mutableStateOf<ExoPlayer?>(null) }
     var ready by remember(statusId) { mutableStateOf(false) }
     var failed by remember(statusId) { mutableStateOf(false) }
@@ -920,7 +937,7 @@ private fun StatusVideo(
                     modifier = Modifier.fillMaxSize()
                 )
                 !hasKey && !thumbnailUrl.isNullOrBlank() -> AsyncImage(
-                    model = thumbnailUrl,
+                    model = fallbackThumbnailRequest ?: thumbnailUrl,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
@@ -965,6 +982,16 @@ private fun statusVideoCache(context: android.content.Context): SimpleCache {
             androidx.media3.database.StandaloneDatabaseProvider(context.applicationContext)
         ).also { videoCacheInstance = it }
     }
+}
+
+/** Remove cached ranges for this URL, including entries created before stable keys were used. */
+internal fun evictStatusVideoCache(context: android.content.Context, rawUrl: String) {
+    if (rawUrl.isBlank()) return
+    val resolved = resolveStatusMediaUrl(rawUrl)
+    val cache = statusVideoCache(context)
+    cache.removeResource(resolved)
+    val stable = com.nchat.app.network.MediaCacheKeys.stableKey(resolved)
+    if (stable != resolved) cache.removeResource(stable)
 }
 
 private const val STATUS_VIDEO_CACHE_BYTES = 128L * 1024 * 1024
@@ -1022,6 +1049,7 @@ private fun streamingSource(
         CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstream)
+            .setCacheKeyFactory { spec -> com.nchat.app.network.MediaCacheKeys.stableKey(spec.uri.toString()) }
             .setCacheWriteDataSinkFactory(null) // don't cache failed partials
     } else {
         upstream

@@ -269,7 +269,6 @@ data class StatusDto(
     @SerialName("view_count") val viewCount: Int = 0,
     @SerialName("viewed_by_me") val viewedByMe: Boolean = false,
     @SerialName("e2ee_payload") val e2eePayload: String? = null,
-    @SerialName("e2ee_key_id") val e2eeKeyId: String? = null,
     // `GET /status/feed` flattens the author onto the row instead of nesting a profile.
     @SerialName("full_name") val fullName: String? = null,
     val username: String? = null,
@@ -285,6 +284,13 @@ data class StatusesEnvelope(
 
 @Serializable
 data class StatusEnvelope(val status: StatusDto? = null)
+
+/** `DELETE /status/:id` — the row is gone even when its R2 media still needs cleanup. */
+@Serializable
+data class StatusDeleteResponse(
+    val success: Boolean = false,
+    @SerialName("media_cleanup_pending") val mediaCleanupPending: Boolean = false,
+)
 
 @Serializable
 data class StatusViewDto(
@@ -542,4 +548,4 @@ data class CallKeysEnvelope(val keys: List<CallKeyDto> = emptyList())
 @Serializable
 data class CallKeyDto(@SerialName("sender_id") val senderId: String = "", val envelope: String = "")
 @Serializable
-data class E2eeStatusPayloadDto(@SerialName("e2ee_payload") val e2eePayload: String? = null, @SerialName("e2ee_key_id") val e2eeKeyId: String? = null)
+data class E2eeStatusPayloadDto(@SerialName("e2ee_payload") val e2eePayload: String? = null)

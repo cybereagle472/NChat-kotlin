@@ -45,7 +45,7 @@ def main(argv: list[str]) -> int:
     apk_path = argv[1]
     strict = "--strict" in argv[2:]
 
-    worst_64bit = None
+    under_aligned_64: list[tuple[str, int]] = []
     rows: list[tuple[str, int]] = []
     with zipfile.ZipFile(apk_path) as apk:
         for name in sorted(apk.namelist()):
@@ -62,8 +62,8 @@ def main(argv: list[str]) -> int:
             smallest = min(aligns)
             rows.append((name, smallest))
             is_64 = any(abi in name for abi in ("arm64-v8a", "x86_64"))
-            if is_64 and (worst_64bit is None or smallest < worst_64bit[1]):
-                worst_64bit = (name, smallest)
+            if is_64 and smallest < ALIGNMENT_16K:
+                under_aligned_64.append((name, smallest))
 
     if not rows:
         print("No native libraries found in the APK.")
@@ -74,13 +74,14 @@ def main(argv: list[str]) -> int:
         mark = "OK " if align >= ALIGNMENT_16K else "4K "
         print(f"  {mark} {align:>6} bytes  {name}")
 
-    if worst_64bit and worst_64bit[1] < ALIGNMENT_16K:
-        message = (
-            f"{worst_64bit[0]} is aligned to {worst_64bit[1]} bytes, not 16 KB. "
-            "On a 16 KB-page device this library can fail to load or crash natively."
-        )
-        print(f"::warning title=Native alignment::{message}")
-        print(f"WARNING: {message}")
+    if under_aligned_64:
+        for name, align in under_aligned_64:
+            message = (
+                f"{name} is aligned to {align} bytes, not 16 KB. "
+                "On a 16 KB-page device this library can fail to load or crash natively."
+            )
+            print(f"::warning title=Native alignment::{message}")
+            print(f"WARNING: {message}")
         if strict:
             return 1
     else:

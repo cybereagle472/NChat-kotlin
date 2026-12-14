@@ -6,7 +6,7 @@ import { mayMessage } from '../lib/contacts';
 import { getMembership } from './groups';
 import { registeredIdentityKey } from '../lib/keys';
 import { e2eeTableExists, e2eeUnavailableResponse, validateEnvelopeList } from '../lib/e2ee-envelopes';
-import { areFriends } from '../lib/privacy';
+import { areFriends, statusVisibleTo, statusVisibleToMany, statusVisibleToUsers } from '../lib/privacy';
 
 const e2eeExt = new Hono<{ Bindings: Env; Variables: Variables }>();
 e2eeExt.use('*', requireAuth);
@@ -115,8 +115,10 @@ e2eeExt.post('/status-keys', limitSend, async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const statusId = body.status_id;
   if (typeof statusId !== 'string' || !statusId) return c.json({ error: 'status_id is required' }, 400);
-  // Verify owner of status
-  const status = await c.env.DB.prepare('SELECT user_id, privacy FROM statuses WHERE id = ?').bind(statusId).first<{ user_id: string; privacy: string }>();
+  // Refuse new key hand-offs for expired/deleted statuses.
+  const status = await c.env.DB.prepare(
+    "SELECT user_id, privacy FROM statuses WHERE id = ? AND datetime(expires_at) > datetime('now')"
+  ).bind(statusId).first<{ user_id: string; privacy: string }>();
   if (!status) return c.json({ error: 'Status not found' }, 404);
   if (status.user_id !== ownerId) return c.json({ error: 'Not status owner' }, 403);
   let keys: ReturnType<typeof validateEnvelopeList>;
@@ -125,20 +127,21 @@ e2eeExt.post('/status-keys', limitSend, async (c) => {
   } catch (e) {
     return c.json({ error: (e as Error).message || 'Invalid key list' }, 400);
   }
-  // Each recipient must be allowed to see this status (friend + privacy).
-  // We don't fully re-evaluate custom audience here to keep it cheap, but we
-  // check friendship. One bad recipient (unfriended since the post, a rotated
-  // identity) is skipped rather than failing the whole hand-off: the others
-  // still get their keys, and that recipient cannot read the status anyway.
+  // Check the complete current status policy (including account privacy,
+  // blocks, friendship and per-status custom audience) before storing any key.
+  // Recipients who became ineligible or rotated identities are skipped; valid
+  // recipients in the same bounded batch still receive their envelopes.
+  const visibleRecipients = await statusVisibleToUsers(
+    c.env, ownerId, keys.map((key) => key.recipient_id), status.privacy, statusId
+  );
+  const currentIdentities = await Promise.all(keys.map((key) => registeredIdentityKey(c.env, key.recipient_id)));
   const valid: typeof keys = [];
-  let skipped = 0;
-  for (const k of keys) {
-    const isFriend = await areFriends(c.env, ownerId, k.recipient_id);
-    if (!isFriend) { skipped++; continue; }
-    const current = await registeredIdentityKey(c.env, k.recipient_id);
-    if (current !== k.recipient_identity_key) { skipped++; continue; }
-    valid.push(k);
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    if (!visibleRecipients.has(key.recipient_id) || currentIdentities[index] !== key.recipient_identity_key) continue;
+    valid.push(key);
   }
+  const skipped = keys.length - valid.length;
   if (valid.length > 0) {
     try {
       await c.env.DB.batch(
@@ -163,6 +166,12 @@ e2eeExt.get('/status-keys/:statusId', async (c) => {
   const viewerId = c.get('userId');
   const statusId = c.req.param('statusId')!;
   if (!(await e2eeTableExists(c.env, 'status_key_envelopes'))) return e2eeUnavailableResponse(c);
+  const status = await c.env.DB.prepare(
+    "SELECT user_id, privacy FROM statuses WHERE id = ? AND datetime(expires_at) > datetime('now')"
+  ).bind(statusId).first<{ user_id: string; privacy: string }>();
+  if (!status || !(await statusVisibleTo(c.env, status.user_id, viewerId, status.privacy, statusId))) {
+    return c.json({ error: 'No key for this status' }, 404);
+  }
   const row = await c.env.DB.prepare(
     'SELECT envelope, recipient_identity_key FROM status_key_envelopes WHERE status_id = ? AND recipient_id = ?'
   )
@@ -182,9 +191,17 @@ e2eeExt.post('/status-keys/fetch', async (c) => {
   const ids: unknown = body.status_ids;
   if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100) return c.json({ error: 'status_ids must be array 1..100' }, 400);
   if (ids.some((id) => typeof id !== 'string' || !id)) return c.json({ error: 'Invalid status_ids' }, 400);
+  const requestedIds = [...new Set(ids as string[])];
+  const statusRows = (await c.env.DB.prepare(
+    `SELECT id, user_id, privacy FROM statuses
+     WHERE id IN (${requestedIds.map(() => '?').join(',')}) AND datetime(expires_at) > datetime('now')`
+  ).bind(...requestedIds).all<{ id: string; user_id: string; privacy: string }>()).results ?? [];
+  const visibleIds = await statusVisibleToMany(c.env, viewerId, statusRows);
+  const authorizedIds = requestedIds.filter((id) => visibleIds.has(id));
+  if (authorizedIds.length === 0) return c.json({ keys: [] });
   const current = (await registeredIdentityKey(c.env, viewerId)) ?? '';
   const results = await c.env.DB.batch(
-    (ids as string[]).map((sid) =>
+    authorizedIds.map((sid) =>
       c.env.DB.prepare(
         `SELECT status_id, envelope FROM status_key_envelopes WHERE status_id = ? AND recipient_id = ? AND recipient_identity_key = ?`
       ).bind(sid, viewerId, current)

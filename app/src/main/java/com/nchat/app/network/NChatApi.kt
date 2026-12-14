@@ -667,8 +667,10 @@ class NChatApi(private val client: ApiClient) {
 
     suspend fun statusViews(id: String): ViewsEnvelope = decode(client.get("/status/$id/views"))
 
-    suspend fun deleteStatus(id: String) {
-        client.delete("/status/$id")
+    suspend fun deleteStatus(id: String): StatusDeleteResponse {
+        val response = decode<StatusDeleteResponse>(client.delete("/status/$id"))
+        if (!response.success) throw IllegalStateException("The server did not confirm status deletion")
+        return response
     }
 
     suspend fun muteStatus(mutedUserId: String) {
@@ -997,7 +999,6 @@ class NChatApi(private val client: ApiClient) {
         textContent: String? = null,
         contentType: String,
         e2eePayload: String,
-        e2eeKeyId: String,
         contentUrl: String? = null,
         thumbnailUrl: String? = null,
         privacy: String = "contacts",
@@ -1009,7 +1010,7 @@ class NChatApi(private val client: ApiClient) {
         /** Idempotency key: a retry with the same id returns the row that already exists. */
         clientId: String? = null,
     ): StatusEnvelope = decode(client.post("/status", body {
-        put("content_type", contentType); put("privacy", privacy); put("e2ee_payload", e2eePayload); put("e2ee_key_id", e2eeKeyId)
+        put("content_type", contentType); put("privacy", privacy); put("e2ee_payload", e2eePayload)
         if (textContent != null) put("text_content", textContent)
         if (contentUrl != null) put("content_url", contentUrl); if (thumbnailUrl != null) put("thumbnail_url", thumbnailUrl)
         // A video always states its length — the server refuses one that does not.

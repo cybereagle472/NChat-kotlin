@@ -124,6 +124,7 @@ fun HomeScreen(
     val me by ServiceLocator.profileRepository.profile.collectAsStateWithLifecycle()
     val pendingSent by ServiceLocator.friendRepository.pendingSent.collectAsStateWithLifecycle()
     val friendActionError by ServiceLocator.friendRepository.actionError.collectAsStateWithLifecycle()
+    val statusDeleteFeedback by ServiceLocator.statusRepository.deleteFeedback.collectAsStateWithLifecycle()
     val friendSearchError by ServiceLocator.friendRepository.searchError.collectAsStateWithLifecycle()
     val friendSearchLoading by ServiceLocator.friendRepository.searchLoading.collectAsStateWithLifecycle()
 
@@ -227,6 +228,12 @@ fun HomeScreen(
         friendActionError?.let {
             NcToaster.show(it)
             ServiceLocator.friendRepository.clearActionError()
+        }
+    }
+    LaunchedEffect(statusDeleteFeedback) {
+        statusDeleteFeedback?.let {
+            NcToaster.show(it)
+            ServiceLocator.statusRepository.clearDeleteFeedback()
         }
     }
     val mutedAuthors by ServiceLocator.statusRepository.mutedAuthors.collectAsStateWithLifecycle()
