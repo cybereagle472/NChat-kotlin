@@ -58,6 +58,7 @@ APP_TESTS=(
   feature/chats/ConversationTimelineTest
   feature/settings/BackupTextTest feature/settings/LogOutTextTest
   contract/KeyRoutesTest contract/StatusDurationContractTest
+  contract/CameraXVersionContractTest
   contract/StorageWipeContractTest contract/StatusScaleContractTest
   contract/StatusStreamContractTest contract/StatusMasterContractTest
   contract/StatusChunkedContractTest contract/OfflineCacheContractTest

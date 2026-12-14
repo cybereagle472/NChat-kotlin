@@ -1,8 +1,10 @@
 """The release's own native-alignment check: it must read real ELF headers, not guess."""
+import contextlib
+import io
 import struct
+import tempfile
 import unittest
 import zipfile
-import tempfile
 from pathlib import Path
 
 import apk_native_alignment as alignment
@@ -44,6 +46,23 @@ class NativeAlignmentTest(unittest.TestCase):
         unaligned = self._apk(4096)
         self.assertEqual(alignment.main(["x", str(unaligned)]), 0)          # informational
         self.assertEqual(alignment.main(["x", str(unaligned), "--strict"]), 1)
+
+    def test_reports_each_under_aligned_64_bit_library(self):
+        tmp = Path(tempfile.mkdtemp()) / "app.apk"
+        with zipfile.ZipFile(tmp, "w") as apk:
+            apk.writestr("lib/arm64-v8a/libimage_processing_util_jni.so", fake_elf64(4096))
+            apk.writestr("lib/arm64-v8a/libwebrtc.so", fake_elf64(4096))
+            apk.writestr("lib/armeabi-v7a/liblegacy.so", fake_elf64(4096))
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(alignment.main(["x", str(tmp)]), 0)
+
+        warnings = [line for line in output.getvalue().splitlines() if line.startswith("::warning")]
+        self.assertEqual(2, len(warnings))
+        self.assertTrue(any("libimage_processing_util_jni.so" in line for line in warnings))
+        self.assertTrue(any("libwebrtc.so" in line for line in warnings))
+        self.assertFalse(any("liblegacy.so" in line for line in warnings))
 
 
 if __name__ == "__main__":
