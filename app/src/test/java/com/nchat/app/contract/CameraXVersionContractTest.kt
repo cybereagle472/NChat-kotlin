@@ -22,6 +22,6 @@ class CameraXVersionContractTest {
             setOf("camera-core", "camera-camera2", "camera-lifecycle", "camera-view", "camera-video"),
             dependencies.keys
         )
-        assertEquals("keep every CameraX module on the tested stable release", setOf("1.3.2"), dependencies.values.toSet())
+        assertEquals("keep every CameraX module on the tested stable release", setOf("1.4.0"), dependencies.values.toSet())
     }
 }
