@@ -3717,7 +3717,6 @@ class RemoteChatRepository(
             statusType = if (opened != null) opened.statusType else statusType,
             replyText = null,
             isEdited = isEdited,
-            clientMessageId = clientMessageId,
             deleted = isDeleted,
             encrypted = opened != null && opened.readable,
             unreadable = opened != null && !opened.readable,
