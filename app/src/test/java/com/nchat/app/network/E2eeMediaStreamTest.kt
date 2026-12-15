@@ -267,4 +267,43 @@ class E2eeMediaStreamTest {
         assertNotNull(E2eeStatus.openChunked(k, header, 0, record))
         assertEquals(3000L, E2eeStatus.chunkedPlainTextBytes(sealed.size.toLong(), header.chunkBytes))
     }
+
+    @Test fun resumedChunkedCacheUsesPlaintextBoundariesNotWireHeaderOrTags() {
+        val chunk = E2eeStatus.CHUNKED_CHUNK_BYTES
+        val total = chunk.toLong() * 3 + 17
+        assertEquals(0L, StatusRangeResponse.resumablePrefix(24, total, chunk))
+        assertEquals(chunk.toLong(), StatusRangeResponse.resumablePrefix(chunk.toLong(), total, chunk))
+        assertEquals(chunk.toLong(), StatusRangeResponse.resumablePrefix(chunk.toLong() + 57, total, chunk))
+        assertEquals(chunk.toLong() * 2, StatusRangeResponse.resumablePrefix(chunk.toLong() * 2, total, chunk))
+        assertEquals(total, StatusRangeResponse.resumablePrefix(total, total, chunk))
+        assertEquals(32L, StatusRangeResponse.resumablePrefix(47, total, null))
+    }
+
+    @Test fun chunkedResumeProducesExactOriginalBytesAfterTornWrite() {
+        val k = key(17)
+        val chunk = E2eeStatus.CHUNKED_CHUNK_BYTES
+        val plain = plaintext(chunk * 2 + 17)
+        val sealed = E2eeStatus.sealChunked(k, plain)!!
+        val header = E2eeStatus.parseChunkedHeader(sealed)!!
+        val healed = StatusRangeResponse.resumablePrefix(chunk.toLong() + 71, plain.size.toLong(), chunk).toInt()
+        val output = java.io.ByteArrayOutputStream()
+        output.write(plain, 0, healed)
+        for (index in healed / chunk..2) {
+            val start = E2eeStatus.CHUNKED_HEADER_BYTES + index * (chunk + 16)
+            val end = minOf(start + chunk + 16, sealed.size)
+            output.write(E2eeStatus.openChunked(k, header, index, sealed.copyOfRange(start, end))!!)
+        }
+        assertArrayEquals(plain, output.toByteArray())
+    }
+
+    @Test fun videoOpenReportsRemainingRequestedBytesAfterSeek() {
+        assertEquals(900L, StatusRangeResponse.requestLength(1000, 100, -1))
+        assertEquals(50L, StatusRangeResponse.requestLength(1000, 100, 50))
+        assertEquals(100L, StatusRangeResponse.requestLength(1000, 900, 500))
+        assertEquals(0L, StatusRangeResponse.requestLength(1000, 1000, -1))
+        var rejected = false
+        try { StatusRangeResponse.requestLength(1000, 1001, -1) }
+        catch (expected: java.io.IOException) { rejected = true }
+        assertTrue(rejected)
+    }
 }

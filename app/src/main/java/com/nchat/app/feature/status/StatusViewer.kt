@@ -190,12 +190,12 @@ fun StatusViewer(
 
     // A new item starts unread-to-read and from the beginning. The reset is keyed on the
     // update's own id, so re-reading the same update later in the run starts it over too.
-    LaunchedEffect(current.id) {
+    LaunchedEffect(current.id, current.keyPending) {
         // Text is seen the moment its segment is on screen; photo and video report
         // a view only when the content actually renders (owner decision 6A —
         // "a view counts when they see it"). The server also gates views on the
         // read-receipts setting of both people.
-        if (!isVideo && !isPhoto) onViewed(current.id)
+        if (!isVideo && !isPhoto && !current.keyPending) onViewed(current.id)
         progress.snapTo(0f)
         videoProgress = 0f
         photoReady = false
@@ -231,8 +231,8 @@ fun StatusViewer(
     // Reference nchat-friends: pause while viewers list open, like WhatsApp - user's attention is on that UI
     // The timer only drives text and photos, and a photo only once it has arrived; a video is
     // measured by the player below.
-    LaunchedEffect(index, paused, isVideo, photoReady, viewersFor) {
-        if (paused || viewersFor != null || isVideo || (isPhoto && !photoReady)) return@LaunchedEffect
+    LaunchedEffect(index, paused, isVideo, photoReady, viewersFor, current.keyPending) {
+        if (paused || viewersFor != null || isVideo || current.keyPending || (isPhoto && !photoReady)) return@LaunchedEffect
         val remaining = ((1f - progress.value) * STATUS_DURATION_MS).toInt().coerceAtLeast(1)
         progress.animateTo(1f, tween(remaining, easing = LinearEasing))
         if (progress.value >= 1f) advance()
@@ -329,7 +329,8 @@ fun StatusViewer(
         // the player both respect `paused`) and releasing continues it — WhatsApp's
         // gesture, without a control drawn over the content.
 
-        val caption = current.caption.takeIf {
+        val caption = (if (current.keyPending && !isPhoto && !isVideo)
+            "Waiting for this status’s encryption key…" else current.caption).takeIf {
             it.isNotBlank() && !it.equals("Photo", ignoreCase = true) &&
                 !it.equals("Video", ignoreCase = true)
         }

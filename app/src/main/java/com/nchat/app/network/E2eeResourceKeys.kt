@@ -218,17 +218,20 @@ object E2eeResourceKeys {
         if (items.isEmpty()) return 0
         return try {
             val owners = items.toMap()
-            val dto = ServiceLocator.api.fetchStatusKeys(items.map { it.first })
             var opened = 0
-            for (entry in dto.keys) {
-                val owner = owners[entry.statusId] ?: continue
-                revealEnvelope(owner, entry.statusId, entry.envelope)?.let {
-                    putStatus(entry.statusId, it)
-                    opened++
+            for (batch in items.distinctBy { it.first }.chunked(MAX_STATUS_KEY_ENVELOPES_PER_REQUEST)) {
+                val dto = ServiceLocator.api.fetchStatusKeys(batch.map { it.first })
+                for (entry in dto.keys) {
+                    val owner = owners[entry.statusId] ?: continue
+                    revealEnvelope(owner, entry.statusId, entry.envelope)?.let {
+                        putStatus(entry.statusId, it)
+                        opened++
+                    }
                 }
             }
             opened
-        } catch (_: Exception) { 0 }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { 0 }
     }
 
     suspend fun distributePollKey(pollId: String, key: ByteArray, recipientIds: List<String>) {

@@ -182,8 +182,13 @@ fun HomeScreen(
          */
         if (chats.isEmpty()) ServiceLocator.chatRepository.refresh()
         ServiceLocator.friendRepository.refresh()
-        if (statuses.isEmpty()) ServiceLocator.statusRepository.refresh()
+        ServiceLocator.statusRepository.refresh()
         if (calls.isEmpty()) ServiceLocator.callRepository.refresh()
+    }
+    // Socket state may stay Connected briefly during a radio handover; catch up on
+    // the device's offline→online transition even when a nonempty feed is cached.
+    LaunchedEffect(deviceOnline) {
+        if (deviceOnline) ServiceLocator.statusRepository.refresh()
     }
     // ── status freshness ────────────────────────────────────────────────────
     // WhatsApp's contract with the reader: a status posted while the app is open

@@ -11,6 +11,22 @@ import java.io.IOException
  */
 internal object StatusRangeResponse {
 
+    /** Cache contains plaintext only: round a torn prefix to plaintext record boundaries. */
+    fun resumablePrefix(cachedBytes: Long, totalPlainBytes: Long, chunkBytes: Int?): Long {
+        require(cachedBytes >= 0 && totalPlainBytes >= 0)
+        if (cachedBytes >= totalPlainBytes) return totalPlainBytes
+        val unit = chunkBytes?.toLong() ?: 16L
+        require(unit > 0)
+        return cachedBytes - cachedBytes % unit
+    }
+
+    /** DataSource.open returns bytes remaining in this request, not the entire object. */
+    fun requestLength(totalBytes: Long, position: Long, requestedLength: Long): Long {
+        if (position < 0 || position > totalBytes) throw IOException("video position outside file")
+        val remaining = totalBytes - position
+        return if (requestedLength < 0) remaining else minOf(remaining, requestedLength)
+    }
+
     private val contentRangePattern = Regex("^bytes (\\d+)-(\\d+)/(\\d+)$", RegexOption.IGNORE_CASE)
 
     /** Returns the requested ciphertext bytes and the complete object size. */

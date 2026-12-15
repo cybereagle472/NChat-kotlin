@@ -1139,12 +1139,10 @@ private fun VoiceContent(
         )
     }
 
-    // Allocate only after playback demand, not when an idle row scrolls into view.
-    // A player is bound to the local file. Media is served with byte ranges, so a seek
+    // A player per bubble, bound to the local file. Media is served with byte ranges, so a seek
     // on a downloaded clip is immediate.
-    var playerRequested by remember(mediaUrl) { mutableStateOf(false) }
-    val player = remember(filePath, generation, playerRequested) {
-        filePath?.takeIf { playerRequested }?.let {
+    val player = remember(filePath, generation) {
+        filePath?.let {
             runCatching {
                 MediaPlayer().apply {
                     setAudioAttributes(
@@ -1190,7 +1188,6 @@ private fun VoiceContent(
 
     /** Gives up on this player and says why; the next tap builds a new one. */
     fun failPlayback(message: String) {
-        playerRequested = false
         playing = false
         playWhenReady = false
         preparing = false
@@ -1254,7 +1251,6 @@ private fun VoiceContent(
      * moment the file lands.
      */
     fun start(from: Int = positionMs) {
-        playerRequested = true
         val current = player
         val path = filePath
         if (current == null || path == null) {
@@ -1358,8 +1354,8 @@ private fun VoiceContent(
     }
 
     // The file arrived while the user was waiting on it: honour the tap that asked for it.
-    LaunchedEffect(filePath, player) {
-        if (filePath != null && player != null && playWhenReady && !prepared && !preparing) {
+    LaunchedEffect(filePath) {
+        if (filePath != null && playWhenReady && !prepared && !preparing) {
             val from = pendingStartAt ?: positionMs
             pendingStartAt = null
             start(from)

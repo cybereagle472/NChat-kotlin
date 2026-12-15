@@ -305,4 +305,27 @@ class StatusMasterContractTest {
         assertFalse("no thumbnail request before full content", fullEffect.contains("StatusMediaStore.bytesOrNull(context, thumb"))
         assertTrue(fullEffect.contains("StatusMediaStore.bytesOrNull(context, url"))
     }
+
+    @Test fun statusCatchUpDoesNotDependOnAnEmptyFeedAndHasBoundedRetry() {
+        val home = read("app/src/main/java/com/nchat/app/ui/HomeScreen.kt")
+        assertFalse(home.contains("if (statuses.isEmpty()) ServiceLocator.statusRepository.refresh()"))
+        assertTrue(home.contains("LaunchedEffect(deviceOnline)"))
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        val reconnect = repo.substringAfter("private fun observeSocketConnection()").substringBefore("private fun observeSignOut()")
+        assertTrue(reconnect.contains("socket.state.collectLatest"))
+        assertTrue(reconnect.contains("delay(2_500)"))
+        assertFalse(reconnect.contains("while (true)"))
+        val keys = read("app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt")
+        assertTrue(keys.contains("items.distinctBy { it.first }.chunked(MAX_STATUS_KEY_ENVELOPES_PER_REQUEST)"))
+    }
+
+    @Test fun unreadableTextHasVisiblePendingStateWithoutAViewReceipt() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
+        assertTrue(repo.contains("copy(keyPending = keyMissing)"))
+        assertTrue(viewer.contains("Waiting for this status’s encryption key"))
+        assertTrue(viewer.contains("!isVideo && !isPhoto && !current.keyPending"))
+        assertTrue(viewer.contains("isVideo || current.keyPending ||"))
+    }
+
 }

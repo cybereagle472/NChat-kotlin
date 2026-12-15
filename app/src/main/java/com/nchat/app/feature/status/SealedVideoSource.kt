@@ -88,7 +88,7 @@ class SealedVideoSource(
             transferIsNetwork = false
             listeners.forEach { it.onTransferInitializing(this, dataSpec, false) }
             listeners.forEach { it.onTransferStart(this, dataSpec, false) }
-            return totalPlain
+            return StatusRangeResponse.requestLength(totalPlain, dataSpec.position, dataSpec.length)
         }
 
         listeners.forEach { it.onTransferInitializing(this, dataSpec, true) }
@@ -104,33 +104,21 @@ class SealedVideoSource(
                 opened = true
                 transferIsNetwork = false
                 listeners.forEach { it.onTransferStart(this, dataSpec, false) }
-                return totalPlain
+                return StatusRangeResponse.requestLength(totalPlain, dataSpec.position, dataSpec.length)
             }
             throw e
         }
 
-        // Heal a torn append (a write interrupted mid-record): partial files
-        // only ever come from this source, so the boundaries are exact.
-        if (fileLen in 1 until totalFile) {
-            val healed = if (header != null) {
-                if (fileLen < E2eeStatus.CHUNKED_HEADER_BYTES) 0L
-                else {
-                    val cs = header!!.chunkBytes.toLong()
-                    val index = (fileLen - E2eeStatus.CHUNKED_HEADER_BYTES) / (cs + 16)
-                    E2eeStatus.CHUNKED_HEADER_BYTES + index * (cs + 16)
-                }
-            } else {
-                fileLen - (fileLen % 16)
-            }
-            if (healed != fileLen) {
-                raf.setLength(healed)
-                fileLen = healed
-            }
+        // The file is a plaintext prefix, not encrypted records/header/tag bytes.
+        val healed = StatusRangeResponse.resumablePrefix(fileLen, totalPlain, header?.chunkBytes)
+        if (healed != fileLen) {
+            raf.setLength(healed)
+            fileLen = healed
         }
 
         opened = true
         listeners.forEach { it.onTransferStart(this, dataSpec, true) }
-        return totalPlain
+        return StatusRangeResponse.requestLength(totalPlain, dataSpec.position, dataSpec.length)
     }
 
 
@@ -161,7 +149,11 @@ class SealedVideoSource(
     }
 
     override fun close() {
-        if (!opened) return
+        if (!opened) {
+            runCatching { file?.close() }
+            file = null
+            return
+        }
         opened = false
         try {
             // A v1 prefix that ran to the end gets its tag checked now: a

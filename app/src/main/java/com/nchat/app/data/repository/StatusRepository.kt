@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -283,9 +284,13 @@ class RemoteStatusRepository(
         // status list now does too (owner decision 1A: best-effort live events
         // plus automatic resync — no push service).
         scope.launch {
-            socket.state.collect { state ->
+            socket.state.collectLatest { state ->
                 if (state == com.nchat.app.network.ConnectionState.Connected) {
-                    runCatching { refresh() }
+                    // A handshake can beat token/key synchronization after an outage.
+                    // Bounded catch-up; cancelled on the next disconnect, never idle polling.
+                    refresh()
+                    kotlinx.coroutines.delay(2_500)
+                    refresh()
                 }
             }
         }
@@ -394,11 +399,12 @@ class RemoteStatusRepository(
                     Result.failure(error)
                 }
                 if (!isCurrentAccount(accountId)) return@withLock
-                if (mineResult.isFailure || feedResult.isFailure) {
-                    // Only failed requests use the cache. A valid empty server
-                    // answer is authoritative and the successful path below clears it.
+                if (feedResult.isFailure) {
+                    // Preserve the last good feed when its authoritative request fails.
                     return@withLock
                 }
+                // A transient own-status failure must not discard a successful friends feed.
+                val retainedMine = if (mineResult.isFailure) _statuses.value.filter { it.isMine } else emptyList()
 
                 val mine = mineResult.getOrDefault(emptyList())
                 val feed = feedResult.getOrDefault(emptyList())
@@ -419,7 +425,7 @@ class RemoteStatusRepository(
                 val decryptedFeed = feed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
                 val decryptedMuted = mutedFeed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
                 val now = System.currentTimeMillis()
-                val merged = (decryptedMine.map { it.update } + decryptedFeed.map { it.update })
+                val merged = (retainedMine + decryptedMine.map { it.update } + decryptedFeed.map { it.update })
                     .filter { it.expiresAt == 0L || it.expiresAt > now }
                 val mutedUpdates = decryptedMuted.map { it.update }
                     .filter { it.expiresAt == 0L || it.expiresAt > now }
@@ -591,7 +597,7 @@ class RemoteStatusRepository(
             backgroundColor = payload.backgroundColor ?: backgroundColor,
             fontStyle = payload.fontStyle ?: fontStyle
         ) else this
-        return Decrypted(dtoForModel.toModel(authorName, isMine), keyMissing)
+        return Decrypted(dtoForModel.toModel(authorName, isMine).copy(keyPending = keyMissing), keyMissing)
     }
 
     /**
