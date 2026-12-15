@@ -1,11 +1,5 @@
 package com.nchat.app.feature.chats
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -183,30 +176,44 @@ private class Facet(
 private fun LowPolyMesh(dark: Boolean) {
     val facets = remember(dark) { buildMesh(dark) }
 
-    // Milliseconds since the mesh appeared, updated once per frame. The frame clock is what the
-    // web's SMIL animations run on too, and it is what makes each facet's own period exact —
-    // a single shared sine could only ever approximate it.
-    val clock = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    /*
+     * One clock for the whole mesh, written at most ten times a second.
+     *
+     * This Canvas used to redraw on *every* frame — an infinite transition driving the slow
+     * drift plus a per-frame clock for the twinkle — so behind an open conversation the
+     * background re-painted itself 60 to 120 times a second, competing with the message list
+     * for the same frame budget and spending battery on motion nobody can see at that speed.
+     * Both motions are measured in tens of seconds: a facet takes 6–13 seconds to fade and
+     * the drift takes 55 seconds to cross the screen, so one shared tick every 100 ms is
+     * visually identical and costs a tenth of the frames.
+     *
+     * The frame clock is still the source of truth (like the web's SMIL animations), so each
+     * facet keeps its own exact period — it is only sampled, not obeyed, on every frame.
+     */
+    val tick = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         var origin = -1L
+        var lastEmitted = -1_000_000L
         while (true) {
             androidx.compose.runtime.withFrameNanos { frame ->
                 if (origin < 0) origin = frame
-                clock.longValue = (frame - origin) / 1_000_000L
+                val elapsedMs = (frame - origin) / 1_000_000L
+                if (elapsedMs - lastEmitted >= 100L) {
+                    lastEmitted = elapsedMs
+                    tick.longValue = elapsedMs
+                }
             }
         }
     }
 
-    val transition = rememberInfiniteTransition(label = "lowpoly")
-    val drift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(55_000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "drift"
-    )
+    // The drift, computed from that same tick: 0 → 1 over 55 s, then back — exactly what the
+    // old `infiniteRepeatable(tween(55_000), Reverse)` drew, but one state change now drives
+    // the whole Canvas instead of two animation loops invalidating it every frame.
+    val now = tick.longValue
+    val cycle = (now % 110_000L).toFloat() / 55_000f
+    val drift = if (cycle <= 1f) cycle else 2f - cycle
 
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val now = clock.longValue
         val base = maxOf(size.width / MESH_WIDTH, size.height / MESH_HEIGHT) * 1.12f
         val sway = drift * 2f - 1f
         val offsetX = (size.width - MESH_WIDTH * base) / 2f + size.width * 0.016f * sway

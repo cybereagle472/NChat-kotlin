@@ -12,7 +12,9 @@ import com.nchat.app.core.util.PickedFile
 import com.nchat.app.data.local.DraftStore
 import com.nchat.app.data.repository.ChatRepository
 import com.nchat.app.network.PeerSecurity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withContext
 
 class ConversationViewModel(
     val chatId: String,
@@ -168,12 +171,23 @@ class ConversationViewModel(
         draftJob?.cancel()
         draftJob = viewModelScope.launch {
             delay(350)
-            drafts?.set(chatId, value)
+            /*
+             * The draft file is sealed (read + encrypt + write), so it is written off the
+             * main thread — a pause between keystrokes must never cost a frame. The text is
+             * read at the moment of the write, not when the timer was set, so a Send that
+             * lands during the delay can never be overwritten with older text: every writer
+             * converges on whatever the composer holds right now.
+             */
+            withContext(Dispatchers.IO) { drafts?.set(chatId, _composerText.value) }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
+        // Cancel the timer, then write what the composer holds right now — synchronously:
+        // the view model's scope is already being torn down here, so this is the one draft
+        // write that stays on the calling thread. It happens once per screen-exit, and the
+        // value it writes is the same one any in-flight timer write converges on.
         draftJob?.cancel()
         drafts?.set(chatId, _composerText.value)
     }
@@ -196,8 +210,18 @@ class ConversationViewModel(
         _replyTo.value = null
         _statusQuote.value = null
         repository.setTyping(chatId, false)
+        /*
+         * The draft goes only after any timer write that is already in flight has finished —
+         * `cancelAndJoin` waits for it, so a delayed write of the old text can never land
+         * after this clear and resurrect a sent message as a draft. The clear itself is the
+         * sealed file write, so it runs off the main thread too.
+         */
+        val pendingDraft = draftJob
         draftJob?.cancel()
-        drafts?.clear(chatId)
+        viewModelScope.launch {
+            pendingDraft?.cancelAndJoin()
+            withContext(Dispatchers.IO) { drafts?.clear(chatId) }
+        }
     }
 
     /** Quotes [messageId] straight from a swipe, without going through the menu. */

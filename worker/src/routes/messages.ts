@@ -9,7 +9,7 @@ import { registeredIdentityKey } from '../lib/keys';
 import { newId, nowIso } from '../lib/id';
 import { broadcastToUser } from '../lib/realtime';
 import { getPresenceMap, withPresence } from '../lib/presence';
-import { applyPrivacyToList, getPrivacySettings } from '../lib/privacy';
+import { applyPrivacyToList, getPrivacySettings, getPrivacySettingsMap } from '../lib/privacy';
 
 const messages = new Hono<{ Bindings: Env; Variables: Variables }>();
 messages.use('*', requireAuth);
@@ -247,52 +247,88 @@ messages.get('/chats', async (c) => {
     )
   );
   const now = nowIso();
-  for (let i = 0; i < rows.length; i++) {
-    const u = rows[i];
+  /*
+   * Last message and unread count for every friend — in batches, not one round trip each.
+   *
+   * This loop used to `await` two D1 queries per friend: 100 friends meant 200 sequential
+   * trips to the database inside this single request, and the chat list waited for all of
+   * them before answering (the "one item at a time" checkout). The SQL is unchanged — the
+   * same statements, the same rows — they now travel to D1 in batches of 50 friends, so the
+   * whole list costs a handful of trips no matter how many contacts exist.
+   */
+  const BATCH_ROWS = 50;
+  const lastByPeer = new Map<string, Record<string, unknown> | null>();
+  const unreadByPeer = new Map<string, number>();
+  const runBatch = (slice: typeof rows, step5: boolean) => {
     // Exclude expired disappearing messages from chat preview & unread count.
-    let last: Record<string, unknown> | null = null;
-    let unread: { n: number } | null = null;
-    try {
-      last = await c.env.DB.prepare(
-        `SELECT * FROM messages
+    const lastSql = step5
+      ? `SELECT * FROM messages
          WHERE ((sender_id = ?1 AND receiver_id = ?2) OR (sender_id = ?2 AND receiver_id = ?1))
            AND (expires_at IS NULL OR expires_at > ?3)
          ORDER BY created_at DESC LIMIT 1`
-      )
-        .bind(userId, u.id, now)
-        .first();
-      unread = await c.env.DB.prepare(
-        `SELECT COUNT(*) as n FROM messages
+      : `SELECT * FROM messages WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
+         ORDER BY created_at DESC LIMIT 1`;
+    const unreadSql = step5
+      ? `SELECT COUNT(*) as n FROM messages
          WHERE sender_id = ?1 AND receiver_id = ?2 AND is_read = 0
            AND (expires_at IS NULL OR expires_at > ?3)`
-      )
-        .bind(u.id, userId, now)
-        .first<{ n: number }>();
+      : `SELECT COUNT(*) as n FROM messages WHERE sender_id = ? AND receiver_id = ? AND is_read = 0`;
+    const stmts = [
+      ...slice.map((u) =>
+        step5
+          ? c.env.DB.prepare(lastSql).bind(userId, u.id, now)
+          : c.env.DB.prepare(lastSql).bind(userId, u.id, u.id, userId)
+      ),
+      ...slice.map((u) =>
+        step5
+          ? c.env.DB.prepare(unreadSql).bind(u.id, userId, now)
+          : c.env.DB.prepare(unreadSql).bind(u.id, userId)
+      ),
+    ];
+    return c.env.DB.batch(stmts);
+  };
+  for (let start = 0; start < rows.length; start += BATCH_ROWS) {
+    const slice = rows.slice(start, start + BATCH_ROWS);
+    let results: Awaited<ReturnType<typeof runBatch>>;
+    try {
+      results = await runBatch(slice, true);
     } catch (err) {
+      // A deployment whose migrations are behind: same list, without the step-5 columns.
       if (!isMissingStep5Schema(err)) throw err;
-      last = await c.env.DB.prepare(
-        `SELECT * FROM messages WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
-         ORDER BY created_at DESC LIMIT 1`
-      )
-        .bind(userId, u.id, u.id, userId)
-        .first();
-      unread = await c.env.DB.prepare(
-        `SELECT COUNT(*) as n FROM messages WHERE sender_id = ? AND receiver_id = ? AND is_read = 0`
-      )
-        .bind(u.id, userId)
-        .first<{ n: number }>();
+      results = await runBatch(slice, false);
     }
+    slice.forEach((u, idx) => {
+      const lastRow = results[idx]?.results?.[0] as Record<string, unknown> | undefined;
+      lastByPeer.set(u.id, lastRow ?? null);
+      const unreadRow = results[slice.length + idx]?.results?.[0] as { n?: number } | undefined;
+      unreadByPeer.set(u.id, Number(unreadRow?.n ?? 0));
+    });
+  }
+  // The read-receipt privacy check (below) used to ask per friend too; one batched lookup
+  // covers every friend whose newest message is ours and already read.
+  const receiptPeers = rows
+    .filter((u) => {
+      const last = lastByPeer.get(u.id);
+      return !!last && last.sender_id === userId && last.is_read;
+    })
+    .map((u) => u.id);
+  const receiptSettings: Map<string, { read_receipts: number }> =
+    receiptPeers.length > 0 ? await getPrivacySettingsMap(c.env, receiptPeers) : new Map();
+  for (let i = 0; i < rows.length; i++) {
+    const u = rows[i];
+    const last = lastByPeer.get(u.id) ?? null;
+    const unreadCount = unreadByPeer.get(u.id) ?? 0;
     let lastMessage = last ? messageJson(last) : undefined;
     if (lastMessage && lastMessage.sender_id === userId && lastMessage.is_read) {
-      const theirSettings = await getPrivacySettings(c.env, u.id);
-      if (!theirSettings.read_receipts) lastMessage = { ...lastMessage, is_read: false };
+      const theirSettings = receiptSettings.get(u.id);
+      if (theirSettings && !theirSettings.read_receipts) lastMessage = { ...lastMessage, is_read: false };
     }
     chats.push({
       user_id: u.id,
       status: 'accepted',
       profile: profiles[i],
       lastMessage,
-      unreadCount: unread?.n ?? 0,
+      unreadCount,
     });
   }
   // Most recent conversation first.

@@ -420,7 +420,18 @@ fun ConversationScreen(
     }
     LaunchedEffect(chatId, isGroupChat, resumeVersion, deviceOnline) {
         if (!isGroupChat) {
-            ServiceLocator.friendRepository.refresh()
+            /*
+             * One peer check per open (and per return to the screen), then rarely again.
+             *
+             * This effect used to call `friendRepository.refresh()` — five sequential
+             * requests for the whole friend graph — every time a chat opened, and then
+             * re-checked the peer every 30 seconds. Opening a conversation is the one
+             * moment that must *not* re-download unrelated data: the graph is already
+             * refreshed when the socket connects and whenever the server says it changed
+             * (see `RemoteFriendRepository.init`), and all this check does is notice when
+             * the account on the other side was deleted. Five minutes is plenty for
+             * that, and returning to the screen re-checks at once via `resumeVersion`.
+             */
             while (true) {
                 try {
                     ServiceLocator.api.user(chatId).profile?.let { checkedDeleted = it.deleted }
@@ -431,7 +442,7 @@ fun ConversationScreen(
                 } finally {
                     checkedPeer = true
                 }
-                delay(30_000)
+                delay(300_000)
                 if (lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED) break
             }
         }

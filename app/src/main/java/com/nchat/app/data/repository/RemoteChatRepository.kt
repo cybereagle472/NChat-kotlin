@@ -908,26 +908,33 @@ class RemoteChatRepository(
         )
         appendLocal(chatId, local)
         preview(chatId, local, DeliveryState.Sending)
-        if (!enqueue(
-            OutboxEntry(
-                clientId = localId,
-                chatId = chatId,
-                isGroup = isGroup(chatId),
-                ownerId = myId,
-                text = body,
-                replyTo = replyToId,
-                statusRef = statusRef,
-                statusType = statusType
-            )
-        )) return
-        dispatch(chatId, localId) { clientId ->
-            if (isGroup(chatId)) {
-                sendGroup(chatId, clientId, type = "text", content = body, replyTo = replyToId)
-            } else {
-                sendDirect(
-                    chatId, clientId, type = "text", content = body, replyTo = replyToId,
-                    statusRef = statusRef, statusType = statusType
+        /*
+         * The queue write is a sealed file read + write, so it runs off the main thread —
+         * the bubble above is already on screen, and `dispatch` sends it the moment the
+         * entry is safely on disk (never before: an entry shown as queued must be queued).
+         */
+        scope.launch {
+            if (!enqueue(
+                OutboxEntry(
+                    clientId = localId,
+                    chatId = chatId,
+                    isGroup = isGroup(chatId),
+                    ownerId = myId,
+                    text = body,
+                    replyTo = replyToId,
+                    statusRef = statusRef,
+                    statusType = statusType
                 )
+            )) return@launch
+            dispatch(chatId, localId) { clientId ->
+                if (isGroup(chatId)) {
+                    sendGroup(chatId, clientId, type = "text", content = body, replyTo = replyToId)
+                } else {
+                    sendDirect(
+                        chatId, clientId, type = "text", content = body, replyTo = replyToId,
+                        statusRef = statusRef, statusType = statusType
+                    )
+                }
             }
         }
     }
@@ -939,21 +946,24 @@ class RemoteChatRepository(
         appendLocal(chatId, local)
         preview(chatId, local, DeliveryState.Sending)
         // Queued like any other message: sharing a position in a tunnel must not be lost.
-        if (!enqueue(
-            OutboxEntry(
-                clientId = localId,
-                chatId = chatId,
-                isGroup = isGroup(chatId),
-                ownerId = myId,
-                text = coords,
-                type = "location"
-            )
-        )) return
-        dispatch(chatId, localId) { clientId ->
-            if (isGroup(chatId)) {
-                sendGroup(chatId, clientId, type = "location", content = coords, replyTo = null)
-            } else {
-                sendDirect(chatId, clientId, type = "location", content = coords, replyTo = null)
+        // The queue write itself is file I/O — off the main thread, bubble first (see sendMessage).
+        scope.launch {
+            if (!enqueue(
+                OutboxEntry(
+                    clientId = localId,
+                    chatId = chatId,
+                    isGroup = isGroup(chatId),
+                    ownerId = myId,
+                    text = coords,
+                    type = "location"
+                )
+            )) return@launch
+            dispatch(chatId, localId) { clientId ->
+                if (isGroup(chatId)) {
+                    sendGroup(chatId, clientId, type = "location", content = coords, replyTo = null)
+                } else {
+                    sendDirect(chatId, clientId, type = "location", content = coords, replyTo = null)
+                }
             }
         }
     }
@@ -1218,11 +1228,14 @@ class RemoteChatRepository(
             markFailed(chatId, localId, "Couldn't save the recording on this device")
             return
         }
-        if (!enqueue(entry)) return
-        // Offline is not a failure — the entry above *is* the send, and `flushOutbox()` (on the
-        // way back up) finishes it. The bubble keeps its clock, exactly like a queued text.
-        if (!online()) return
-        scope.launch { deliver(entry) }
+        // The queue write is file I/O — off the main thread (see sendMessage).
+        scope.launch {
+            if (!enqueue(entry)) return@launch
+            // Offline is not a failure — the entry above *is* the send, and `flushOutbox()` (on the
+            // way back up) finishes it. The bubble keeps its clock, exactly like a queued text.
+            if (!online()) return@launch
+            deliver(entry)
+        }
     }
 
     override fun sendMedia(
@@ -1496,9 +1509,12 @@ class RemoteChatRepository(
             fileName = source.fileName
         )
         if (sealedSource == null) {
-            if (!enqueue(entry)) return
-            if (!online()) return
-            scope.launch { deliver(entry) }
+            // The queue write is file I/O — off the main thread (see sendMessage).
+            scope.launch {
+                if (!enqueue(entry)) return@launch
+                if (!online()) return@launch
+                deliver(entry)
+            }
             return
         }
         // Opened here, the file becomes a file of this phone's like one just picked: it is
@@ -2074,60 +2090,69 @@ class RemoteChatRepository(
      * local clip is still available; local-only URIs are never sent to the server.
      */
     override fun retrySend(chatId: String, messageId: String) {
-        if (!deliveryGate.tryAcquire(messageId)) {
-            NcToaster.show("Message is still being sent — try again shortly")
-            return
+        /*
+         * The queue is a sealed file: every read and write below happens off the main
+         * thread (see sendMessage). The gate is taken inside the coroutine so a scope
+         * that never runs can never hold it — a held gate would make the message
+         * un-retryable for the rest of the process.
+         */
+        scope.launch {
+            if (!deliveryGate.tryAcquire(messageId)) {
+                NcToaster.show("Message is still being sent — try again shortly")
+                return@launch
+            }
+            val entry: OutboxEntry
+            try {
+                val message = stream(chatId).value.firstOrNull { it.id == messageId } ?: return@launch
+                if (!message.failed) return@launch
+                // An older failed send may still have its original queued metadata (for
+                // example a generated thumbnail or file size). Preserve it on retry.
+                val previous = outbox?.find(messageId)?.takeIf {
+                    it.chatId == chatId && (it.ownerId.isEmpty() || it.ownerId == myId)
+                }
+                val mediaUrl = previous?.mediaUrl.shareableMediaUrl() ?: message.mediaUrl.shareableMediaUrl()
+                val localClip = previous?.localFile
+                    ?: voiceClips?.ownedPathFromUri(message.id, message.mediaUrl)
+                if (message.kind !in setOf(MessageKind.Text, MessageKind.Location) &&
+                    mediaUrl == null && localClip == null) {
+                    NcToaster.show("The attachment is no longer available to retry")
+                    return@launch
+                }
+                entry = previous?.copy(
+                    ownerId = myId,
+                    attempts = 0,
+                    mediaUrl = mediaUrl,
+                    localFile = localClip,
+                    mimeType = previous.mimeType ?: localClip?.let { mimeTypeOf(it) }
+                ) ?: OutboxEntry(
+                    clientId = message.id,
+                    chatId = chatId,
+                    isGroup = isGroup(chatId),
+                    ownerId = myId,
+                    text = message.text,
+                    type = message.kind.wireType(),
+                    mediaUrl = mediaUrl,
+                    thumbnailUrl = message.thumbnailUrl,
+                    duration = message.durationLabel?.let { durationSeconds(it) },
+                    fileName = message.fileName,
+                    replyTo = message.replyToId,
+                    statusRef = message.statusRef,
+                    statusType = message.statusType,
+                    localFile = localClip,
+                    mimeType = localClip?.let { mimeTypeOf(it) },
+                    createdAt = message.timestamp
+                )
+                if (!enqueue(entry)) return@launch
+                updateMessages(chatId) { list ->
+                    list.map { if (it.id == messageId) it.copy(failed = false) else it }
+                }
+                previewFromLast(chatId)
+            } finally {
+                deliveryGate.release(messageId)
+            }
+            // Only after the gate is free: `deliver` takes it again for this message.
+            if (online()) deliver(entry)
         }
-        val entry: OutboxEntry
-        try {
-            val message = stream(chatId).value.firstOrNull { it.id == messageId } ?: return
-            if (!message.failed) return
-            // An older failed send may still have its original queued metadata (for
-            // example a generated thumbnail or file size). Preserve it on retry.
-            val previous = outbox?.find(messageId)?.takeIf {
-                it.chatId == chatId && (it.ownerId.isEmpty() || it.ownerId == myId)
-            }
-            val mediaUrl = previous?.mediaUrl.shareableMediaUrl() ?: message.mediaUrl.shareableMediaUrl()
-            val localClip = previous?.localFile
-                ?: voiceClips?.ownedPathFromUri(message.id, message.mediaUrl)
-            if (message.kind !in setOf(MessageKind.Text, MessageKind.Location) &&
-                mediaUrl == null && localClip == null) {
-                NcToaster.show("The attachment is no longer available to retry")
-                return
-            }
-            entry = previous?.copy(
-                ownerId = myId,
-                attempts = 0,
-                mediaUrl = mediaUrl,
-                localFile = localClip,
-                mimeType = previous.mimeType ?: localClip?.let { mimeTypeOf(it) }
-            ) ?: OutboxEntry(
-                clientId = message.id,
-                chatId = chatId,
-                isGroup = isGroup(chatId),
-                ownerId = myId,
-                text = message.text,
-                type = message.kind.wireType(),
-                mediaUrl = mediaUrl,
-                thumbnailUrl = message.thumbnailUrl,
-                duration = message.durationLabel?.let { durationSeconds(it) },
-                fileName = message.fileName,
-                replyTo = message.replyToId,
-                statusRef = message.statusRef,
-                statusType = message.statusType,
-                localFile = localClip,
-                mimeType = localClip?.let { mimeTypeOf(it) },
-                createdAt = message.timestamp
-            )
-            if (!enqueue(entry)) return
-            updateMessages(chatId) { list ->
-                list.map { if (it.id == messageId) it.copy(failed = false) else it }
-            }
-            previewFromLast(chatId)
-        } finally {
-            deliveryGate.release(messageId)
-        }
-        if (online()) scope.launch { deliver(entry) }
     }
 
     // ------------------------------------------------------------ editing etc.
