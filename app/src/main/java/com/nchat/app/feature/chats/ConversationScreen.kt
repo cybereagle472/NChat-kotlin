@@ -596,7 +596,7 @@ fun ConversationScreen(
     }
     val firstUnreadId by viewModel.firstUnreadId.collectAsStateWithLifecycle()
     val timeline = remember(messages, firstUnreadId) {
-        buildTimeline(messages, firstUnreadId) { timestamp -> TimeFormat.daySeparator(timestamp) }
+        buildTimeline(messages, firstUnreadId, cachedDayLabels { timestamp -> TimeFormat.daySeparator(timestamp) })
     }
     val typingRow = if (chat?.isTyping == true) 1 else 0
     val scope = rememberCoroutineScope()
@@ -607,6 +607,8 @@ fun ConversationScreen(
     // themselves; otherwise new traffic must never yank the viewport away.
     val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
     var didInitialScroll by remember { mutableStateOf(false) }
+    var previousNewestId by remember(chatId) { mutableStateOf<String?>(null) }
+    var previousMessageIds by remember(chatId) { mutableStateOf<Set<String>>(emptySet()) }
 
     /*
      * Land on the message the notification was about.
@@ -629,7 +631,12 @@ fun ConversationScreen(
         highlightId = target
     }
 
-    LaunchedEffect(timeline.size, typingRow) {
+    LaunchedEffect(timeline.size, typingRow, messages.lastOrNull()?.id) {
+        val previous = previousNewestId
+        val newestId = messages.lastOrNull()?.let { it.clientMessageId ?: it.id }
+        val newestAlreadyPresent = newestId in previousMessageIds
+        previousNewestId = newestId
+        previousMessageIds = messages.mapTo(HashSet()) { it.clientMessageId ?: it.id }
         val last = timeline.lastIndex + typingRow
         if (last < 0) return@LaunchedEffect
         if (!didInitialScroll) {
@@ -639,7 +646,8 @@ fun ConversationScreen(
             listState.scrollToItem(if (marker >= 0) marker else last)
             return@LaunchedEffect
         }
-        if (atBottom || messages.lastOrNull()?.isMine == true) {
+        if (shouldFollowConversation(previous, newestId,
+                messages.lastOrNull()?.isMine == true, atBottom, newestAlreadyPresent)) {
             listState.animateScrollToItem(last)
         }
     }
