@@ -26,3 +26,12 @@ User symptoms may have more than one cause. Real two-phone offline→online deli
 Cost: no new service/dependency. One extra full refresh per socket reconnection plus online-transition refresh; bounded to reconnection, not idle polling. Actual production free-tier headroom remains unmeasured. Existing snapshot/account guards, privacy checks, chunk authentication, Range-response validation, cache budget, expiry and deletion behavior are preserved.
 
 Phone checks for the new unpublished draft: calls both directions; new text/photo/video on A with B online; then B offline during A posting followed by reconnect while the app stays open; repeat with app background/resume. Also test own media immediately and offline, video reopen/seek, and deletion. Report the exact error/toast or waiting message if failures remain. Do not uninstall/erase app data to force installation.
+
+## Private APK validation
+
+Source `98493b55ec9143e3b3b72d97c597c4ae8740da8e`:
+- Android unit tests + signed APK/version verification: https://github.com/cybereagle472/NChat-kotlin/actions/runs/49522075708 — success. Public R2/latest release steps skipped.
+- API 34 emulator: https://github.com/cybereagle472/NChat-kotlin/actions/runs/49522089627 — success, 382 tests, 0 failed/skipped; sign-in-screen launch smoke test. Not a logged-in two-phone Status or call test.
+- Verified unpublished draft: https://github.com/cybereagle472/NChat-kotlin/releases/tag/untagged-ed6b04e519b0393dc1a7 ; uploaded `nchat-ui-lab.apk`, requires repository-owner GitHub access.
+- Regression sensitivity: substituting old wire-size prefix and total-object open-length behavior made 3 of 13 focused crypto/stream tests fail; corrected source restored. Full green 491/0 preceded this simulation; repository verified clean afterward.
+- Chat files match pre-first-draft base exactly. Version/build files, Worker and call implementation unchanged from base. Owner must still verify actual calls and fresh two-phone Status flows; missing-key waiting UI is not a claim that a lost key was recovered.
