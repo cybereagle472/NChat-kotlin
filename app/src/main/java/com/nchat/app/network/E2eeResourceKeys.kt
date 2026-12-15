@@ -120,23 +120,28 @@ object E2eeResourceKeys {
         key: ByteArray,
         clientIdPrefix: String,
         resourceId: String
-    ): List<GroupKey> {
-        if (recipients.isEmpty()) return emptyList()
+    ): Pair<List<GroupKey>, List<String>> {
+        if (recipients.isEmpty()) return emptyList<GroupKey>() to emptyList()
         val messaging = ServiceLocator.endToEnd.messaging()
         // SealedMessaging interface does not expose raw seal; E2eeClient does.
-        val client = messaging as? E2eeClient ?: return emptyList()
-        val body = encodeBase64(key) ?: return emptyList()
+        val client = messaging as? E2eeClient ?: return emptyList<GroupKey>() to recipients.distinct()
+        val body = encodeBase64(key) ?: return emptyList<GroupKey>() to recipients.distinct()
         val payload = E2eePayload(payloadType, body)
         val out = mutableListOf<GroupKey>()
+        val failed = mutableListOf<String>()
         for (peerId in recipients.distinct()) {
             try {
                 val clientId = "$clientIdPrefix:$resourceId:$peerId"
                 val sealed = client.seal(peerId, clientId, payload) ?: continue
                 out.add(GroupKey(peerId, sealed.recipientIdentity, sealed.envelope))
             } catch (_: Exception) {
+                // This peer's envelope could not be sealed (a missing session, a key that
+                // changed). Skipping quietly used to leave that viewer with a status it
+                // could never open — the id is reported so the caller can try again later.
+                failed += peerId
             }
         }
-        return out
+        return out to failed
     }
 
     private suspend fun revealEnvelope(
@@ -170,9 +175,17 @@ object E2eeResourceKeys {
 
     // ── Public API ───────────────────────────────────────────────────
 
-    suspend fun distributeStatusKey(statusId: String, key: ByteArray, recipientIds: List<String>) {
-        if (recipientIds.isEmpty()) return
-        val envelopes = sealForRecipients(recipientIds, E2eePayload.STATUS_KEY, key, "status", statusId)
+    /**
+     * Hands the status key to every recipient. Returns the recipient ids that did **not**
+     * get it (a seal that failed, a batch the Worker refused after retries) — empty means
+     * every viewer can open the status. The caller retries the failures later; a quiet
+     * `Unit` here used to turn one failed request into permanent "waiting for the key"
+     * screens for everyone on the list.
+     */
+    suspend fun distributeStatusKey(statusId: String, key: ByteArray, recipientIds: List<String>): List<String> {
+        if (recipientIds.isEmpty()) return emptyList()
+        val (envelopes, sealFailures) = sealForRecipients(recipientIds, E2eePayload.STATUS_KEY, key, "status", statusId)
+        val failed = sealFailures.toMutableList()
         if (envelopes.isNotEmpty()) {
             // The Worker accepts at most 100 envelopes per request. Upserts make
             // each retry idempotent; process every bounded batch so one failed
@@ -194,10 +207,12 @@ object E2eeResourceKeys {
                         "E2eeResourceKeys",
                         "status key hand-off failed for batch ${batchIndex + 1}/${batches.size} after retries: $statusId"
                     )
+                    failed += batch.map { it.recipientId }
                 }
             }
         }
         putStatus(statusId, key)
+        return failed.distinct()
     }
 
     suspend fun fetchStatusKey(statusId: String, ownerId: String): ByteArray? {
@@ -236,7 +251,7 @@ object E2eeResourceKeys {
 
     suspend fun distributePollKey(pollId: String, key: ByteArray, recipientIds: List<String>) {
         if (recipientIds.isEmpty()) return
-        val envelopes = sealForRecipients(recipientIds, E2eePayload.POLL_KEY, key, "poll", pollId)
+        val (envelopes, _) = sealForRecipients(recipientIds, E2eePayload.POLL_KEY, key, "poll", pollId)
         if (envelopes.isNotEmpty()) {
             try { ServiceLocator.api.distributePollKeys(pollId, envelopes) } catch (_: Exception) {}
         }
@@ -260,7 +275,7 @@ object E2eeResourceKeys {
     suspend fun distributeProfileKey(key: ByteArray, recipientIds: List<String>) {
         if (recipientIds.isEmpty()) return
         val myId = ServiceLocator.tokens.userId ?: return
-        val envelopes = sealForRecipients(recipientIds, E2eePayload.PROFILE_KEY, key, "profile", myId)
+        val (envelopes, _) = sealForRecipients(recipientIds, E2eePayload.PROFILE_KEY, key, "profile", myId)
         if (envelopes.isNotEmpty()) {
             try { ServiceLocator.api.distributeProfileKeys(envelopes) } catch (_: Exception) {}
         }
@@ -278,7 +293,7 @@ object E2eeResourceKeys {
     suspend fun distributeSFrameKey(callId: String, key: ByteArray, recipientIds: List<String>, isGroup: Boolean = false) {
         if (recipientIds.isEmpty()) return
         val kind = "sframe_key"
-        val envelopes = sealForRecipients(recipientIds, E2eePayload.SFRAME_KEY, key, "sframe", callId)
+        val (envelopes, _) = sealForRecipients(recipientIds, E2eePayload.SFRAME_KEY, key, "sframe", callId)
         if (envelopes.isNotEmpty()) {
             try {
                 if (isGroup) ServiceLocator.api.distributeGroupCallKeys(callId, kind, envelopes)

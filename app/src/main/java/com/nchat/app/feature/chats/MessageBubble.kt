@@ -572,7 +572,10 @@ fun MessageBubble(
                             DeliveryState.Read -> "Read"
                         },
                         tint = if (message.state == DeliveryState.Read) {
-                            Color(0xFFE0F2FE)
+                            // Seen — NChat's own green, deliberately not WhatsApp's blue:
+                            // the progression is the same (one tick → two → seen), the
+                            // colour of "they read it" is ours.
+                            Color(0xFF22C55E)
                         } else {
                             extra.bubbleMetaOnGradient
                         },

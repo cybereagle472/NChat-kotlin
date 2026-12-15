@@ -265,7 +265,16 @@ fun ConversationScreen(
     var lastStates by remember(chatId) { mutableStateOf<Map<String, DeliveryState>?>(null) }
 
     LaunchedEffect(chatId, messages) {
-        val states = messages.associate { it.id to it.state }
+        /*
+         * Keyed by the id this client gave the send, never by the row's id: the moment the
+         * server accepts a message, the local bubble is replaced by the server's row, whose
+         * row id is different. Keyed by row id, the state the sound waits for — Sending —
+         * was looked up under an id that no longer existed, so the accepted message was
+         * silent: the tick appeared with no sound beside it. `clientMessageId` survives
+         * that swap (the server echoes it), so the transition is still visible.
+         */
+        fun identity(message: Message): String = message.clientMessageId ?: message.id
+        val states = messages.associate { identity(it) to it.state }
         val previous = lastStates
         lastStates = states
         if (previous == null) return@LaunchedEffect
@@ -275,15 +284,18 @@ fun ConversationScreen(
         // older history sliding in behind it.
         val arrived = messages.any { message ->
             !message.isMine &&
-                message.id !in previous &&
+                identity(message) !in previous &&
                 message.timestamp >= openedAt - CLOCK_GRACE_MS
         }
         if (arrived) ChatSounds.incoming()
 
         // Our own message actually leaving: the whoosh belongs to the server accepting it, not to
-        // the finger on the button. A message that never sends never makes the sound.
+        // the finger on the button — it lands on the same update that draws the first tick, and a
+        // message that never sends (state still Sending) never makes the sound.
         val left = messages.any { message ->
-            message.isMine && previous[message.id] == DeliveryState.Sending && message.state != DeliveryState.Sending
+            message.isMine &&
+                previous[identity(message)] == DeliveryState.Sending &&
+                message.state != DeliveryState.Sending
         }
         if (left) ChatSounds.sent()
     }

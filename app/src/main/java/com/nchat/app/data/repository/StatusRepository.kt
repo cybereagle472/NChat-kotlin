@@ -609,19 +609,30 @@ class RemoteStatusRepository(
      */
     private val keyRetryPending = mutableSetOf<String>()
     private val keyRetryCounts = mutableMapOf<String, Int>()
+    /**
+     * The viewer's side of the same reliability: a key that has not arrived yet is
+     * waited for in growing steps — 2.5s, 5s, 10s … up to a minute, eight times over
+     * roughly four minutes — instead of five flat tries in twelve seconds that gave up
+     * while the poster's own retries were still running. Every step ends in a refresh,
+     * and a refresh re-asks for every missing key regardless of this budget.
+     */
     private fun scheduleKeyRetry(missingIds: List<String>) {
         val todo = missingIds.filter { id ->
-            id !in keyRetryPending && (keyRetryCounts[id] ?: 0) < 5
+            id !in keyRetryPending && (keyRetryCounts[id] ?: 0) < 8
         }
         if (todo.isEmpty()) return
-        todo.forEach {
-            keyRetryCounts[it] = (keyRetryCounts[it] ?: 0) + 1
-            keyRetryPending += it
-        }
-        scope.launch {
-            kotlinx.coroutines.delay(2_500)
-            todo.forEach { keyRetryPending -= it }
-            refresh()
+        // One refresh per delay step, not one per missing status.
+        todo.groupBy { id ->
+            keyRetryCounts[id] = (keyRetryCounts[id] ?: 0) + 1
+            keyRetryPending += id
+            keyRetryCounts[id] ?: 1
+        }.forEach { (attempt, ids) ->
+            val pauseMs = (2_500L * (1L shl (attempt - 1).coerceAtMost(6))).coerceAtMost(60_000L)
+            scope.launch {
+                kotlinx.coroutines.delay(pauseMs)
+                ids.forEach { keyRetryPending -= it }
+                refresh()
+            }
         }
     }
 
@@ -713,8 +724,12 @@ class RemoteStatusRepository(
                 // the viewer opens what was just posted with no server round trip,
                 // and a friendless account can still read its own status.
                 runCatching { com.nchat.app.network.E2eeResourceKeys.putStatus(dto.id, e2eeKey) }
-                // The hand-off to friends runs alongside the UI, never in front of it.
-                scope.launch { runCatching { distributeStatusKey(dto.id, e2eeKey, audienceIds, privacy) } }
+                // The audience goes down with the post, so a later repair (new friend,
+                // restarted process) re-offers the key to exactly the right people.
+                rememberAudience(dto.id, privacy, audienceIds)
+                // The hand-off to friends runs alongside the UI, never in front of it —
+                // and the queue behind it keeps trying until every viewer has the key.
+                ensureKeyHandoff(dto.id, e2eeKey, audienceIds, privacy)
             }
             insertOptimistic(dto)
             pendingStatusKeys.remove(cid)
@@ -726,32 +741,165 @@ class RemoteStatusRepository(
         }
     }
 
+    /**
+     * One hand-off attempt of a status key to the current friend graph. `false` means
+     * "not everybody has it yet" (the friend graph still loading, a refused batch, a
+     * seal that failed) — the queue behind [ensureKeyHandoff] tries again with a growing
+     * pause, instead of the old silent give-up that left viewers waiting for 24 hours.
+     */
     private suspend fun distributeStatusKey(
         statusId: String,
         key: ByteArray,
         audienceIds: List<String>,
-        privacy: String = "contacts",
-        attempt: Int = 0
+        privacy: String = "contacts"
+    ): Boolean = try {
+        val allFriends = runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
+        val recipients = when (privacy) {
+            "contacts_except" -> allFriends.filter { it !in audienceIds }
+            "only_share_with" -> audienceIds
+            else -> if (audienceIds.isNotEmpty()) audienceIds else allFriends
+        }
+        if (recipients.isEmpty()) false
+        else com.nchat.app.network.E2eeResourceKeys.distributeStatusKey(statusId, key, recipients).isEmpty()
+    } catch (cancellation: kotlinx.coroutines.CancellationException) {
+        throw cancellation
+    } catch (_: Exception) {
+        false
+    }
+
+    /*
+     * The key hand-off queue — WhatsApp's reliability rule for statuses: a key that has
+     * not reached every viewer is offered again until it has, instead of being fired
+     * once and forgotten. One refused request used to leave every friend on a permanent
+     * "Waiting for this status's encryption key…" screen for the rest of the 24 hours.
+     *
+     * In-memory on purpose: the keys themselves are persisted by [E2eeResourceKeys], so
+     * a restarted process heals every status still on screen through [healActiveStatusKeys]
+     * instead of needing this queue to survive.
+     */
+    private class KeyHandoff(
+        val statusId: String,
+        val key: ByteArray,
+        val audienceIds: List<String>,
+        val privacy: String
     ) {
-        try {
-            val allFriends = runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
-            val recipients = when (privacy) {
-                "contacts_except" -> allFriends.filter { it !in audienceIds }
-                "only_share_with" -> audienceIds
-                else -> if (audienceIds.isNotEmpty()) audienceIds else allFriends
-            }
-            if (recipients.isEmpty()) {
-                // The friend graph can still be loading right after a cold start.
-                // Giving up here meant the key was never handed out and every
-                // viewer stayed blank forever — try again a few times instead.
-                if (attempt < 3) {
-                    kotlinx.coroutines.delay(8_000L)
-                    distributeStatusKey(statusId, key, audienceIds, privacy, attempt + 1)
+        @Volatile var attempts = 0
+        @Volatile var dueAt = 0L
+        @Volatile var running = false
+    }
+
+    private val keyHandoffs = java.util.concurrent.ConcurrentHashMap<String, KeyHandoff>()
+    /** Statuses whose key reached every recipient in this process; a friend change clears it. */
+    private val handoffComplete = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Offers the key now; from a failure on, [runKeyHandoff] reschedules itself. */
+    private fun ensureKeyHandoff(statusId: String, key: ByteArray, audienceIds: List<String>, privacy: String) {
+        if (statusId.isBlank() || handoffComplete.contains(statusId)) return
+        val handoff = keyHandoffs.computeIfAbsent(statusId) { KeyHandoff(statusId, key, audienceIds, privacy) }
+        runKeyHandoff(handoff)
+    }
+
+    private fun runKeyHandoff(handoff: KeyHandoff) {
+        val now = System.currentTimeMillis()
+        if (handoff.running || handoff.dueAt > now) return
+        if (handoff.attempts >= HANDOFF_MAX_ATTEMPTS) {
+            keyHandoffs.remove(handoff.statusId)
+            return
+        }
+        handoff.running = true
+        scope.launch {
+            try {
+                if (distributeStatusKey(handoff.statusId, handoff.key, handoff.audienceIds, handoff.privacy)) {
+                    handoffComplete += handoff.statusId
+                    keyHandoffs.remove(handoff.statusId)
+                } else {
+                    scheduleHandoffRetry(handoff)
                 }
-                return
+            } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                scheduleHandoffRetry(handoff)
+            } finally {
+                handoff.running = false
             }
-            com.nchat.app.network.E2eeResourceKeys.distributeStatusKey(statusId, key, recipients)
-        } catch (_: Exception) {}
+        }
+    }
+
+    private fun scheduleHandoffRetry(handoff: KeyHandoff) {
+        handoff.attempts += 1
+        if (handoff.attempts >= HANDOFF_MAX_ATTEMPTS) {
+            keyHandoffs.remove(handoff.statusId)
+            return
+        }
+        // 5s, 10s, 20s … capped at 5 minutes: fast enough to beat a viewer opening the
+        // status, slow enough that a dead network never turns into a request storm.
+        val pauseMs = (5_000L * (1L shl (handoff.attempts - 1).coerceAtMost(6))).coerceAtMost(300_000L)
+        handoff.dueAt = System.currentTimeMillis() + pauseMs
+        scope.launch {
+            kotlinx.coroutines.delay(pauseMs)
+            runKeyHandoff(handoff)
+        }
+    }
+
+    /** The audience written down at post time — the only source that keeps a restricted status restricted. */
+    private fun rememberAudience(statusId: String, privacy: String, audienceIds: List<String>) {
+        runCatching {
+            audiencePrefs().edit()
+                .putString(statusId, "$privacy\n${audienceIds.joinToString(",")}")
+                .apply()
+        }
+    }
+
+    private fun recallAudience(statusId: String): Pair<String, List<String>>? {
+        val raw = runCatching { audiencePrefs().getString(statusId, null) }.getOrNull() ?: return null
+        val lines = raw.split('\n', limit = 2)
+        val privacy = lines.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return null
+        val ids = lines.getOrNull(1)?.split(',')?.filter { it.isNotBlank() }.orEmpty()
+        return privacy to ids
+    }
+
+    private fun audiencePrefs() =
+        context.getSharedPreferences("nchat_status_handoffs", android.content.Context.MODE_PRIVATE)
+
+    /**
+     * Re-offers the keys of every status still on screen. Called when the friend graph
+     * changes — the first load included: a process started after a friend was added (or
+     * after a hand-off died with the last process) must repair both. Upserts on the
+     * Worker make a repeated offer idempotent.
+     */
+    private fun healActiveStatusKeys() {
+        val now = System.currentTimeMillis()
+        _statuses.value
+            .filter { it.isMine && (it.expiresAt == 0L || it.expiresAt > now) }
+            .forEach { status ->
+                val key = com.nchat.app.network.E2eeResourceKeys.getStatus(status.id) ?: return@forEach
+                val (privacy, audience) = recallAudience(status.id) ?: return@forEach
+                ensureKeyHandoff(status.id, key, audience, privacy)
+            }
+    }
+
+    /**
+     * WhatsApp's rule: whoever the status was for can open it, whenever they became a
+     * friend. A changed friend set clears the "already offered" marks — a new friend
+     * needs the keys of the statuses still alive, and re-offering to old friends is a
+     * harmless upsert.
+     */
+    private fun observeFriendGraph() {
+        scope.launch {
+            var known: Set<String>? = null
+            com.nchat.app.data.ServiceLocator.friendRepository.friends.collect { list ->
+                val ids = list.mapTo(mutableSetOf()) { it.id }
+                val previous = known
+                known = ids
+                if (previous == null) {
+                    healActiveStatusKeys()
+                } else if (ids != previous) {
+                    handoffComplete.clear()
+                    keyHandoffs.clear()
+                    healActiveStatusKeys()
+                }
+            }
+        }
     }
 
     override fun createMedia(
@@ -950,7 +1098,8 @@ class RemoteStatusRepository(
             // The author's own copy of the key first — then the hand-off to
             // friends alongside the UI, never in front of the next pick.
             runCatching { com.nchat.app.network.E2eeResourceKeys.putStatus(created.id, e2eeKey) }
-            scope.launch { runCatching { distributeStatusKey(created.id, e2eeKey, audienceIds, privacy) } }
+            rememberAudience(created.id, privacy, audienceIds)
+            ensureKeyHandoff(created.id, e2eeKey, audienceIds, privacy)
         }
         pendingStatusKeys.remove(cid)
         return created
@@ -1280,9 +1429,12 @@ class RemoteStatusRepository(
         observeStatusEvents()
         observeSocketConnection()
         observeSignOut()
+        observeFriendGraph()
         refresh()
     }
 
     private companion object {
+        /** Enough attempts to ride out a bad network minute; a restart heals the rest. */
+        const val HANDOFF_MAX_ATTEMPTS = 15
     }
 }

@@ -3679,6 +3679,11 @@ class RemoteChatRepository(
         }
         return Message(
             id = id,
+            // The id this client gave the send. The server echoes it, and it is the ONLY
+            // identity that survives the local-bubble → server-row swap at ack time — the
+            // open conversation judges "the send was accepted" (and plays the sent sound
+            // with the first tick) by it.
+            clientMessageId = clientMessageId,
             chatId = chatId,
             authorId = senderId,
             authorName = if (mine) myName else nameOf(senderId),
