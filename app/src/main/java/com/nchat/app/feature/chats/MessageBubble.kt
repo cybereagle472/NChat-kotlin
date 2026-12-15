@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LocationOn
@@ -558,29 +557,48 @@ fun MessageBubble(
                             .clickable(onClick = onRetrySend)
                     )
                 } else if (mine) {
-                    Icon(
-                        imageVector = when (message.state) {
-                            DeliveryState.Sending -> Icons.Rounded.Schedule
-                            DeliveryState.Sent -> Icons.Rounded.Check
-                            DeliveryState.Delivered -> Icons.Rounded.DoneAll
-                            DeliveryState.Read -> Icons.Rounded.DoneAll
-                        },
-                        contentDescription = when (message.state) {
-                            DeliveryState.Sending -> "Sending"
-                            DeliveryState.Sent -> "Sent"
-                            DeliveryState.Delivered -> "Delivered"
-                            DeliveryState.Read -> "Read"
-                        },
-                        tint = if (message.state == DeliveryState.Read) {
-                            // Seen — NChat's own green, deliberately not WhatsApp's blue:
-                            // the progression is the same (one tick → two → seen), the
-                            // colour of "they read it" is ours.
-                            Color(0xFF22C55E)
-                        } else {
-                            extra.bubbleMetaOnGradient
-                        },
-                        modifier = Modifier.size(13.dp)
-                    )
+                    // NChat's own mark instead of WhatsApp's ticks: a clock while it is
+                    // still sending, one star once our server has it, a second star when
+                    // their device confirms receipt, and both stars green the moment they
+                    // open the chat.
+                    val seen = message.state == DeliveryState.Read
+                    val doubleMark = message.state == DeliveryState.Delivered || seen
+                    val markTint = if (seen) {
+                        // Seen — NChat's own green, deliberately not WhatsApp's blue:
+                        // the progression is the same (one star → two → seen), the
+                        // colour of "they read it" is ours.
+                        Color(0xFF22C55E)
+                    } else {
+                        extra.bubbleMetaOnGradient
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (message.state == DeliveryState.Sending) {
+                                Icons.Rounded.Schedule
+                            } else {
+                                Icons.Rounded.Star
+                            },
+                            contentDescription = when {
+                                seen -> "Seen"
+                                message.state == DeliveryState.Sending -> "Sending"
+                                doubleMark -> "Delivered"
+                                else -> "Sent"
+                            },
+                            tint = markTint,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        if (doubleMark) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = markTint,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
