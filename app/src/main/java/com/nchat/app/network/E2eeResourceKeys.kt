@@ -17,6 +17,14 @@ import java.io.File
  */
 object E2eeResourceKeys {
 
+    // Which stage the status-key hand-off actually stopped at. Plain volatile
+    // strings: the waiting screens poll them and print them, so a screenshot of
+    // the error names the broken step (no key on the server / will not open /
+    // cannot reach the server / delivery to friends pending) instead of leaving
+    // everyone to guess (owner request, 2026-12-16).
+    @Volatile var lastStatusKeyNote: String = ""
+    @Volatile var lastHandoffNote: String = ""
+
     // Cache of decrypted symmetric keys (statusId -> 32B, pollId -> 32B, etc.)
     // Also persisted encrypted with localSeal to survive restarts.
     private val statusCache = mutableMapOf<String, ByteArray>()
@@ -225,14 +233,39 @@ object E2eeResourceKeys {
             }
         }
         putStatus(statusId, key)
-        return failed.distinct()
+        val stillMissing = failed.distinct()
+        lastHandoffNote = if (stillMissing.isEmpty()) {
+            "sent to all ${recipientIds.size} friend(s)"
+        } else {
+            "not yet for ${stillMissing.size} of ${recipientIds.size} — retrying"
+        }
+        return stillMissing
     }
 
     suspend fun fetchStatusKey(statusId: String, ownerId: String): ByteArray? {
-        getStatus(statusId)?.let { return it }
-        val dto = try { ServiceLocator.api.fetchStatusKey(statusId) } catch (_: Exception) { null } ?: return null
-        val key = revealEnvelope(ownerId, statusId, dto.envelope) ?: return null
+        getStatus(statusId)?.let { lastStatusKeyNote = "key already on this phone"; return it }
+        val dto = try {
+            ServiceLocator.api.fetchStatusKey(statusId)
+        } catch (e: ApiException) {
+            lastStatusKeyNote = if (e.status == 404) {
+                "the server has no key for this phone yet"
+            } else {
+                "server error ${e.status}"
+            }
+            return null
+        } catch (_: Exception) {
+            lastStatusKeyNote = "cannot reach the server"
+            return null
+        } ?: run {
+            lastStatusKeyNote = "the server has no key for this phone yet"
+            return null
+        }
+        val key = revealEnvelope(ownerId, statusId, dto.envelope) ?: run {
+            lastStatusKeyNote = "the key arrived but would not open"
+            return null
+        }
         putStatus(statusId, key)
+        lastStatusKeyNote = "key opened"
         return key
     }
 
@@ -257,9 +290,13 @@ object E2eeResourceKeys {
                     }
                 }
             }
+            lastStatusKeyNote = if (opened > 0) "keys arrived and opened" else "the server has no keys for this phone yet"
             opened
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (_: Exception) { 0 }
+        catch (_: Exception) {
+            lastStatusKeyNote = "cannot reach the server"
+            0
+        }
     }
 
     suspend fun distributePollKey(pollId: String, key: ByteArray, recipientIds: List<String>) {

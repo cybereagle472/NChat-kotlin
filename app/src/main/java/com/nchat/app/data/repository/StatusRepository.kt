@@ -813,6 +813,7 @@ class RemoteStatusRepository(
     private fun ensureKeyHandoff(statusId: String, key: ByteArray, audienceIds: List<String>, privacy: String) {
         if (statusId.isBlank() || handoffComplete.contains(statusId)) return
         val handoff = keyHandoffs.computeIfAbsent(statusId) { KeyHandoff(statusId, key, audienceIds, privacy) }
+        com.nchat.app.network.E2eeResourceKeys.lastHandoffNote = "offering the key to friends…"
         runKeyHandoff(handoff)
     }
 
@@ -821,6 +822,8 @@ class RemoteStatusRepository(
         if (handoff.running || handoff.dueAt > now) return
         if (handoff.attempts >= HANDOFF_MAX_ATTEMPTS) {
             keyHandoffs.remove(handoff.statusId)
+            com.nchat.app.network.E2eeResourceKeys.lastHandoffNote =
+                "paused after $HANDOFF_MAX_ATTEMPTS tries — the next refresh or reconnect tries again"
             return
         }
         handoff.running = true
@@ -829,6 +832,7 @@ class RemoteStatusRepository(
                 if (distributeStatusKey(handoff.statusId, handoff.key, handoff.audienceIds, handoff.privacy)) {
                     handoffComplete += handoff.statusId
                     keyHandoffs.remove(handoff.statusId)
+                    com.nchat.app.network.E2eeResourceKeys.lastHandoffNote = "delivered to everyone"
                 } else {
                     scheduleHandoffRetry(handoff)
                 }
@@ -846,12 +850,16 @@ class RemoteStatusRepository(
         handoff.attempts += 1
         if (handoff.attempts >= HANDOFF_MAX_ATTEMPTS) {
             keyHandoffs.remove(handoff.statusId)
+            com.nchat.app.network.E2eeResourceKeys.lastHandoffNote =
+                "paused after $HANDOFF_MAX_ATTEMPTS tries — the next refresh or reconnect tries again"
             return
         }
         // 5s, 10s, 20s … capped at 5 minutes: fast enough to beat a viewer opening the
         // status, slow enough that a dead network never turns into a request storm.
         val pauseMs = (5_000L * (1L shl (handoff.attempts - 1).coerceAtMost(6))).coerceAtMost(300_000L)
         handoff.dueAt = System.currentTimeMillis() + pauseMs
+        com.nchat.app.network.E2eeResourceKeys.lastHandoffNote =
+            "retry ${handoff.attempts} of $HANDOFF_MAX_ATTEMPTS in ${pauseMs / 1_000}s"
         scope.launch {
             kotlinx.coroutines.delay(pauseMs)
             runKeyHandoff(handoff)

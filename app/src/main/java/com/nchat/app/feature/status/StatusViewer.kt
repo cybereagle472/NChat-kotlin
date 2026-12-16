@@ -329,8 +329,12 @@ fun StatusViewer(
         // the player both respect `paused`) and releasing continues it — WhatsApp's
         // gesture, without a control drawn over the content.
 
-        val caption = (if (current.keyPending && !isPhoto && !isVideo)
-            "Waiting for this status’s encryption key…" else current.caption).takeIf {
+        val caption = (if (current.keyPending && !isPhoto && !isVideo) {
+            // The stage the fetch is stuck at rides along with the honest wait —
+            // a screenshot of this screen names the broken step by itself.
+            val note = com.nchat.app.network.E2eeResourceKeys.lastStatusKeyNote
+            "Waiting for this status’s encryption key…" + if (note.isNotBlank()) "\n$note" else ""
+        } else current.caption).takeIf {
             it.isNotBlank() && !it.equals("Photo", ignoreCase = true) &&
                 !it.equals("Video", ignoreCase = true)
         }
@@ -359,6 +363,29 @@ fun StatusViewer(
                         vertical = if (isPhoto || isVideo) 84.dp else 0.dp
                     )
             )
+        }
+
+        // On my own status the poster sees how the key hand-off to friends is
+        // going — the other half of the waiting screen's diagnosis.
+        if (current.isMine) {
+            var handoffNote by remember(current.id) { mutableStateOf("") }
+            LaunchedEffect(current.id) {
+                while (true) {
+                    handoffNote = com.nchat.app.network.E2eeResourceKeys.lastHandoffNote
+                    delay(1_500)
+                }
+            }
+            if (handoffNote.isNotBlank()) {
+                Text(
+                    text = "Key delivery: $handoffNote",
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 56.dp)
+                )
+            }
         }
 
         // Who saw *this* update of mine — per segment, the way WhatsApp shows it.
@@ -599,6 +626,9 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
     // loader, which could only feed it ciphertext to fail on.
     var keyPending by remember(statusId) { mutableStateOf(false) }
     var keyAttempt by remember(statusId) { mutableStateOf(0) }
+    // Which stage the wait is stuck at — polled from the key layer so the
+    // waiting screen itself names the broken step (screenshot = diagnosis).
+    var keyNote by remember(statusId) { mutableStateOf("") }
     var localImage by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(statusId, ownerId, url, keyAttempt) {
@@ -621,9 +651,11 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
             }
             delay(1_200)
             waited += 1_200
+            keyNote = com.nchat.app.network.E2eeResourceKeys.lastStatusKeyNote
             key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             if (key == null && waited % 6_000 == 0) {
                 key = runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+                keyNote = com.nchat.app.network.E2eeResourceKeys.lastStatusKeyNote
             }
         }
         keyPending = false
@@ -661,6 +693,14 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 14.sp
                     )
+                    if (keyNote.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = keyNote,
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 12.sp
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     TextButton(onClick = { keyAttempt++ }) { Text("Retry") }
                 }
@@ -806,6 +846,8 @@ private fun StatusVideo(
     var statusKey by remember(statusId) { mutableStateOf<ByteArray?>(null) }
     var localFile by remember(statusId) { mutableStateOf<java.io.File?>(null) }
     var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    // The stage the key wait is stuck at, shown under the spinner.
+    var keyNote by remember(statusId) { mutableStateOf("") }
     LaunchedEffect(statusId, ownerId, url) {
         var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
@@ -815,6 +857,7 @@ private fun StatusVideo(
         while (key == null && expectKey && waited < STATUS_KEY_WAIT_MS) {
             delay(1_200)
             waited += 1_200
+            keyNote = com.nchat.app.network.E2eeResourceKeys.lastStatusKeyNote
             key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             // Check the local hand-off frequently, but do not issue a network
             // key fetch on every tick while the viewer is waiting to start.
@@ -822,6 +865,7 @@ private fun StatusVideo(
                 key = runCatching {
                     com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId)
                 }.getOrNull()
+                keyNote = com.nchat.app.network.E2eeResourceKeys.lastStatusKeyNote
             }
         }
         hasKey = key != null
@@ -998,7 +1042,17 @@ private fun StatusVideo(
         // out the key hand-off), or once it is playing but not yet ready with
         // no poster to show.
         if (!failed && ((!ready && (hasKey || thumbnailUrl.isNullOrBlank())) || !resolved)) {
-            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                if (!resolved && expectKey && !hasKey && keyNote.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = keyNote,
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 12.sp
+                    )
+                }
+            }
         }
     }
 }
