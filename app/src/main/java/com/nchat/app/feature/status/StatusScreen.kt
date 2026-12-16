@@ -101,6 +101,7 @@ import com.nchat.app.data.repository.StatusPost
 import com.nchat.app.ui.components.NcHeaderAction
 import com.nchat.app.ui.components.NcTabHeader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -167,7 +168,20 @@ fun StatusScreen(
         onViewingChange(isViewing)
         // Fresh rows fold into the open run through the statuses effect below —
         // a status whose key or payload arrived late fills in within a second.
-        if (isViewing) onRefresh()
+        if (isViewing) {
+            onRefresh()
+            // A delete that misses this phone's socket must still land while the
+            // run is open: re-read every 20 seconds, and the reconcile above
+            // closes the viewer the moment the row disappears from the feed.
+            while (true) {
+                delay(20_000)
+                onRefresh()
+            }
+        } else {
+            // Entering the tab and closing a run both re-read: a status deleted
+            // on another phone must not sit in the list until the next reconnect.
+            onRefresh()
+        }
     }
     DisposableEffect(Unit) { onDispose { onViewingChange(false) } }
     // The compose speed-dial FAB — the one entry point for posting, now that

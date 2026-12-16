@@ -832,6 +832,7 @@ class RemoteStatusRepository(
                 if (distributeStatusKey(handoff.statusId, handoff.key, handoff.audienceIds, handoff.privacy)) {
                     handoffComplete += handoff.statusId
                     keyHandoffs.remove(handoff.statusId)
+                    com.nchat.app.network.E2eeResourceKeys.lastHandoffDetail = ""
                     com.nchat.app.network.E2eeResourceKeys.lastHandoffNote = "delivered to everyone"
                 } else {
                     scheduleHandoffRetry(handoff)
@@ -858,8 +859,12 @@ class RemoteStatusRepository(
         // status, slow enough that a dead network never turns into a request storm.
         val pauseMs = (5_000L * (1L shl (handoff.attempts - 1).coerceAtMost(6))).coerceAtMost(300_000L)
         handoff.dueAt = System.currentTimeMillis() + pauseMs
+        // The failure's reason rides with the countdown — one line on the own
+        // status names both what failed and when the next try happens.
+        val detail = com.nchat.app.network.E2eeResourceKeys.lastHandoffDetail
         com.nchat.app.network.E2eeResourceKeys.lastHandoffNote =
-            "retry ${handoff.attempts} of $HANDOFF_MAX_ATTEMPTS in ${pauseMs / 1_000}s"
+            (if (detail.isNotBlank()) "$detail · " else "") +
+                "retry ${handoff.attempts} of $HANDOFF_MAX_ATTEMPTS in ${pauseMs / 1_000}s"
         scope.launch {
             kotlinx.coroutines.delay(pauseMs)
             runKeyHandoff(handoff)

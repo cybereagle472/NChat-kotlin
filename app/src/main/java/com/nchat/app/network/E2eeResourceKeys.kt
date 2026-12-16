@@ -24,6 +24,10 @@ object E2eeResourceKeys {
     // everyone to guess (owner request, 2026-12-16).
     @Volatile var lastStatusKeyNote: String = ""
     @Volatile var lastHandoffNote: String = ""
+    /** Why the last hand-off attempt failed, in the poster's own words — kept apart
+     *  from the retry countdown so both show together on the own-status line. */
+    @Volatile var lastHandoffDetail: String = ""
+    @Volatile var lastSealError: String? = null
 
     // Cache of decrypted symmetric keys (statusId -> 32B, pollId -> 32B, etc.)
     // Also persisted encrypted with localSeal to survive restarts.
@@ -143,18 +147,20 @@ object E2eeResourceKeys {
                 val sealed = client.seal(peerId, clientId, payload)
                 if (sealed == null) {
                     // No envelope could be sealed for this peer (no usable session yet).
-                    // Dropping them here quietly used to report a hand-off that never
+                    // Dropping them quietly used to report a hand-off that never
                     // happened as a success — the viewer waited on a key that was never
                     // sent. They are reported so the caller retries.
                     failed += peerId
+                    lastSealError = "no usable session with a friend"
                     continue
                 }
                 out.add(GroupKey(peerId, sealed.recipientIdentity, sealed.envelope))
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // This peer's envelope could not be sealed (a missing session, a key that
                 // changed). Skipping quietly used to leave that viewer with a status it
                 // could never open — the id is reported so the caller can try again later.
                 failed += peerId
+                lastSealError = e.message?.take(70) ?: e::class.java.simpleName
             }
         }
         return out to failed
@@ -202,6 +208,10 @@ object E2eeResourceKeys {
         if (recipientIds.isEmpty()) return emptyList()
         val (envelopes, sealFailures) = sealForRecipients(recipientIds, E2eePayload.STATUS_KEY, key, "status", statusId)
         val failed = sealFailures.toMutableList()
+        var skippedTotal = 0
+        var firstHttp: Int? = null
+        var anyNetwork = false
+        var anyUpload = false
         if (envelopes.isNotEmpty()) {
             // The Worker accepts at most 100 envelopes per request. Upserts make
             // each retry idempotent; process every bounded batch so one failed
@@ -215,15 +225,21 @@ object E2eeResourceKeys {
                         skipped = ServiceLocator.api.distributeStatusKeys(statusId, batch)
                         delivered = true
                         break
+                    } catch (e: ApiException) {
+                        if (firstHttp == null) firstHttp = e.status
+                        if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
                     } catch (_: Exception) {
+                        anyNetwork = true
                         if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
                     }
                 }
+                skippedTotal += skipped
                 if (!delivered || skipped > 0) {
                     // A Worker refusal (policy or a rotated identity) counts as not
                     // delivered: the refused viewers would otherwise wait on a key that
                     // was never stored for them. Upserts make the retry harmless for the
                     // recipients who did get theirs.
+                    if (!delivered && firstHttp == null && !anyNetwork) anyUpload = true
                     android.util.Log.w(
                         "E2eeResourceKeys",
                         "status key hand-off incomplete for batch ${batchIndex + 1}/${batches.size}: $statusId (delivered=$delivered skipped=$skipped)"
@@ -234,8 +250,22 @@ object E2eeResourceKeys {
         }
         putStatus(statusId, key)
         val stillMissing = failed.distinct()
+        // The reason, in plain words: this line sits next to the retry countdown
+        // on the owner's own status, so one screenshot names the failing stage.
+        val detail = buildList {
+            if (sealFailures.isNotEmpty()) {
+                add("could not seal for ${sealFailures.size}: ${lastSealError ?: "no usable session"}")
+            }
+            if (skippedTotal > 0) add("server skipped $skippedTotal (identity or privacy)")
+            firstHttp?.let { add("server refused with HTTP $it") }
+            if (anyNetwork) add("cannot reach the server")
+            if (anyUpload) add("upload failed after retries")
+        }.joinToString(" · ")
+        lastHandoffDetail = detail
         lastHandoffNote = if (stillMissing.isEmpty()) {
             "sent to all ${recipientIds.size} friend(s)"
+        } else if (detail.isNotBlank()) {
+            "$detail — retrying"
         } else {
             "not yet for ${stillMissing.size} of ${recipientIds.size} — retrying"
         }
