@@ -947,6 +947,18 @@ private fun StatusVideo(
         }
     }
 
+    // A player that never reaches its first frame must not spin forever: after thirty
+    // seconds the clip fails honestly (toast and move on) instead of a loader that
+    // never stops — a stalled range fetch is the usual cause.
+    LaunchedEffect(player) {
+        val view = player ?: return@LaunchedEffect
+        delay(30_000)
+        if (player === view && !ready && !failed) {
+            failed = true
+            failedCallback.value.invoke()
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         // The poster's thumbnail fills the screen until the first frames arrive — the opened
         // one when this status is sealed, the remote one for an older plaintext status.

@@ -132,7 +132,15 @@ object E2eeResourceKeys {
         for (peerId in recipients.distinct()) {
             try {
                 val clientId = "$clientIdPrefix:$resourceId:$peerId"
-                val sealed = client.seal(peerId, clientId, payload) ?: continue
+                val sealed = client.seal(peerId, clientId, payload)
+                if (sealed == null) {
+                    // No envelope could be sealed for this peer (no usable session yet).
+                    // Dropping them here quietly used to report a hand-off that never
+                    // happened as a success — the viewer waited on a key that was never
+                    // sent. They are reported so the caller retries.
+                    failed += peerId
+                    continue
+                }
                 out.add(GroupKey(peerId, sealed.recipientIdentity, sealed.envelope))
             } catch (_: Exception) {
                 // This peer's envelope could not be sealed (a missing session, a key that
@@ -193,19 +201,24 @@ object E2eeResourceKeys {
             val batches = statusKeyEnvelopeBatches(envelopes)
             for ((batchIndex, batch) in batches.withIndex()) {
                 var delivered = false
+                var skipped = 0
                 for (attempt in 0 until 3) {
                     try {
-                        ServiceLocator.api.distributeStatusKeys(statusId, batch)
+                        skipped = ServiceLocator.api.distributeStatusKeys(statusId, batch)
                         delivered = true
                         break
                     } catch (_: Exception) {
                         if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
                     }
                 }
-                if (!delivered) {
+                if (!delivered || skipped > 0) {
+                    // A Worker refusal (policy or a rotated identity) counts as not
+                    // delivered: the refused viewers would otherwise wait on a key that
+                    // was never stored for them. Upserts make the retry harmless for the
+                    // recipients who did get theirs.
                     android.util.Log.w(
                         "E2eeResourceKeys",
-                        "status key hand-off failed for batch ${batchIndex + 1}/${batches.size} after retries: $statusId"
+                        "status key hand-off incomplete for batch ${batchIndex + 1}/${batches.size}: $statusId (delivered=$delivered skipped=$skipped)"
                     )
                     failed += batch.map { it.recipientId }
                 }

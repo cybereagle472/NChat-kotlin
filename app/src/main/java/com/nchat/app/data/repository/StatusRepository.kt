@@ -289,6 +289,12 @@ class RemoteStatusRepository(
                     // A handshake can beat token/key synchronization after an outage.
                     // Bounded catch-up; cancelled on the next disconnect, never idle polling.
                     refresh()
+                    // Coming online is also the poster's repair window: any key hand-off
+                    // that failed, was refused, or died with the last process is re-offered
+                    // now — this is what makes a status posted around an outage readable
+                    // the moment both phones are back, instead of only when the very
+                    // first attempt happened to succeed.
+                    runCatching { healActiveStatusKeys() }
                     kotlinx.coroutines.delay(2_500)
                     refresh()
                 }
@@ -464,6 +470,11 @@ class RemoteStatusRepository(
                 val liveIds = (_statuses.value + _mutedFeed.value).map { it.id }.toSet()
                 keyRetryCounts.keys.retainAll(liveIds)
                 scheduleKeyRetry((decryptedMine + decryptedFeed + decryptedMuted).filter { it.keyMissing }.map { it.update.id })
+                // Every refresh is also a repair pass for this account's own hand-offs:
+                // a friend who cannot open a status is one envelope short, and the queue
+                // that re-sends it lives on this phone. Cheap (local checks) and
+                // idempotent (the Worker upserts).
+                runCatching { healActiveStatusKeys() }
                 // Warm the viewers dialog for my own updates — the eye opens instantly.
                 prefetchViewers()
             }
@@ -586,7 +597,13 @@ class RemoteStatusRepository(
         val payload = e2eePayload?.let { enc ->
             val key = com.nchat.app.network.E2eeResourceKeys.getStatus(id)
                 ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(id, userId) }.getOrNull()
-            key?.let { com.nchat.app.network.E2eeStatus.decrypt(it, enc) }
+            if (key == null) return@let null
+            com.nchat.app.network.E2eeStatus.decrypt(key, enc) ?: run {
+                // The key reached this phone but the bytes will not open: another
+                // fetch cannot fix that, and the log names the status to inspect.
+                android.util.Log.w("StatusRepository", "status key present but payload will not open: $id")
+                null
+            }
         }
         val keyMissing = e2eePayload != null && payload == null
         val dtoForModel = if (payload != null) copy(

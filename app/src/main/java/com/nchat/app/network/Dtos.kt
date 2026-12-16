@@ -543,6 +543,9 @@ data class EnvelopeDto(
 data class StatusKeysEnvelope(val keys: List<StatusKeyDto> = emptyList())
 @Serializable
 data class StatusKeyDto(@SerialName("status_id") val statusId: String = "", val envelope: String = "")
+/** The Worker's answer to a hand-off: how many recipients it refused (policy or identity). */
+@Serializable
+data class StatusKeysDistributed(val success: Boolean = false, val skipped: Int = 0)
 @Serializable
 data class CallKeysEnvelope(val keys: List<CallKeyDto> = emptyList())
 @Serializable
