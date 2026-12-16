@@ -220,18 +220,7 @@ object E2eeResourceKeys {
         // friend's account has none" is the whole fix on the seal side.
         var ownKeysNote: String? = null
         if (sealFailures.isNotEmpty()) {
-            ownKeysNote = try {
-                ServiceLocator.api.keyStatus()
-                "this phone's keys are registered"
-            } catch (e: ApiException) {
-                if (e.status == 404 || e.status == NChatApi.KEYS_NOT_SET_UP) {
-                    "THIS PHONE HAS NO KEYS ON THE SERVER"
-                } else {
-                    "key status check failed (HTTP ${e.status})"
-                }
-            } catch (_: Exception) {
-                "key status check unreachable"
-            }
+            ownKeysNote = ownKeysVerdict()
         }
         if (envelopes.isNotEmpty()) {
             // The Worker accepts at most 100 envelopes per request. Upserts make
@@ -297,6 +286,25 @@ object E2eeResourceKeys {
         return stillMissing
     }
 
+    /**
+     * What the server says about THIS phone's own keys. The waiting screens
+     * print it next to "no key for this phone yet": a viewer that never
+     * uploaded its own keys can never be sealed for, which is a different fix
+     * than a poster whose hand-off has not landed.
+     */
+    private suspend fun ownKeysVerdict(): String = try {
+        ServiceLocator.api.keyStatus()
+        "this phone's keys are registered"
+    } catch (e: ApiException) {
+        if (e.status == 404 || e.status == NChatApi.KEYS_NOT_SET_UP) {
+            "THIS PHONE HAS NO KEYS ON THE SERVER"
+        } else {
+            "key status check failed (HTTP ${e.status})"
+        }
+    } catch (_: Exception) {
+        "key status check unreachable"
+    }
+
     suspend fun fetchStatusKey(statusId: String, ownerId: String): ByteArray? {
         getStatus(statusId)?.let { lastStatusKeyNote = "key already on this phone"; return it }
         val dto = try {
@@ -305,17 +313,23 @@ object E2eeResourceKeys {
             // The server's own words decide the diagnosis: "No key for this
             // status" means the poster's hand-off never landed, while
             // "Request failed (404)" means this worker has no such route at all.
-            lastStatusKeyNote = if (e.status == 404) {
+            val base = if (e.status == 404) {
                 "server says: ${e.message}"
             } else {
                 "server error ${e.status}: ${e.message}"
             }
+            lastStatusKeyNote = "$base · ${ownKeysVerdict()}"
+            // If this phone has no keys on the server, register them now: the
+            // poster's next retry fetches this phone's bundle and the envelope
+            // can then be sealed for it.
+            ServiceLocator.syncE2eeKeys(force = false)
             return null
         } catch (_: Exception) {
             lastStatusKeyNote = "cannot reach the server"
             return null
         } ?: run {
-            lastStatusKeyNote = "the server has no key for this phone yet"
+            lastStatusKeyNote = "the server has no key for this phone yet · ${ownKeysVerdict()}"
+            ServiceLocator.syncE2eeKeys(force = false)
             return null
         }
         val key = revealEnvelope(ownerId, statusId, dto.envelope) ?: run {
