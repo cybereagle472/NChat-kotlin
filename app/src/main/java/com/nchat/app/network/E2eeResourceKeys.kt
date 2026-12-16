@@ -151,7 +151,9 @@ object E2eeResourceKeys {
                     // happened as a success — the viewer waited on a key that was never
                     // sent. They are reported so the caller retries.
                     failed += peerId
-                    lastSealError = "no usable session with a friend"
+                    // The specific reason (own keys vs the friend's bundle) lives
+                    // in SealDiag, set by the session attempt that just failed.
+                    lastSealError = null
                     continue
                 }
                 out.add(GroupKey(peerId, sealed.recipientIdentity, sealed.envelope))
@@ -210,8 +212,27 @@ object E2eeResourceKeys {
         val failed = sealFailures.toMutableList()
         var skippedTotal = 0
         var firstHttp: Int? = null
+        var firstHttpMsg: String? = null
         var anyNetwork = false
         var anyUpload = false
+        // When a seal failed, ask the server whether THIS phone even has keys:
+        // the difference between "my account never registered keys" and "my
+        // friend's account has none" is the whole fix on the seal side.
+        var ownKeysNote: String? = null
+        if (sealFailures.isNotEmpty()) {
+            ownKeysNote = try {
+                ServiceLocator.api.keyStatus()
+                "this phone's keys are registered"
+            } catch (e: ApiException) {
+                if (e.status == 404 || e.status == NChatApi.KEYS_NOT_SET_UP) {
+                    "THIS PHONE HAS NO KEYS ON THE SERVER"
+                } else {
+                    "key status check failed (HTTP ${e.status})"
+                }
+            } catch (_: Exception) {
+                "key status check unreachable"
+            }
+        }
         if (envelopes.isNotEmpty()) {
             // The Worker accepts at most 100 envelopes per request. Upserts make
             // each retry idempotent; process every bounded batch so one failed
@@ -226,7 +247,10 @@ object E2eeResourceKeys {
                         delivered = true
                         break
                     } catch (e: ApiException) {
-                        if (firstHttp == null) firstHttp = e.status
+                        if (firstHttp == null) {
+                            firstHttp = e.status
+                            firstHttpMsg = e.message
+                        }
                         if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
                     } catch (_: Exception) {
                         anyNetwork = true
@@ -254,10 +278,11 @@ object E2eeResourceKeys {
         // on the owner's own status, so one screenshot names the failing stage.
         val detail = buildList {
             if (sealFailures.isNotEmpty()) {
-                add("could not seal for ${sealFailures.size}: ${lastSealError ?: "no usable session"}")
+                add("could not seal for ${sealFailures.size}: ${lastSealError ?: SealDiag.lastFailure ?: "no usable session"}")
             }
+            ownKeysNote?.let { add(it) }
             if (skippedTotal > 0) add("server skipped $skippedTotal (identity or privacy)")
-            firstHttp?.let { add("server refused with HTTP $it") }
+            firstHttp?.let { add("server refused with HTTP $it${firstHttpMsg?.let { m -> ": $m" } ?: ""}") }
             if (anyNetwork) add("cannot reach the server")
             if (anyUpload) add("upload failed after retries")
         }.joinToString(" · ")
@@ -277,10 +302,13 @@ object E2eeResourceKeys {
         val dto = try {
             ServiceLocator.api.fetchStatusKey(statusId)
         } catch (e: ApiException) {
+            // The server's own words decide the diagnosis: "No key for this
+            // status" means the poster's hand-off never landed, while
+            // "Request failed (404)" means this worker has no such route at all.
             lastStatusKeyNote = if (e.status == 404) {
-                "the server has no key for this phone yet"
+                "server says: ${e.message}"
             } else {
-                "server error ${e.status}"
+                "server error ${e.status}: ${e.message}"
             }
             return null
         } catch (_: Exception) {

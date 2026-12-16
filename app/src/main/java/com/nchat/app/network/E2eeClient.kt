@@ -6,6 +6,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
+ * Why the most recent seal could not start a session with a peer — kept here,
+ * in the pure-crypto file, so the status hand-off's diagnosis line can read it
+ * without dragging the whole network layer into the offline test build.
+ */
+object SealDiag {
+    @Volatile var lastFailure: String? = null
+}
+
+/**
  * End-to-end encryption as the rest of the app uses it. There is always one
  * of these: where sealing is not possible it fails, it is never absent — an
  * absent encryption layer would read as "send it in the clear".
@@ -469,7 +478,13 @@ class E2eeClient(
             identity()
         }
         if (keys == null) {
-            if (batch { recordFor(peerId) } == null) return false
+            if (batch { recordFor(peerId) } == null) {
+                // Named for the status hand-off's diagnosis line: a seal that
+                // fails because THIS phone never got its keys is a different
+                // fix than a friend whose account has none.
+                SealDiag.lastFailure = "this phone's own keys are not ready"
+                return false
+            }
             error(E2eeText.NOT_READY)
         }
         val bundle = fetchBundle(peerId)
@@ -502,7 +517,10 @@ class E2eeClient(
                     true
                 }
                 existing != null -> error(E2eeText.PEER_HAS_NO_KEYS)
-                else -> false
+                else -> {
+                    SealDiag.lastFailure = "this friend's account has no key bundle on the server"
+                    false
+                }
             }
         }
     }
