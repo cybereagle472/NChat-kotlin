@@ -996,8 +996,9 @@ class NChatApi(private val client: ApiClient) {
     }
     suspend fun fetchProfileKey(ownerId: String): EnvelopeDto? = try { decode(client.get("/e2ee/profile-keys/$ownerId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
 
-    suspend fun distributeStatusKeys(statusId: String, keys: List<GroupKey>) {
-        client.post("/e2ee/status-keys", body { put("status_id", statusId); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    suspend fun distributeStatusKeys(statusId: String, keys: List<GroupKey>): StatusKeyDistributeResponse {
+        val raw = client.post("/e2ee/status-keys", body { put("status_id", statusId); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+        return runCatching { decode<StatusKeyDistributeResponse>(raw) }.getOrDefault(StatusKeyDistributeResponse())
     }
     suspend fun fetchStatusKey(statusId: String): EnvelopeDto? = try { decode(client.get("/e2ee/status-keys/$statusId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
     suspend fun fetchStatusKeys(statusIds: List<String>): StatusKeysEnvelope = decode(client.post("/e2ee/status-keys/fetch", body { putJsonArray("status_ids") { statusIds.forEach { add(it) } } }))

@@ -104,10 +104,14 @@ object E2eeResourceKeys {
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
 
-    fun putStatus(statusId: String, key: ByteArray) {
+    fun putStatus(statusId: String, key: ByteArray): Boolean {
+        if (key.size != E2eeStatus.KEY_BYTES) {
+            android.util.Log.w("E2eeResourceKeys", "refusing invalid status key length for $statusId")
+            return false
+        }
         val owner = runCatching { ServiceLocator.tokens.userId }.getOrNull()
         val gen = sessionGeneration.get()
-        if (owner.isNullOrBlank()) return
+        if (owner.isNullOrBlank()) return false
         statusCache[statusId] = key
         val name = "status_$statusId"
         persist(name, key, owner, gen)
@@ -124,6 +128,7 @@ object E2eeResourceKeys {
                 }
             }
         }
+        return isCurrentSession(owner, gen)
     }
 
     fun getStatus(statusId: String): ByteArray? {
@@ -218,33 +223,92 @@ object E2eeResourceKeys {
         resourceId: String
     ): List<GroupKey> = sealForRecipientsWithFailures(recipients, payloadType, key, clientIdPrefix, resourceId).first
 
+    internal fun statusKeyFetchBatches(items: List<Pair<String, String>>): List<List<Pair<String, String>>> =
+        items.distinctBy { it.first }.chunked(MAX_STATUS_KEY_ENVELOPES_PER_REQUEST)
+
+    internal fun validateResourceKey(
+        payload: E2eePayload,
+        expectedType: Int,
+        expectedBytes: Int? = null
+    ): ByteArray? {
+        if (payload.type != expectedType || payload.body.isBlank()) return null
+        val key = decodeBase64(payload.body) ?: return null
+        if (expectedBytes != null && key.size != expectedBytes) return null
+        return key
+    }
+
     private suspend fun revealEnvelope(
         ownerId: String,
         resourceId: String,
-        envelope: String
+        envelope: String,
+        expectedPrefix: String,
+        expectedType: Int,
+        expectedBytes: Int? = null
     ): ByteArray? = withContext(Dispatchers.IO) {
         try {
             val messaging = ServiceLocator.endToEnd.messaging()
-            // clientId we used for sealing was "$prefix:$resourceId:$recipientId"
-            // For reveal we need peerId=ownerId, messageId=resourceId, clientId=prefix:resourceId:me
-            // But our seal used recipient-specific clientId, so reveal must try both
-            // variants: first try the exact clientId, then fallback to resourceId alone.
             val myId = ServiceLocator.tokens.userId ?: return@withContext null
-            val prefixes = listOf("status", "poll", "profile", "sframe")
-            for (prefix in prefixes) {
-                val clientId = "$prefix:$resourceId:$myId"
-                val payload = messaging.reveal(ownerId, resourceId, clientId, false, envelope)
-                if (payload != null && payload.body.isNotBlank()) {
-                    decodeBase64(payload.body)?.let { return@withContext it }
-                }
-                // Also try without prefix
-                val payload2 = messaging.reveal(ownerId, resourceId, resourceId, false, envelope)
-                if (payload2 != null && payload2.body.isNotBlank()) {
-                    decodeBase64(payload2.body)?.let { return@withContext it }
-                }
+            // Match the exact clientId used during sealing so E2eeClient.unreadable
+            // is never poisoned by probing unrelated resource prefixes first.
+            val clientId = "$expectedPrefix:$resourceId:$myId"
+            val payload = messaging.reveal(ownerId, resourceId, clientId, false, envelope)
+            if (payload != null) {
+                val key = validateResourceKey(payload, expectedType, expectedBytes)
+                if (key != null) return@withContext key
+                android.util.Log.w(
+                    "E2eeResourceKeys",
+                    "unexpected $expectedPrefix key payload type=${payload.type} for $resourceId"
+                )
             }
             null
-        } catch (_: Exception) { null }
+        } catch (error: Exception) {
+            android.util.Log.w("E2eeResourceKeys", "failed to reveal $expectedPrefix key for $resourceId", error)
+            null
+        }
+    }
+
+    private suspend fun sendStatusKeyBatches(
+        statusId: String,
+        envelopes: List<GroupKey>,
+        owner: String,
+        gen: Long
+    ): Pair<Set<String>, Set<String>> {
+        val undelivered = mutableSetOf<String>()
+        val identityChanged = mutableSetOf<String>()
+        // The Worker accepts at most 100 envelopes per request. Upserts make
+        // each retry idempotent; process every bounded batch so one failed
+        // request does not prevent later recipients from receiving the key.
+        val batches = statusKeyEnvelopeBatches(envelopes)
+        for ((batchIndex, batch) in batches.withIndex()) {
+            if (!isCurrentSession(owner, gen)) return emptySet<String>() to emptySet()
+            var response: StatusKeyDistributeResponse? = null
+            for (attempt in 0 until 3) {
+                if (!isCurrentSession(owner, gen)) return emptySet<String>() to emptySet()
+                try {
+                    response = ServiceLocator.api.distributeStatusKeys(statusId, batch)
+                    break
+                } catch (_: Exception) {
+                    if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
+                }
+            }
+            if (response == null) {
+                undelivered.addAll(batch.map { it.recipientId })
+                android.util.Log.w(
+                    "E2eeResourceKeys",
+                    "status key hand-off failed for batch ${batchIndex + 1}/${batches.size} after retries: $statusId"
+                )
+            } else if (response.identityChanged.isNotEmpty() || response.skipped > 0) {
+                val changedInBatch = response.identityChanged.filter { id -> batch.any { it.recipientId == id } }
+                identityChanged.addAll(changedInBatch)
+                if (response.skipped > changedInBatch.size) {
+                    android.util.Log.w(
+                        "E2eeResourceKeys",
+                        "status key hand-off skipped ${response.skipped - changedInBatch.size} ineligible recipient(s): $statusId"
+                    )
+                }
+            }
+        }
+        return undelivered to identityChanged
     }
 
     // ── Public API ───────────────────────────────────────────────────
@@ -256,6 +320,10 @@ object E2eeResourceKeys {
      */
     suspend fun distributeStatusKey(statusId: String, key: ByteArray, recipientIds: List<String>): Set<String> {
         if (recipientIds.isEmpty()) return emptySet()
+        if (key.size != E2eeStatus.KEY_BYTES) {
+            android.util.Log.w("E2eeResourceKeys", "refusing to distribute invalid status key for $statusId")
+            return recipientIds.toSet()
+        }
         val owner = runCatching { ServiceLocator.tokens.userId }.getOrNull() ?: return emptySet()
         val gen = sessionGeneration.get()
         val (envelopes, sealFailed) = sealForRecipientsWithFailures(
@@ -264,33 +332,41 @@ object E2eeResourceKeys {
         if (!isCurrentSession(owner, gen)) return emptySet()
         val undelivered = sealFailed.toMutableSet()
         if (envelopes.isNotEmpty()) {
-            // The Worker accepts at most 100 envelopes per request. Upserts make
-            // each retry idempotent; process every bounded batch so one failed
-            // request does not prevent later recipients from receiving the key.
-            val batches = statusKeyEnvelopeBatches(envelopes)
-            for ((batchIndex, batch) in batches.withIndex()) {
-                if (!isCurrentSession(owner, gen)) return emptySet()
-                var delivered = false
-                for (attempt in 0 until 3) {
-                    if (!isCurrentSession(owner, gen)) return emptySet()
-                    try {
-                        ServiceLocator.api.distributeStatusKeys(statusId, batch)
-                        delivered = true
-                        break
-                    } catch (_: Exception) {
-                        if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
-                    }
+            val (batchFailed, stalePeers) = sendStatusKeyBatches(statusId, envelopes, owner, gen)
+            undelivered.addAll(batchFailed)
+            // When a recipient reinstalled or rotated keys (without a verified
+            // safety-code hold), retire the stale session once, re-seal against
+            // their fresh registered bundle, and resend so they can decrypt.
+            if (stalePeers.isNotEmpty() && isCurrentSession(owner, gen)) {
+                val client = ServiceLocator.endToEnd.messaging() as? E2eeClient
+                val refreshable = stalePeers.filter { peerId ->
+                    client != null && client.security(peerId)?.held != true
                 }
-                if (!delivered) {
-                    undelivered.addAll(batch.map { it.recipientId })
-                    android.util.Log.w(
-                        "E2eeResourceKeys",
-                        "status key hand-off failed for batch ${batchIndex + 1}/${batches.size} after retries: $statusId"
+                val held = stalePeers - refreshable.toSet()
+                if (held.isNotEmpty()) undelivered.addAll(held)
+                if (refreshable.isNotEmpty() && client != null) {
+                    refreshable.forEach { peerId -> runCatching { client.retireSessions(peerId) } }
+                    val (reEnvelopes, reSealFailed) = sealForRecipientsWithFailures(
+                        refreshable, E2eePayload.STATUS_KEY, key, "status", statusId
                     )
+                    undelivered.addAll(reSealFailed)
+                    if (reEnvelopes.isNotEmpty() && isCurrentSession(owner, gen)) {
+                        val (retryFailed, stillStale) = sendStatusKeyBatches(statusId, reEnvelopes, owner, gen)
+                        undelivered.addAll(retryFailed)
+                        undelivered.addAll(stillStale)
+                    }
+                } else {
+                    undelivered.addAll(stalePeers)
                 }
             }
         }
         if (isCurrentSession(owner, gen)) putStatus(statusId, key)
+        if (undelivered.isNotEmpty()) {
+            android.util.Log.w(
+                "E2eeResourceKeys",
+                "status key pending for ${undelivered.size} recipient(s): $statusId"
+            )
+        }
         return undelivered
     }
 
@@ -298,37 +374,66 @@ object E2eeResourceKeys {
         getStatus(statusId)?.let { return it }
         val owner = runCatching { ServiceLocator.tokens.userId }.getOrNull() ?: return null
         val gen = sessionGeneration.get()
-        val dto = try { ServiceLocator.api.fetchStatusKey(statusId) } catch (_: Exception) { null } ?: return null
-        val key = revealEnvelope(ownerId, statusId, dto.envelope) ?: return null
+        val dto = try {
+            ServiceLocator.api.fetchStatusKey(statusId)
+        } catch (error: Exception) {
+            android.util.Log.w("E2eeResourceKeys", "status key fetch failed for $statusId", error)
+            null
+        } ?: return null
+        val key = revealEnvelope(
+            ownerId = ownerId,
+            resourceId = statusId,
+            envelope = dto.envelope,
+            expectedPrefix = "status",
+            expectedType = E2eePayload.STATUS_KEY,
+            expectedBytes = E2eeStatus.KEY_BYTES
+        ) ?: return null
         if (!isCurrentSession(owner, gen)) return null
         putStatus(statusId, key)
         return key
     }
 
     /**
-     * Opens every missing key of one feed in a single request, instead of one
-     * round trip per status — that per-status walk is what made a contact's
-     * list take seconds to show anything readable. [items] pairs each status id
-     * with its author's id (the peer the envelope was sealed on).
+     * Opens every missing key of one feed in bounded batches of 100 (the Worker
+     * limit on `/e2ee/status-keys/fetch`), instead of one round trip per status
+     * or a single oversized request that fails with 400. [items] pairs each
+     * status id with its author's id (the peer the envelope was sealed on).
      */
     suspend fun fetchStatusKeysBatch(items: List<Pair<String, String>>): Int {
         if (items.isEmpty()) return 0
         val ownerAccount = runCatching { ServiceLocator.tokens.userId }.getOrNull() ?: return 0
         val gen = sessionGeneration.get()
-        return try {
-            val owners = items.toMap()
-            val dto = ServiceLocator.api.fetchStatusKeys(items.map { it.first })
-            if (!isCurrentSession(ownerAccount, gen)) return 0
-            var opened = 0
+        val owners = items.toMap()
+        var opened = 0
+        for ((batchIndex, batch) in statusKeyFetchBatches(items).withIndex()) {
+            if (!isCurrentSession(ownerAccount, gen)) return opened
+            val dto = try {
+                ServiceLocator.api.fetchStatusKeys(batch.map { it.first })
+            } catch (error: Exception) {
+                android.util.Log.w(
+                    "E2eeResourceKeys",
+                    "status key batch fetch ${batchIndex + 1} failed (${batch.size} items)",
+                    error
+                )
+                continue
+            }
+            if (!isCurrentSession(ownerAccount, gen)) return opened
             for (entry in dto.keys) {
                 val owner = owners[entry.statusId] ?: continue
-                val key = revealEnvelope(owner, entry.statusId, entry.envelope) ?: continue
+                val key = revealEnvelope(
+                    ownerId = owner,
+                    resourceId = entry.statusId,
+                    envelope = entry.envelope,
+                    expectedPrefix = "status",
+                    expectedType = E2eePayload.STATUS_KEY,
+                    expectedBytes = E2eeStatus.KEY_BYTES
+                ) ?: continue
                 if (!isCurrentSession(ownerAccount, gen)) return opened
                 putStatus(entry.statusId, key)
                 opened++
             }
-            opened
-        } catch (_: Exception) { 0 }
+        }
+        return opened
     }
 
     suspend fun distributePollKey(pollId: String, key: ByteArray, recipientIds: List<String>) {
@@ -348,9 +453,9 @@ object E2eeResourceKeys {
         val dto = try { ServiceLocator.api.fetchPollKey(pollId) } catch (_: Exception) { null } ?: return null
         // If owner known, use it; otherwise try reveal with poll creator as peer (we don't have creator here, so try empty)
         val peer = ownerId ?: dto.pollId ?: pollId
-        val key = revealEnvelope(peer, pollId, dto.envelope) ?: run {
+        val key = revealEnvelope(peer, pollId, dto.envelope, "poll", E2eePayload.POLL_KEY, E2eeStatus.KEY_BYTES) ?: run {
             // Fallback: try reveal with pollId as peer (for self)
-            revealEnvelope(pollId, pollId, dto.envelope)
+            revealEnvelope(pollId, pollId, dto.envelope, "poll", E2eePayload.POLL_KEY, E2eeStatus.KEY_BYTES)
         }
         if (key != null && isCurrentSession(owner, gen)) putPoll(pollId, key)
         return if (isCurrentSession(owner, gen)) key else null
@@ -371,7 +476,7 @@ object E2eeResourceKeys {
         val owner = runCatching { ServiceLocator.tokens.userId }.getOrNull() ?: return null
         val gen = sessionGeneration.get()
         val dto = try { ServiceLocator.api.fetchProfileKey(ownerId) } catch (_: Exception) { null } ?: return null
-        val key = revealEnvelope(ownerId, ownerId, dto.envelope) ?: return null
+        val key = revealEnvelope(ownerId, ownerId, dto.envelope, "profile", E2eePayload.PROFILE_KEY, E2eeStatus.KEY_BYTES) ?: return null
         if (!isCurrentSession(owner, gen)) return null
         putProfile(ownerId, key)
         return key
@@ -398,7 +503,7 @@ object E2eeResourceKeys {
         try {
             val envelope = if (isGroup) ServiceLocator.api.fetchGroupCallKeys(callId, "sframe_key") else ServiceLocator.api.fetchCallKeys(callId, "sframe_key")
             for (k in envelope.keys) {
-                val key = revealEnvelope(k.senderId, callId, k.envelope) ?: continue
+                val key = revealEnvelope(k.senderId, callId, k.envelope, "sframe", E2eePayload.SFRAME_KEY) ?: continue
                 if (!isCurrentSession(owner, gen)) return emptyList()
                 result.add(key)
                 putSFrame(callId, key)

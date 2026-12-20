@@ -62,6 +62,7 @@ APP_TESTS=(
   contract/StorageWipeContractTest contract/StatusScaleContractTest
   contract/StatusStreamContractTest contract/StatusMasterContractTest
   contract/StatusChunkedContractTest contract/OfflineCacheContractTest
+  contract/StatusFixesContractTest
   core/util/CacheBudgetTest
 )
 

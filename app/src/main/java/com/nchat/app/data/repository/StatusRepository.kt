@@ -250,6 +250,13 @@ class RemoteStatusRepository(
                     }
                     // Somebody looked at *my* status: only my own rows changed.
                     "status:view" -> refreshMine()
+                    // The sender finished uploading our E2EE status-key envelope:
+                    // clear any spent retry budget and pull/decrypt right away.
+                    "status:keys-ready" -> {
+                        val readyId = event.string("status_id")
+                        if (!readyId.isNullOrBlank()) keyRetryCounts.remove(readyId)
+                        refresh()
+                    }
                     // A status was deleted (by its author, or by my own other device):
                     // drop it here — no refresh round trip needed to keep the list honest.
                     "status:deleted" -> {
@@ -422,8 +429,8 @@ class RemoteStatusRepository(
                 if (!isCurrentAccount(accountId)) return@withLock
                 val myName = tokens.fullName ?: "You"
                 val decryptedMine = mine.map { it.decryptedModel(myName, isMine = true) }
-                val decryptedFeed = feed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
-                val decryptedMuted = mutedFeed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
+                val decryptedFeed = feed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false, allowNetworkKeyFetch = false) }
+                val decryptedMuted = mutedFeed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false, allowNetworkKeyFetch = false) }
                 val now = System.currentTimeMillis()
                 val merged = (decryptedMine.map { it.update } + decryptedFeed.map { it.update })
                     .filter { it.expiresAt == 0L || it.expiresAt > now }
@@ -584,13 +591,21 @@ class RemoteStatusRepository(
     /** A modelled update plus whether its E2EE key was not available yet. */
     private data class Decrypted(val update: StatusUpdate, val keyMissing: Boolean)
 
-    private suspend fun StatusDto.decryptedModel(authorName: String, isMine: Boolean): Decrypted {
-        val payload = e2eePayload?.let { enc ->
+    private suspend fun StatusDto.decryptedModel(
+        authorName: String,
+        isMine: Boolean,
+        allowNetworkKeyFetch: Boolean = true
+    ): Decrypted {
+        val hasEncryptedPayload = !e2eePayload.isNullOrBlank()
+        val payload = if (hasEncryptedPayload) {
+            val enc = e2eePayload!!
             val key = com.nchat.app.network.E2eeResourceKeys.getStatus(id)
-                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(id, userId) }.getOrNull()
+                ?: if (allowNetworkKeyFetch) {
+                    runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(id, userId) }.getOrNull()
+                } else null
             key?.let { com.nchat.app.network.E2eeStatus.decrypt(it, enc) }
-        }
-        val keyMissing = e2eePayload != null && payload == null
+        } else null
+        val keyMissing = hasEncryptedPayload && payload == null
         val dtoForModel = if (payload != null) copy(
             textContent = payload.textContent ?: textContent,
             caption = payload.caption ?: caption,
@@ -599,31 +614,34 @@ class RemoteStatusRepository(
             backgroundColor = payload.backgroundColor ?: backgroundColor,
             fontStyle = payload.fontStyle ?: fontStyle
         ) else this
-        return Decrypted(dtoForModel.toModel(authorName, isMine), keyMissing)
+        return Decrypted(dtoForModel.toModel(authorName, isMine, keyMissing = keyMissing), keyMissing)
     }
 
     /**
      * A status can arrive on its socket before its decryption key (the key is
-     * handed out right after the row is created). One delayed refresh picks the
-     * key up and fills the row in. Each id gets a small, bounded budget of these
-     * delayed retries — one broken hand-off must never turn into an endless
-     * refresh loop, and must never spend another status's budget either.
+     * handed out right after the row is created). Backoff retries cover the
+     * sender's full distribution window (~75s) while staying bounded per id —
+     * one broken hand-off must never turn into an endless refresh loop, and
+     * must never spend another status's budget either.
      */
     private val keyRetryPending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val keyRetryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val KEY_RETRY_BACKOFF_MS = longArrayOf(2_000L, 4_000L, 8_000L, 15_000L, 30_000L, 30_000L)
     private fun scheduleKeyRetry(missingIds: List<String>) {
         val accountId = currentAccountId() ?: return
+        var earliestDelayMs = Long.MAX_VALUE
         val todo = mutableListOf<String>()
         for (id in missingIds.distinct()) {
             val count = keyRetryCounts[id] ?: 0
-            if (count < 5 && keyRetryPending.add(id)) {
+            if (count < KEY_RETRY_BACKOFF_MS.size && keyRetryPending.add(id)) {
                 keyRetryCounts[id] = count + 1
+                earliestDelayMs = minOf(earliestDelayMs, KEY_RETRY_BACKOFF_MS[count])
                 todo.add(id)
             }
         }
         if (todo.isEmpty()) return
         scope.launch {
-            kotlinx.coroutines.delay(2_500)
+            kotlinx.coroutines.delay(if (earliestDelayMs == Long.MAX_VALUE) 2_500L else earliestDelayMs)
             todo.forEach { keyRetryPending.remove(it) }
             if (isCurrentAccount(accountId)) refresh()
         }
@@ -728,9 +746,17 @@ class RemoteStatusRepository(
                 // The author's own copy of the key is saved FIRST, unconditionally —
                 // the viewer opens what was just posted with no server round trip,
                 // and a friendless account can still read its own status.
-                runCatching { com.nchat.app.network.E2eeResourceKeys.putStatus(dto.id, e2eeKey) }
+                val keySaved = runCatching { com.nchat.app.network.E2eeResourceKeys.putStatus(dto.id, e2eeKey) }
+                    .onFailure { android.util.Log.w("StatusRepository", "could not save author status key for ${dto.id}", it) }
+                    .getOrDefault(false)
+                if (!keySaved) {
+                    android.util.Log.w("StatusRepository", "author status key was not saved for ${dto.id}")
+                }
                 // The hand-off to friends runs alongside the UI, never in front of it.
-                scope.launch { runCatching { distributeStatusKey(dto.id, e2eeKey, audienceIds, privacy) } }
+                scope.launch {
+                    runCatching { distributeStatusKey(dto.id, e2eeKey, audienceIds, privacy) }
+                        .onFailure { android.util.Log.w("StatusRepository", "status key distribution threw for ${dto.id}", it) }
+                }
             }
             insertOptimistic(dto)
             pendingStatusKeys.remove(cid)
@@ -796,17 +822,27 @@ class RemoteStatusRepository(
                     return
                 }
                 val recipients = if (remaining.isNotEmpty()) {
-                    remaining.toList()
+                    remaining.filter { it.isNotBlank() && it != owner }
                 } else {
-                    val allFriends = runCatching {
-                        com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id }
-                    }.getOrDefault(emptyList())
+                    val allFriends = if (privacy == "only_share_with") {
+                        emptyList()
+                    } else {
+                        // Prefer a fresh server snapshot so cold starts and newly accepted
+                        // friends never miss the status key; fall back to the local cache.
+                        runCatching {
+                            api.friends().friends.map { it.id }.filter { it.isNotBlank() && it != owner }
+                        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: runCatching {
+                            com.nchat.app.data.ServiceLocator.friendRepository.friends.value
+                                .map { it.id }
+                                .filter { it.isNotBlank() && it != owner }
+                        }.getOrDefault(emptyList())
+                    }
                     when (privacy) {
                         "contacts_except" -> allFriends.filter { it !in audienceIds }
-                        "only_share_with" -> audienceIds
-                        else -> if (audienceIds.isNotEmpty()) audienceIds else allFriends
+                        "only_share_with" -> audienceIds.filter { it.isNotBlank() && it != owner }
+                        else -> if (audienceIds.isNotEmpty()) audienceIds.filter { it.isNotBlank() && it != owner } else allFriends
                     }
-                }
+                }.distinct()
                 if (recipients.isEmpty()) {
                     // Friend graph may still be loading right after a cold start.
                     if (currentAttempt + 1 >= MAX_KEY_DIST_ATTEMPTS) {
@@ -1009,6 +1045,27 @@ class RemoteStatusRepository(
         }
     }
 
+    private suspend fun uploadStatusThumbnail(thumb: ByteArray, contentType: String): String? {
+        for (attempt in 0 until 3) {
+            try {
+                return api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (attempt == 2) {
+                    android.util.Log.w(
+                        "StatusRepository",
+                        "status thumbnail upload failed for $contentType after 3 attempts",
+                        error
+                    )
+                } else {
+                    kotlinx.coroutines.delay(if (attempt == 0) 300L else 800L)
+                }
+            }
+        }
+        return null
+    }
+
     private suspend fun postOneMedia(
         item: StatusMediaItem,
         privacy: String,
@@ -1061,9 +1118,7 @@ class RemoteStatusRepository(
                     item.fileName, item.mimeType, outSealed,
                     onProgress = { fraction -> onProgress(fraction) }, purpose = "status"
                 )
-                thumbnailUrl = uploadThumb?.let { thumb ->
-                    runCatching { api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url }.getOrNull()
-                }
+                thumbnailUrl = uploadThumb?.let { thumb -> uploadStatusThumbnail(thumb, item.contentType) }
                 val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(
                     e2eeKey,
                     com.nchat.app.network.E2eeStatus.Payload(caption = item.caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = item.caption)
@@ -1076,8 +1131,10 @@ class RemoteStatusRepository(
                 // Seed synchronously before returning so clearing the draft file cannot race the copy.
                 runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { ctx ->
                     runCatching { com.nchat.app.feature.status.StatusMediaStore.seedFile(ctx, media.url, plainFile) }
-                    item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
-                        runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(ctx, thumbnailUrl ?: "", thumb) }
+                    thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumbUrl ->
+                        item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                            runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(ctx, thumbUrl, thumb) }
+                        }
                     }
                 }
             } finally {
@@ -1093,9 +1150,7 @@ class RemoteStatusRepository(
                 item.fileName, item.mimeType, uploadBytes,
                 onProgress = { fraction -> onProgress(fraction) }, purpose = "status"
             )
-            thumbnailUrl = uploadThumb?.let { thumb ->
-                runCatching { api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url }.getOrNull()
-            }
+            thumbnailUrl = uploadThumb?.let { thumb -> uploadStatusThumbnail(thumb, item.contentType) }
             val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(
                 e2eeKey,
                 com.nchat.app.network.E2eeStatus.Payload(caption = item.caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = item.caption)
@@ -1108,8 +1163,10 @@ class RemoteStatusRepository(
             runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { ctx ->
                 scope.launch {
                     runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(ctx, media.url, sourceBytes) }
-                    item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
-                        runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(ctx, thumbnailUrl ?: "", thumb) }
+                    thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumbUrl ->
+                        item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                            runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(ctx, thumbUrl, thumb) }
+                        }
                     }
                 }
             }
@@ -1117,8 +1174,16 @@ class RemoteStatusRepository(
         if (created.id.isNotBlank()) {
             // The author's own copy of the key first — then the hand-off to
             // friends alongside the UI, never in front of the next pick.
-            runCatching { com.nchat.app.network.E2eeResourceKeys.putStatus(created.id, e2eeKey) }
-            scope.launch { runCatching { distributeStatusKey(created.id, e2eeKey, audienceIds, privacy) } }
+            val keySaved = runCatching { com.nchat.app.network.E2eeResourceKeys.putStatus(created.id, e2eeKey) }
+                .onFailure { android.util.Log.w("StatusRepository", "could not save author media status key for ${created.id}", it) }
+                .getOrDefault(false)
+            if (!keySaved) {
+                android.util.Log.w("StatusRepository", "author media status key was not saved for ${created.id}")
+            }
+            scope.launch {
+                runCatching { distributeStatusKey(created.id, e2eeKey, audienceIds, privacy) }
+                    .onFailure { android.util.Log.w("StatusRepository", "media status key distribution threw for ${created.id}", it) }
+            }
         }
         pendingStatusKeys.remove(cid)
         return created
@@ -1409,7 +1474,7 @@ class RemoteStatusRepository(
         }
     }
 
-    private fun StatusDto.toModel(authorName: String, isMine: Boolean) = StatusUpdate(
+    private fun StatusDto.toModel(authorName: String, isMine: Boolean, keyMissing: Boolean = false) = StatusUpdate(
         id = id,
         authorName = authorName,
         avatarUrl = avatarUrl,
@@ -1432,7 +1497,8 @@ class RemoteStatusRepository(
         backgroundColor = backgroundColor,
         fontStyle = fontStyle,
         durationMs = duration ?: 0L,
-        e2ee = e2eePayload != null
+        e2ee = !e2eePayload.isNullOrBlank(),
+        keyMissing = keyMissing
     )
 
     /**

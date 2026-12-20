@@ -21,6 +21,7 @@ object CallTrace {
     private const val PREFS = "nchat_call_trace"
     private const val KEY_STEPS = "steps"
     private const val KEY_LIVE = "live"
+    private const val KEY_ENDED_AT = "ended_at"
     private const val MAX_STEPS = 8
 
     @Volatile
@@ -36,10 +37,16 @@ object CallTrace {
         runCatching { prefs.edit().putBoolean(KEY_LIVE, true).remove(KEY_STEPS).commit() }
     }
 
-    /** A call finished normally: nothing to attribute any more. */
+    /** A call finished normally: nothing to attribute any more. Record timestamp for exit diagnostics only. */
     fun callEnded() {
         val prefs = prefs() ?: return
-        runCatching { prefs.edit().putBoolean(KEY_LIVE, false).remove(KEY_STEPS).commit() }
+        runCatching {
+            prefs.edit()
+                .putBoolean(KEY_LIVE, false)
+                .putLong(KEY_ENDED_AT, System.currentTimeMillis())
+                .remove(KEY_STEPS)
+                .commit()
+        }
     }
 
     /** Records one step. Cheap, ordered, and bounded. */
@@ -57,6 +64,11 @@ object CallTrace {
     fun wasCallRunning(): Boolean = runCatching {
         prefs()?.getBoolean(KEY_LIVE, false) == true
     }.getOrDefault(false)
+
+    /** Epoch ms when the last call ended normally, if recorded. Purely diagnostic. */
+    fun lastCallEndedAt(): Long? = runCatching {
+        prefs()?.getLong(KEY_ENDED_AT, 0L)?.takeIf { it > 0L }
+    }.getOrNull()
 
     /** The recorded steps, ready to be printed in a report. */
     fun lastSteps(): String? = runCatching {

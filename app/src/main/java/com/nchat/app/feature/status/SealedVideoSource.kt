@@ -36,6 +36,7 @@ class SealedVideoSource(
     private val url: String,
     private val key: ByteArray,
     private val cacheFile: File,
+    private val lowRamDevice: Boolean = false,
 ) : DataSource {
 
     private val listeners = mutableListOf<TransferListener>()
@@ -52,7 +53,9 @@ class SealedVideoSource(
     private var verifier: E2eeStatus.MediaTagVerifier? = null
     private var tagChecked = false
     private var v1TagValid = false
-    private var opened = false
+    @Volatile private var opened = false
+    @Volatile private var aborted = false
+    @Volatile private var activeCall: okhttp3.Call? = null
 
     /** The transfer listeners are told about — media3's four-event shape. */
     private var transferSpec: DataSpec? = null
@@ -73,6 +76,7 @@ class SealedVideoSource(
         tagChecked = false
         v1TagValid = false
         assumedComplete = false
+        aborted = false
         transferSpec = dataSpec
         transferIsNetwork = true
 
@@ -154,6 +158,9 @@ class SealedVideoSource(
     }
 
     override fun close() {
+        aborted = true
+        activeCall?.cancel()
+        activeCall = null
         if (!opened) return
         opened = false
         try {
@@ -198,21 +205,36 @@ class SealedVideoSource(
         if (totalPlain <= 0) throw IOException("empty video")
     }
 
-    /** Fetches and appends the next record (v2) or run of blocks (v1). */
+    /** Fetches and appends contiguous records (v2) or a run of blocks (v1). */
     private fun pullOneUnit() {
         val raf = file ?: throw IOException("source not open")
         val plain = fileLen
         if (header != null) {
-            val cs = header!!.chunkBytes.toLong()
-            val recordStart = E2eeStatus.CHUNKED_HEADER_BYTES + (plain / cs) * (cs + 16)
-            val recordEnd = minOf(recordStart + cs + 16 - 1, totalFile - 1)
-            val (record, _) = rangeGet(recordStart, recordEnd) ?: throw IOException("chunk fetch failed")
-            val openedRecord = E2eeStatus.openChunked(key, header!!, (plain / cs).toInt(), record)
-                ?: throw IOException("damaged video chunk")
-            append(raf, openedRecord)
+            val h = header!!
+            val cs = h.chunkBytes.toLong()
+            val recordSize = cs + 16L
+            val firstIndex = (plain / cs).toInt()
+            val recordStart = E2eeStatus.CHUNKED_HEADER_BYTES + firstIndex.toLong() * recordSize
+            val maxRecords = pullRecordCount(isFirstPull = plain == 0L, lowRam = lowRamDevice, chunkBytes = h.chunkBytes)
+            val batchEnd = minOf(recordStart + recordSize * maxRecords - 1L, totalFile - 1L)
+            val (recordsBytes, _) = rangeGet(recordStart, batchEnd) ?: throw IOException("chunk fetch failed")
+            // Authenticate and append each GCM record individually before advancing fileLen.
+            var cursor = 0
+            var index = firstIndex
+            while (cursor < recordsBytes.size) {
+                val len = minOf(recordSize.toInt(), recordsBytes.size - cursor)
+                val record = if (cursor == 0 && len == recordsBytes.size) recordsBytes
+                else recordsBytes.copyOfRange(cursor, cursor + len)
+                val openedRecord = E2eeStatus.openChunked(key, h, index, record)
+                    ?: throw IOException("damaged video chunk")
+                append(raf, openedRecord)
+                cursor += len
+                index++
+            }
         } else {
             val ctStart = 12 + plain
-            val ctEnd = minOf(ctStart + PULL_BYTES, 12 + totalPlain) - 1
+            val pullBytes = if (lowRamDevice) LOW_RAM_PULL_BYTES else PULL_BYTES
+            val ctEnd = minOf(ctStart + pullBytes, 12 + totalPlain) - 1
             val (ct, _) = rangeGet(ctStart, ctEnd) ?: throw IOException("video range fetch failed")
             verifier?.update(ct)
             val openedBlock = E2eeStatus.decryptMediaRange(key, v1Nonce!!, plain, ct)
@@ -303,40 +325,98 @@ class SealedVideoSource(
         fileLen += plaintext.size
     }
 
-    /** One Range GET: only the requested bytes plus the file's total length. */
+    /** One Range GET with bounded retries on transient errors or timeouts. */
     private fun rangeGet(start: Long, end: Long): Pair<ByteArray, Long>? {
         if (start < 0 || end < start) throw IOException("invalid video byte range")
-        val request = Request.Builder().url(url).header("Range", "bytes=$start-$end").build()
-        val response = try { http.newCall(request).execute() } catch (_: Exception) { return null }
-        try {
-            val body = response.body
-            return StatusRangeResponse.read(
-                statusCode = response.code,
-                contentRange = response.header("Content-Range"),
-                requestedStart = start,
-                requestedEnd = end,
-                contentLength = body?.contentLength() ?: -1L
-            ) { expectedBytes ->
-                val input = body?.byteStream() ?: return@read null
-                if (expectedBytes > Int.MAX_VALUE) throw IOException("video range is too large")
-                val bytes = ByteArray(expectedBytes.toInt())
-                var offset = 0
-                while (offset < bytes.size) {
-                    val count = input.read(bytes, offset, bytes.size - offset)
-                    if (count < 0) throw IOException("truncated range response body")
-                    if (count > 0) offset += count
-                }
-                // A malformed 206 must not make us buffer an unbounded body either.
-                if (input.read() != -1) throw IOException("range response body exceeds Content-Range")
-                bytes
+        for (attempt in 0 until MAX_RANGE_ATTEMPTS) {
+            if (aborted) return null
+            val request = Request.Builder().url(url).header("Range", "bytes=$start-$end").build()
+            val call = http.newCall(request)
+            activeCall = call
+            val response = try {
+                call.execute()
+            } catch (_: Exception) {
+                activeCall = null
+                if (aborted || attempt + 1 >= MAX_RANGE_ATTEMPTS) return null
+                pauseBeforeRetry(attempt)
+                continue
             }
-        } finally {
-            response.close()
+            try {
+                if (shouldRetryRangeStatus(response.code)) {
+                    if (aborted || attempt + 1 >= MAX_RANGE_ATTEMPTS) return null
+                    response.close()
+                    activeCall = null
+                    pauseBeforeRetry(attempt)
+                    continue
+                }
+                val body = response.body
+                val parsed = StatusRangeResponse.read(
+                    statusCode = response.code,
+                    contentRange = response.header("Content-Range"),
+                    requestedStart = start,
+                    requestedEnd = end,
+                    contentLength = body?.contentLength() ?: -1L
+                ) { expectedBytes ->
+                    val input = body?.byteStream() ?: return@read null
+                    if (expectedBytes > Int.MAX_VALUE) throw IOException("video range is too large")
+                    val bytes = ByteArray(expectedBytes.toInt())
+                    var offset = 0
+                    while (offset < bytes.size) {
+                        val count = input.read(bytes, offset, bytes.size - offset)
+                        if (count < 0) throw IOException("truncated range response body")
+                        if (count > 0) offset += count
+                    }
+                    // A malformed 206 must not make us buffer an unbounded body either.
+                    if (input.read() != -1) throw IOException("range response body exceeds Content-Range")
+                    bytes
+                }
+                if (parsed != null) return parsed
+                return null
+            } catch (_: IOException) {
+                if (aborted || attempt + 1 >= MAX_RANGE_ATTEMPTS) return null
+                pauseBeforeRetry(attempt)
+            } finally {
+                response.close()
+                activeCall = null
+            }
+        }
+        return null
+    }
+
+    private fun pauseBeforeRetry(attempt: Int) {
+        val delayMs = RANGE_RETRY_BACKOFF_MS.getOrElse(attempt) { 1_200L }
+        try {
+            Thread.sleep(delayMs)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            aborted = true
         }
     }
 
-    private companion object {
-        /** One pull is 256 KiB of ciphertext — a fraction of a second of video. */
-        const val PULL_BYTES = 256 * 1024
+    internal companion object {
+        /** One v1 pull is 512 KiB (256 KiB on low-RAM phones) to cut per-RTT stalls. */
+        const val PULL_BYTES = 512 * 1024
+        const val LOW_RAM_PULL_BYTES = 256 * 1024
+        const val MAX_RANGE_ATTEMPTS = 4
+        val RANGE_RETRY_BACKOFF_MS = longArrayOf(250L, 600L, 1_200L)
+
+        /** Retry only transient throttling or server failures; never auth/range/not-found errors. */
+        internal fun shouldRetryRangeStatus(statusCode: Int): Boolean =
+            statusCode == 429 || statusCode in 500..599
+
+        /**
+         * Coalesce contiguous v2 chunks per Range GET while capping memory:
+         * fast first frame (<=256 KiB), larger steady-state pulls (<=768 KiB)
+         * on standard phones, and <=256 KiB on low-RAM devices.
+         */
+        internal fun pullRecordCount(isFirstPull: Boolean, lowRam: Boolean, chunkBytes: Int): Int {
+            if (chunkBytes <= 0) return 1
+            val budgetBytes = when {
+                lowRam -> 256 * 1024
+                isFirstPull -> 256 * 1024
+                else -> 768 * 1024
+            }
+            return (budgetBytes / chunkBytes).coerceIn(1, 6)
+        }
     }
 }

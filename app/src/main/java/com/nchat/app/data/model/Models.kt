@@ -445,7 +445,13 @@ data class StatusUpdate(
      * a key that is still being handed over (the hand-off lands just after the
      * row does) instead of treating a sealed status as an old plaintext one.
      */
-    val e2ee: Boolean = false
+    val e2ee: Boolean = false,
+    /**
+     * True when the row carried an `e2ee_payload` that this device could not
+     * decrypt yet (missing key or unreadable payload). Prevents viewers from
+     * treating an undecrypted text status as seen or blank.
+     */
+    val keyMissing: Boolean = false
 )
 
 /** One person who watched a status (`GET /status/:id/views`). */

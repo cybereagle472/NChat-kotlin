@@ -435,7 +435,8 @@ fun StatusScreen(
                 },
                 // The viewer's eye button asks this per update — text, photo and video each
                 // get their own list, straight from `GET /status/:id/views`.
-                loadViewers = loadViewers
+                loadViewers = loadViewers,
+                onRefresh = onRefresh
             )
         }
     }

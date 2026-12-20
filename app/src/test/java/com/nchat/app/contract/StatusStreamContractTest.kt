@@ -58,7 +58,7 @@ class StatusStreamContractTest {
     @Test
     fun thePlayerPreparesItsSourceBeforePlaybackAndPosterLoadingCannotBlockIt() {
         val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
-        val setupStart = viewer.indexOf("val exo = ExoPlayer.Builder(context.applicationContext).build().also { created ->")
+        val setupStart = viewer.indexOf("val exo = ExoPlayer.Builder(context.applicationContext)")
         assertTrue("the status player setup exists", setupStart >= 0)
         val setupEnd = viewer.indexOf("if (local == null && MediaFiles.httpClient() == null)", setupStart)
         assertTrue("the setup has a bounded end", setupEnd > setupStart)
@@ -66,6 +66,7 @@ class StatusStreamContractTest {
         val sourcePosition = setup.indexOf("created.setMediaSource")
         val preparePosition = setup.indexOf("created.prepare()")
         val playPosition = setup.indexOf("created.playWhenReady = !paused")
+        assertTrue("the player uses bounded LoadControl", setup.contains("setLoadControl(statusLoadControl("))
         assertTrue("the player installs its source", sourcePosition >= 0)
         assertTrue("the source is prepared before play", sourcePosition < preparePosition && preparePosition < playPosition)
 

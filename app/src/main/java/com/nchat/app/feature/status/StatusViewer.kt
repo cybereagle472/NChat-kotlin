@@ -70,6 +70,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -83,7 +84,9 @@ import com.nchat.app.core.designsystem.NcSpace
 import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.data.model.StatusUpdate
 import com.nchat.app.network.MediaFiles
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
 
@@ -118,7 +121,9 @@ fun StatusViewer(
     /** Replying to somebody's status opens your chat with them — the message is a normal one. */
     onReply: (StatusUpdate) -> Unit = {},
     /** Who watched one of my updates, by its own id (`GET /status/:id/views`). */
-    loadViewers: suspend (String) -> List<com.nchat.app.data.model.StatusViewer> = { emptyList() }
+    loadViewers: suspend (String) -> List<com.nchat.app.data.model.StatusViewer> = { emptyList() },
+    /** Re-fetches statuses/keys while waiting for an E2EE text status key to arrive. */
+    onRefresh: () -> Unit = {}
 ) {
     if (statuses.isEmpty()) return
 
@@ -159,6 +164,10 @@ fun StatusViewer(
     val isVideo = current.contentType.equals("video", ignoreCase = true) && !url.isNullOrBlank()
     val isPhoto = (current.contentType.equals("image", ignoreCase = true) ||
         current.contentType.equals("photo", ignoreCase = true)) && !url.isNullOrBlank()
+    // An E2EE text status whose key/payload has not opened yet must not show as
+    // blank or mark itself viewed — wait for the real decrypted text to arrive.
+    val isPendingE2eeText = !isVideo && !isPhoto && current.keyMissing
+    val refreshCallback = rememberUpdatedState(onRefresh)
 
     fun advanceAt(position: Int) {
         if (position < statuses.lastIndex) index = position + 1 else onClose()
@@ -191,16 +200,27 @@ fun StatusViewer(
     // A new item starts unread-to-read and from the beginning. The reset is keyed on the
     // update's own id, so re-reading the same update later in the run starts it over too.
     LaunchedEffect(current.id) {
-        // Text is seen the moment its segment is on screen; photo and video report
-        // a view only when the content actually renders (owner decision 6A —
-        // "a view counts when they see it"). The server also gates views on the
-        // read-receipts setting of both people.
-        if (!isVideo && !isPhoto) onViewed(current.id)
         progress.snapTo(0f)
         videoProgress = 0f
         photoReady = false
         photoSeen = false
         videoSeen = false
+    }
+
+    // Text is marked viewed only once its actual text is ready on screen (never
+    // while an E2EE text status is still waiting for its key to decrypt).
+    LaunchedEffect(current.id, isPendingE2eeText) {
+        if (!isVideo && !isPhoto && !isPendingE2eeText) onViewed(current.id)
+    }
+
+    // Actively re-poll while an E2EE text status waits for its key so the real
+    // decrypted text appears as soon as the sender's hand-off lands.
+    LaunchedEffect(current.id, isPendingE2eeText) {
+        if (!isPendingE2eeText) return@LaunchedEffect
+        repeat(20) {
+            refreshCallback.value.invoke()
+            delay(4_000)
+        }
     }
 
     // The photo's “it is on screen” arrives asynchronously and may land after the viewer moved
@@ -231,8 +251,8 @@ fun StatusViewer(
     // Reference nchat-friends: pause while viewers list open, like WhatsApp - user's attention is on that UI
     // The timer only drives text and photos, and a photo only once it has arrived; a video is
     // measured by the player below.
-    LaunchedEffect(index, paused, isVideo, photoReady, viewersFor) {
-        if (paused || viewersFor != null || isVideo || (isPhoto && !photoReady)) return@LaunchedEffect
+    LaunchedEffect(index, paused, isVideo, photoReady, isPendingE2eeText, viewersFor) {
+        if (paused || viewersFor != null || isVideo || (isPhoto && !photoReady) || isPendingE2eeText) return@LaunchedEffect
         val remaining = ((1f - progress.value) * STATUS_DURATION_MS).toInt().coerceAtLeast(1)
         progress.animateTo(1f, tween(remaining, easing = LinearEasing))
         if (progress.value >= 1f) advance()
@@ -321,8 +341,13 @@ fun StatusViewer(
                         Brush.linearGradient(
                             listOf(statusBackdrop(current.backgroundColor), Color(0xFF0B1120))
                         )
-                    )
-            )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isPendingE2eeText) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                }
+            }
         }
 
         // No pause button, ever: holding anywhere freezes the story (the timer and
@@ -628,18 +653,29 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
         keyPending = false
         sealedStatus = key != null
         if (key != null) {
-            thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
-                StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
-                    localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }
-            }
             val bytes = StatusMediaStore.bytesOrNull(context, url, statusId, ownerId)
-            val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+            val bitmap = withContext(Dispatchers.Default) {
+                bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+            }
             if (bitmap != null) {
                 localImage = bitmap
                 settle(error = false)
             } else {
                 settle(error = true)
+            }
+        }
+    }
+
+    // Fetch the encrypted poster alongside the full photo so a slow or missing
+    // thumbnail can never delay the real image, and still paints immediately while loading.
+    LaunchedEffect(statusId, ownerId, url, thumbnailUrl, sealedStatus) {
+        if (sealedStatus != true || localImage != null) return@LaunchedEffect
+        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
+            StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
+                val bmp = withContext(Dispatchers.Default) {
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
+                if (bmp != null && localImage == null) localThumb = bmp
             }
         }
     }
@@ -683,7 +719,7 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                 when (val current = state) {
                     is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
                     is AsyncImagePainter.State.Error -> {
-                        if (!thumbnailUrl.isNullOrBlank()) {
+                        if (!expectKey && !thumbnailUrl.isNullOrBlank()) {
                             AsyncImage(
                                 model = thumbnailRequest ?: thumbnailUrl,
                                 contentDescription = null,
@@ -702,7 +738,7 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                         }
                     }
                     else -> {
-                        if (!thumbnailUrl.isNullOrBlank()) {
+                        if (!expectKey && !thumbnailUrl.isNullOrBlank()) {
                             AsyncImage(
                                 model = thumbnailRequest ?: thumbnailUrl,
                                 contentDescription = null,
@@ -841,7 +877,9 @@ private fun StatusVideo(
         if (statusKey == null) return@LaunchedEffect
         thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumb ->
             StatusMediaStore.bytesOrNull(context, thumb, statusId, ownerId)?.let { bytes ->
-                localThumb = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                localThumb = withContext(Dispatchers.Default) {
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
             }
         }
     }
@@ -854,7 +892,11 @@ private fun StatusVideo(
             onDispose { }
         } else {
             val local = localFile
-            val exo = ExoPlayer.Builder(context.applicationContext).build().also { created ->
+            val lowRam = isLowRamDevice(context)
+            val exo = ExoPlayer.Builder(context.applicationContext)
+                .setLoadControl(statusLoadControl(lowRam))
+                .build()
+                .also { created ->
                 created.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         if (state == Player.STATE_READY) {
@@ -953,7 +995,7 @@ private fun StatusVideo(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
-                !hasKey && !thumbnailUrl.isNullOrBlank() -> AsyncImage(
+                !hasKey && !expectKey && !thumbnailUrl.isNullOrBlank() -> AsyncImage(
                     model = fallbackThumbnailRequest ?: thumbnailUrl,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
@@ -979,7 +1021,7 @@ private fun StatusVideo(
         // Spinner while the source is unresolved (a sealed clip may be waiting
         // out the key hand-off), or once it is playing but not yet ready with
         // no poster to show.
-        if (!failed && ((!ready && (hasKey || thumbnailUrl.isNullOrBlank())) || !resolved)) {
+        if (!failed && ((!ready && (hasKey || expectKey || thumbnailUrl.isNullOrBlank())) || !resolved)) {
             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
         }
     }
@@ -1032,6 +1074,32 @@ private fun resolveStatusMediaUrl(raw: String): String {
     return if (trimmed.startsWith("/")) root + trimmed else "$root/$trimmed"
 }
 
+private fun isLowRamDevice(context: android.content.Context): Boolean {
+    val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return false
+    if (am.isLowRamDevice) return true
+    val info = android.app.ActivityManager.MemoryInfo()
+    am.getMemoryInfo(info)
+    return info.totalMem in 1L..(3L * 1024L * 1024L * 1024L)
+}
+
+/**
+ * Bounded LoadControl tuned for short status clips on slow networks and
+ * low-memory phones: faster startup/rebuffer than ExoPlayer's 2.5s/5s
+ * defaults, and capped buffers (2 MiB low-RAM / 4 MiB standard) instead of
+ * buffering 50 seconds ahead in memory.
+ */
+private fun statusLoadControl(lowRam: Boolean): DefaultLoadControl =
+    DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            /* minBufferMs = */ if (lowRam) 4_000 else 6_000,
+            /* maxBufferMs = */ if (lowRam) 10_000 else 15_000,
+            /* bufferForPlaybackMs = */ 1_200,
+            /* bufferForPlaybackAfterRebufferMs = */ 2_500
+        )
+        .setTargetBufferBytes(if (lowRam) 2 * 1024 * 1024 else 4 * 1024 * 1024)
+        .setPrioritizeTimeOverSizeThresholds(false)
+        .build()
+
 /**
  * Phase D: the sealed-clip source — plays while it downloads (see
  * [SealedVideoSource]). Every range the player asks for is fetched with the
@@ -1046,8 +1114,9 @@ private fun sealedStreamingSource(
 ): ProgressiveMediaSource {
     val resolved = resolveStatusMediaUrl(url)
     val cacheFile = StatusMediaStore.localFile(context, resolved)
+    val lowRam = isLowRamDevice(context)
     return ProgressiveMediaSource.Factory(
-        { SealedVideoSource(http, resolved, key, cacheFile) }
+        { SealedVideoSource(http, resolved, key, cacheFile, lowRamDevice = lowRam) }
     ).createMediaSource(MediaItem.fromUri(resolved))
 }
 

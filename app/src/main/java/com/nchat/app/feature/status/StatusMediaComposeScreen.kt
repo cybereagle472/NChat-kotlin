@@ -141,7 +141,7 @@ fun StatusMediaComposeScreen(
                     isVideo = false,
                     durationMs = 0L,
                     preview = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap(),
-                    thumbnailBytes = thumb?.thumbnail ?: bytes
+                    thumbnailBytes = thumb?.thumbnail ?: MediaPreparer.thumbnailFromBytes(bytes)
                 )
             )
             NcToaster.show("Photo edited")

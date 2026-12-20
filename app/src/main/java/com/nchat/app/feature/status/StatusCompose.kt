@@ -384,7 +384,7 @@ suspend fun prepareStatusMedia(
                     isVideo = false,
                     durationMs = 0L,
                     preview = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap(),
-                    thumbnailBytes = thumb ?: runCatching { MediaPreparer.videoPoster(context, uri) }.getOrNull(),
+                    thumbnailBytes = thumb ?: MediaPreparer.thumbnailFromBytes(b),
                     sourceUri = uri
                 )
             )
