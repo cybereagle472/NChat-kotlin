@@ -130,7 +130,9 @@ data class StatusMediaItem(
     /** Stable per-item idempotency key, generated when the batch is composed. */
     val clientId: String,
     /** The author muted this clip: its audio track is stripped before the upload. */
-    val muted: Boolean = false
+    val muted: Boolean = false,
+    /** Prepared draft file on disk (used for videos so raw clips never sit in JVM heap). */
+    val localFile: java.io.File? = null
 )
 
 class RemoteStatusRepository(
@@ -196,6 +198,8 @@ class RemoteStatusRepository(
             keyRetryPending.clear()
             keyRetryCounts.clear()
             pendingStatusKeys.clear()
+            pendingKeyDistributions.clear()
+            activeDistributionIds.clear()
         }
     }
 
@@ -260,6 +264,7 @@ class RemoteStatusRepository(
                                 } else {
                                     statusMutationVersion++
                                     deletedStatusIds += deletedId
+                                    pendingKeyDistributions.remove(deletedId)
                                     gone = (_statuses.value + _mutedFeed.value).firstOrNull { it.id == deletedId }
                                     _statuses.update { list -> list.filterNot { it.id == deletedId } }
                                     _mutedFeed.update { list -> list.filterNot { it.id == deletedId } }
@@ -285,6 +290,7 @@ class RemoteStatusRepository(
         scope.launch {
             socket.state.collect { state ->
                 if (state == com.nchat.app.network.ConnectionState.Connected) {
+                    currentAccountId()?.let { retryPendingKeyDistributions(it) }
                     runCatching { refresh() }
                 }
             }
@@ -457,6 +463,8 @@ class RemoteStatusRepository(
                 // Retry budgets belong to ids that are still on screen.
                 val liveIds = (_statuses.value + _mutedFeed.value).map { it.id }.toSet()
                 keyRetryCounts.keys.retainAll(liveIds)
+                pendingKeyDistributions.keys.retainAll(liveIds)
+                retryPendingKeyDistributions(accountId)
                 scheduleKeyRetry((decryptedMine + decryptedFeed + decryptedMuted).filter { it.keyMissing }.map { it.update.id })
                 // Warm the viewers dialog for my own updates — the eye opens instantly.
                 prefetchViewers()
@@ -601,21 +609,23 @@ class RemoteStatusRepository(
      * delayed retries — one broken hand-off must never turn into an endless
      * refresh loop, and must never spend another status's budget either.
      */
-    private val keyRetryPending = mutableSetOf<String>()
-    private val keyRetryCounts = mutableMapOf<String, Int>()
+    private val keyRetryPending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val keyRetryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private fun scheduleKeyRetry(missingIds: List<String>) {
-        val todo = missingIds.filter { id ->
-            id !in keyRetryPending && (keyRetryCounts[id] ?: 0) < 5
+        val accountId = currentAccountId() ?: return
+        val todo = mutableListOf<String>()
+        for (id in missingIds.distinct()) {
+            val count = keyRetryCounts[id] ?: 0
+            if (count < 5 && keyRetryPending.add(id)) {
+                keyRetryCounts[id] = count + 1
+                todo.add(id)
+            }
         }
         if (todo.isEmpty()) return
-        todo.forEach {
-            keyRetryCounts[it] = (keyRetryCounts[it] ?: 0) + 1
-            keyRetryPending += it
-        }
         scope.launch {
             kotlinx.coroutines.delay(2_500)
-            todo.forEach { keyRetryPending -= it }
-            refresh()
+            todo.forEach { keyRetryPending.remove(it) }
+            if (isCurrentAccount(accountId)) refresh()
         }
     }
 
@@ -663,7 +673,19 @@ class RemoteStatusRepository(
      * would store a key that opens nothing. The entry lives until that post
      * succeeds (or the process does).
      */
-    private val pendingStatusKeys = mutableMapOf<String, ByteArray>()
+    private val pendingStatusKeys = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    private data class PendingKeyDistribution(
+        val accountId: String,
+        val key: ByteArray,
+        val audienceIds: List<String>,
+        val privacy: String,
+        val remainingRecipients: Set<String> = emptySet(),
+        val attempts: Int = 0
+    )
+
+    private val pendingKeyDistributions = java.util.concurrent.ConcurrentHashMap<String, PendingKeyDistribution>()
+    private val activeDistributionIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     override fun createText(text: String, backgroundColor: String?, fontStyle: String?, privacy: String, audienceIds: List<String>, clientId: String) {
         val body = text.trim()
@@ -677,7 +699,7 @@ class RemoteStatusRepository(
             val cid = clientId.ifBlank { freshClientId() }
             // Per-status E2EE: the text lives ONLY inside the ciphertext payload —
             // the row stores no plaintext copy for the server to read.
-            val e2eeKey = pendingStatusKeys.getOrPut(cid) { com.nchat.app.network.E2eeStatus.newKey() }
+            val e2eeKey = pendingStatusKeys.computeIfAbsent(cid) { com.nchat.app.network.E2eeStatus.newKey() }
             val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(
                 e2eeKey,
                 com.nchat.app.network.E2eeStatus.Payload(textContent = body, backgroundColor = backgroundColor, fontStyle = fontStyle)
@@ -720,33 +742,133 @@ class RemoteStatusRepository(
         }
     }
 
+    private fun retryPendingKeyDistributions(accountId: String) {
+        if (!isCurrentAccount(accountId)) return
+        pendingKeyDistributions.entries.toList().forEach { (statusId, pending) ->
+            if (pending.accountId != accountId || pending.attempts >= MAX_KEY_DIST_ATTEMPTS) {
+                if (pending.accountId != accountId || pending.attempts >= MAX_KEY_DIST_ATTEMPTS) {
+                    pendingKeyDistributions.remove(statusId, pending)
+                }
+                return@forEach
+            }
+            if (!activeDistributionIds.add(statusId)) return@forEach
+            scope.launch {
+                try {
+                    distributeStatusKey(
+                        statusId = statusId,
+                        key = pending.key,
+                        audienceIds = pending.audienceIds,
+                        privacy = pending.privacy,
+                        explicitRecipients = pending.remainingRecipients,
+                        attempt = pending.attempts,
+                        accountId = accountId,
+                        ownsActiveLock = false
+                    )
+                } finally {
+                    activeDistributionIds.remove(statusId)
+                }
+            }
+        }
+    }
+
     private suspend fun distributeStatusKey(
         statusId: String,
         key: ByteArray,
         audienceIds: List<String>,
         privacy: String = "contacts",
-        attempt: Int = 0
+        explicitRecipients: Set<String> = emptySet(),
+        attempt: Int = 0,
+        accountId: String? = currentAccountId(),
+        ownsActiveLock: Boolean = true
     ) {
+        val owner = accountId?.takeIf { it.isNotBlank() } ?: return
+        if (!isCurrentAccount(owner) || deletedStatusIds.contains(statusId)) {
+            pendingKeyDistributions.remove(statusId)
+            return
+        }
+        if (ownsActiveLock && !activeDistributionIds.add(statusId)) return
+        var currentAttempt = attempt
+        var remaining = explicitRecipients
         try {
-            val allFriends = runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
-            val recipients = when (privacy) {
-                "contacts_except" -> allFriends.filter { it !in audienceIds }
-                "only_share_with" -> audienceIds
-                else -> if (audienceIds.isNotEmpty()) audienceIds else allFriends
-            }
-            if (recipients.isEmpty()) {
-                // The friend graph can still be loading right after a cold start.
-                // Giving up here meant the key was never handed out and every
-                // viewer stayed blank forever — try again a few times instead.
-                if (attempt < 3) {
-                    kotlinx.coroutines.delay(8_000L)
-                    distributeStatusKey(statusId, key, audienceIds, privacy, attempt + 1)
+            while (currentAttempt < MAX_KEY_DIST_ATTEMPTS) {
+                if (!isCurrentAccount(owner) || deletedStatusIds.contains(statusId)) {
+                    pendingKeyDistributions.remove(statusId)
+                    return
                 }
-                return
+                val recipients = if (remaining.isNotEmpty()) {
+                    remaining.toList()
+                } else {
+                    val allFriends = runCatching {
+                        com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id }
+                    }.getOrDefault(emptyList())
+                    when (privacy) {
+                        "contacts_except" -> allFriends.filter { it !in audienceIds }
+                        "only_share_with" -> audienceIds
+                        else -> if (audienceIds.isNotEmpty()) audienceIds else allFriends
+                    }
+                }
+                if (recipients.isEmpty()) {
+                    // Friend graph may still be loading right after a cold start.
+                    if (currentAttempt + 1 >= MAX_KEY_DIST_ATTEMPTS) {
+                        pendingKeyDistributions.remove(statusId)
+                        return
+                    }
+                    pendingKeyDistributions[statusId] = PendingKeyDistribution(
+                        accountId = owner,
+                        key = key,
+                        audienceIds = audienceIds,
+                        privacy = privacy,
+                        remainingRecipients = emptySet(),
+                        attempts = currentAttempt + 1
+                    )
+                    kotlinx.coroutines.delay(KEY_DIST_BACKOFF_MS.getOrElse(currentAttempt) { 30_000L })
+                    currentAttempt++
+                    continue
+                }
+                val undelivered = com.nchat.app.network.E2eeResourceKeys.distributeStatusKey(statusId, key, recipients)
+                if (undelivered.isEmpty()) {
+                    pendingKeyDistributions.remove(statusId)
+                    return
+                }
+                remaining = undelivered
+                if (currentAttempt + 1 >= MAX_KEY_DIST_ATTEMPTS) {
+                    pendingKeyDistributions.remove(statusId)
+                    return
+                }
+                pendingKeyDistributions[statusId] = PendingKeyDistribution(
+                    accountId = owner,
+                    key = key,
+                    audienceIds = audienceIds,
+                    privacy = privacy,
+                    remainingRecipients = undelivered,
+                    attempts = currentAttempt + 1
+                )
+                kotlinx.coroutines.delay(KEY_DIST_BACKOFF_MS.getOrElse(currentAttempt) { 30_000L })
+                currentAttempt++
             }
-            com.nchat.app.network.E2eeResourceKeys.distributeStatusKey(statusId, key, recipients)
-        } catch (_: Exception) {}
+            pendingKeyDistributions.remove(statusId)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (currentAttempt + 1 < MAX_KEY_DIST_ATTEMPTS && isCurrentAccount(owner) && !deletedStatusIds.contains(statusId)) {
+                pendingKeyDistributions[statusId] = PendingKeyDistribution(
+                    accountId = owner,
+                    key = key,
+                    audienceIds = audienceIds,
+                    privacy = privacy,
+                    remainingRecipients = remaining,
+                    attempts = currentAttempt + 1
+                )
+            } else {
+                pendingKeyDistributions.remove(statusId)
+            }
+        } finally {
+            if (ownsActiveLock) activeDistributionIds.remove(statusId)
+        }
     }
+
+    private val MAX_KEY_DIST_ATTEMPTS = 5
+    private val KEY_DIST_BACKOFF_MS = longArrayOf(2_000L, 8_000L, 20_000L, 45_000L)
 
     override fun createMedia(
         bytes: ByteArray,
@@ -812,37 +934,49 @@ class RemoteStatusRepository(
      * cannot read — and the row carries only pointers, never the caption itself.
      */
     /**
-     * The same MP4 without its audio track: the video sample stream remuxed
-     * byte-for-byte (no re-encode, so it is fast), or null when the clip cannot
-     * be opened — the caller then uploads the original.
+     * Remuxes the video track of [inputFile] (or [bytes] for legacy callers)
+     * into a temp MP4 file without its audio track — never reading the output
+     * MP4 back into JVM heap. Caller owns deleting the returned file.
      */
-    private suspend fun stripAudioTrack(bytes: ByteArray): ByteArray? = withContext(Dispatchers.IO) {
-        runCatching {
-            val input = java.io.File.createTempFile("nchat-mute", ".mp4", context.cacheDir)
-            val output = java.io.File.createTempFile("nchat-mute-out", ".mp4", context.cacheDir)
+    private suspend fun stripAudioTrackToFile(
+        inputFile: java.io.File?,
+        bytes: ByteArray
+    ): java.io.File? = withContext(Dispatchers.IO) {
+        val tempInput = if (inputFile != null && inputFile.isFile) null else {
+            runCatching {
+                java.io.File.createTempFile("nchat-mute", ".mp4", context.cacheDir).also { it.writeBytes(bytes) }
+            }.getOrNull()
+        }
+        val sourceFile = inputFile?.takeIf { it.isFile } ?: tempInput ?: return@withContext null
+        val output = runCatching {
+            java.io.File.createTempFile("nchat-mute-out", ".mp4", context.cacheDir)
+        }.getOrNull() ?: run {
+            tempInput?.delete()
+            return@withContext null
+        }
+        val ok = runCatching {
+            val extractor = android.media.MediaExtractor()
             try {
-                input.writeBytes(bytes)
-                val extractor = android.media.MediaExtractor()
-                try {
-                    extractor.setDataSource(input.absolutePath)
-                    var videoTrack = -1
-                    var videoFormat: android.media.MediaFormat? = null
-                    for (index in 0 until extractor.trackCount) {
-                        val trackFormat = extractor.getTrackFormat(index)
-                        val mime = trackFormat.getString(android.media.MediaFormat.KEY_MIME) ?: continue
-                        if (mime.startsWith("video/")) {
-                            videoTrack = index
-                            videoFormat = trackFormat
-                            break
-                        }
+                extractor.setDataSource(sourceFile.absolutePath)
+                var videoTrack = -1
+                var videoFormat: android.media.MediaFormat? = null
+                for (index in 0 until extractor.trackCount) {
+                    val trackFormat = extractor.getTrackFormat(index)
+                    val mime = trackFormat.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                    if (mime.startsWith("video/")) {
+                        videoTrack = index
+                        videoFormat = trackFormat
+                        break
                     }
-                    val format = videoFormat
-                    if (videoTrack < 0 || format == null) return@runCatching null
-                    extractor.selectTrack(videoTrack)
-                    val muxer = android.media.MediaMuxer(
-                        output.absolutePath,
-                        android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-                    )
+                }
+                val format = videoFormat
+                if (videoTrack < 0 || format == null) return@runCatching false
+                extractor.selectTrack(videoTrack)
+                val muxer = android.media.MediaMuxer(
+                    output.absolutePath,
+                    android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                )
+                try {
                     val outTrack = muxer.addTrack(format)
                     muxer.start()
                     val buffer = java.nio.ByteBuffer.allocate(1024 * 1024)
@@ -860,16 +994,19 @@ class RemoteStatusRepository(
                         if (!extractor.advance()) break
                     }
                     muxer.stop()
-                    muxer.release()
-                    if (wrote) output.readBytes() else null
+                    wrote && output.length() > 0L
                 } finally {
-                    extractor.release()
+                    runCatching { muxer.release() }
                 }
             } finally {
-                input.delete()
-                output.delete()
+                extractor.release()
             }
-        }.getOrNull()
+        }.getOrDefault(false)
+        tempInput?.delete()
+        if (ok) output else {
+            output.delete()
+            null
+        }
     }
 
     private suspend fun postOneMedia(
@@ -883,55 +1020,97 @@ class RemoteStatusRepository(
         val cid = item.clientId.ifBlank { freshClientId() }
         // Same key for every attempt under this client id — a replayed row was
         // sealed with the first attempt's key (see pendingStatusKeys).
-        val e2eeKey = pendingStatusKeys.getOrPut(cid) { com.nchat.app.network.E2eeStatus.newKey() }
+        val e2eeKey = pendingStatusKeys.computeIfAbsent(cid) { com.nchat.app.network.E2eeStatus.newKey() }
         // Fail closed: a status is never uploaded or created unless the E2EE
         // payload and every media component can be sealed successfully.
         check(com.nchat.app.network.E2eeStatus.encrypt(e2eeKey, com.nchat.app.network.E2eeStatus.Payload()) != null) {
             "Could not initialize status encryption"
         }
-        // A requested mute is a content/privacy choice. Never upload the original
-        // audio-bearing clip when remuxing fails.
-        val sourceBytes = if (item.muted && item.contentType == "video") {
-            stripAudioTrack(item.bytes) ?: error("Could not remove audio from this video")
-        } else item.bytes
-        // Phase D: a video is sealed as chunked records so every viewer plays
-        // it while it downloads; photos and thumbnails stay whole-file.
-        val uploadBytes = if (item.contentType == "video") {
-            com.nchat.app.network.E2eeStatus.sealChunked(e2eeKey, sourceBytes)
-                ?: error("Could not encrypt status video")
-        } else {
-            com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, sourceBytes)
-                ?: error("Could not encrypt status media")
-        }
         val uploadThumb = item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
             com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, thumb)
                 ?: error("Could not encrypt status thumbnail")
         }
-        onProgress(0f)
-        val media = api.uploadMedia(
-            item.fileName, item.mimeType, uploadBytes,
-            onProgress = { fraction -> onProgress(fraction) }, purpose = "status"
-        )
-        val thumbnailUrl = uploadThumb?.let { thumb ->
-            runCatching { api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url }.getOrNull()
-        }
-        val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(
-            e2eeKey,
-            com.nchat.app.network.E2eeStatus.Payload(caption = item.caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = item.caption)
-        ) ?: error("Could not encrypt status details")
-        val result = runCatching {
-            api.createE2eeStatus(null, item.contentType, e2eePayload, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds, durationMs = item.durationMs, caption = null, clientId = cid)
-        }.getOrElse { throw it }
-        val created = result.status ?: error("The server did not confirm the status")
-        check(created.id.isNotBlank()) { "The server returned a status without an id" }
-        // The author's own copy on disk the moment the server confirms: opening
-        // your own photo, thumbnail or video then needs no network at all —
-        // WhatsApp's behaviour (seed the plaintext, exactly what viewers get).
-        runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { context ->
-            scope.launch {
-                runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(context, media.url, sourceBytes) }
-                item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
-                    runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(context, thumbnailUrl ?: "", thumb) }
+
+        val media: com.nchat.app.network.MediaDto
+        val thumbnailUrl: String?
+        val created: StatusDto
+        if (item.contentType == "video") {
+            var tempPlain: java.io.File? = null
+            var sealedFile: java.io.File? = null
+            try {
+                // A requested mute is a content/privacy choice. Never upload the original
+                // audio-bearing clip when remuxing fails.
+                val plainFile = if (item.muted) {
+                    stripAudioTrackToFile(item.localFile, item.bytes)?.also { tempPlain = it }
+                        ?: error("Could not remove audio from this video")
+                } else {
+                    item.localFile?.takeIf { it.isFile } ?: java.io.File.createTempFile(
+                        "nchat-status-plain-", ".mp4", context.cacheDir
+                    ).also {
+                        tempPlain = it
+                        it.writeBytes(item.bytes)
+                    }
+                }
+                val outSealed = java.io.File.createTempFile("nchat-status-sealed-", ".bin", context.cacheDir)
+                    .also { sealedFile = it }
+                // Phase D: stream-encrypt video as v2 chunked records on disk (128 KiB buffer).
+                com.nchat.app.network.E2eeStatus.sealChunkedToFile(e2eeKey, plainFile, outSealed)
+                    ?: error("Could not encrypt status video")
+                onProgress(0f)
+                media = api.uploadMediaFile(
+                    item.fileName, item.mimeType, outSealed,
+                    onProgress = { fraction -> onProgress(fraction) }, purpose = "status"
+                )
+                thumbnailUrl = uploadThumb?.let { thumb ->
+                    runCatching { api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url }.getOrNull()
+                }
+                val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(
+                    e2eeKey,
+                    com.nchat.app.network.E2eeStatus.Payload(caption = item.caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = item.caption)
+                ) ?: error("Could not encrypt status details")
+                val result = runCatching {
+                    api.createE2eeStatus(null, item.contentType, e2eePayload, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds, durationMs = item.durationMs, caption = null, clientId = cid)
+                }.getOrElse { throw it }
+                created = result.status ?: error("The server did not confirm the status")
+                check(created.id.isNotBlank()) { "The server returned a status without an id" }
+                // Seed synchronously before returning so clearing the draft file cannot race the copy.
+                runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { ctx ->
+                    runCatching { com.nchat.app.feature.status.StatusMediaStore.seedFile(ctx, media.url, plainFile) }
+                    item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                        runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(ctx, thumbnailUrl ?: "", thumb) }
+                    }
+                }
+            } finally {
+                sealedFile?.delete()
+                tempPlain?.delete()
+            }
+        } else {
+            val sourceBytes = item.bytes
+            val uploadBytes = com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, sourceBytes)
+                ?: error("Could not encrypt status media")
+            onProgress(0f)
+            media = api.uploadMedia(
+                item.fileName, item.mimeType, uploadBytes,
+                onProgress = { fraction -> onProgress(fraction) }, purpose = "status"
+            )
+            thumbnailUrl = uploadThumb?.let { thumb ->
+                runCatching { api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url }.getOrNull()
+            }
+            val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(
+                e2eeKey,
+                com.nchat.app.network.E2eeStatus.Payload(caption = item.caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = item.caption)
+            ) ?: error("Could not encrypt status details")
+            val result = runCatching {
+                api.createE2eeStatus(null, item.contentType, e2eePayload, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds, durationMs = item.durationMs, caption = null, clientId = cid)
+            }.getOrElse { throw it }
+            created = result.status ?: error("The server did not confirm the status")
+            check(created.id.isNotBlank()) { "The server returned a status without an id" }
+            runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { ctx ->
+                scope.launch {
+                    runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(ctx, media.url, sourceBytes) }
+                    item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                        runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(ctx, thumbnailUrl ?: "", thumb) }
+                    }
                 }
             }
         }
@@ -1108,6 +1287,7 @@ class RemoteStatusRepository(
                 } else {
                     statusMutationVersion++
                     deletedStatusIds += id
+                    pendingKeyDistributions.remove(id)
                     _statuses.update { list -> list.filterNot { it.id == id } }
                     _mutedFeed.update { list -> list.filterNot { it.id == id } }
                     true

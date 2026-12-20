@@ -646,12 +646,14 @@ object ServiceLocator {
             // does a message that was still waiting to be sent: it goes out once its account
             // is back.
             reopenLocalState = {
+                com.nchat.app.network.E2eeResourceKeys.clearMemory()
                 local.reopen()
                 notifications.cancelAll()
             },
             // "Log out and erase", and a phone that starts anew for an account: nothing of
             // whoever was here before stays, sealed or in the open — including sealed media indices.
             eraseLocalState = {
+                com.nchat.app.network.E2eeResourceKeys.clearMemory()
                 val gone = runCatching { local.erase() }.getOrDefault(false)
                 if (!gone) CrashLog.note("erase", IllegalStateException("not everything of the account could be removed"))
                 // Phase 6 — per-owner sealed purge: media-index + cache-index + orphan files.

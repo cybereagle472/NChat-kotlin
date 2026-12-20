@@ -53,4 +53,28 @@ class StorageWipeContractTest {
         assertTrue("the wipe must remove this account's list copy",
             store.contains("status-cache-\$uid.json"))
     }
+
+    @Test
+    fun resourceKeysAreClearedAndIsolatedAcrossLogoutPaths() {
+        val resourceKeys = read("app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt")
+        val phoneFiles = read("app/src/main/java/com/nchat/app/data/local/PhoneFiles.kt")
+        val locator = read("app/src/main/java/com/nchat/app/data/ServiceLocator.kt")
+        val auth = read("app/src/main/java/com/nchat/app/data/repository/RemoteAuthRepository.kt")
+        val store = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaStore.kt")
+
+        assertTrue("resource key caches must use ConcurrentHashMap", resourceKeys.contains("ConcurrentHashMap"))
+        assertTrue("resource key store must avoid private reflection", !resourceKeys.contains("getDeclaredField(\"appContext\")"))
+        assertTrue("clearMemory must wipe all four caches", resourceKeys.contains("statusCache.clear()") &&
+            resourceKeys.contains("pollCache.clear()") &&
+            resourceKeys.contains("profileCache.clear()") &&
+            resourceKeys.contains("sframeCache.clear()"))
+        assertTrue("async heal must stop on session change", resourceKeys.contains("if (!isCurrentSession(owner, gen)) return@launch"))
+        assertTrue("PhoneFiles must erase persisted resource keys", phoneFiles.contains("\"e2ee_resource_keys\""))
+        assertTrue("both Keep and Erase hooks must clear resource keys",
+            locator.split("E2eeResourceKeys.clearMemory()").size >= 3)
+        assertTrue("deleteAccount must await status cache wipe",
+            auth.contains("runCatching { wipeStatusCaches(uid) }") && !auth.contains("scope.launch { runCatching { wipeStatusCaches(uid) } }\n            onPhone?.left(LogOut.Erase)"))
+        assertTrue("StatusMediaStore.wipe must remove status temp/video dirs",
+            store.contains("status-video") && store.contains("status-draft") && store.contains("captures"))
+    }
 }

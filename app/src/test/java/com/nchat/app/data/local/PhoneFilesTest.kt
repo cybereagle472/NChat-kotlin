@@ -40,6 +40,7 @@ class PhoneFilesTest {
             file(files, "cache/chats.json"),
             file(files, "cache/friends.json"),
             file(files, "cache/messages/alice/bob.json"),
+            file(files, "e2ee_resource_keys/status_1.bin"),
         )
         val kept = listOf(
             // Not the account's: the update that was downloaded, and how the app is set up.

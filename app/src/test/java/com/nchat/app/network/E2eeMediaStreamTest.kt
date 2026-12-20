@@ -267,4 +267,68 @@ class E2eeMediaStreamTest {
         assertNotNull(E2eeStatus.openChunked(k, header, 0, record))
         assertEquals(3000L, E2eeStatus.chunkedPlainTextBytes(sealed.size.toLong(), header.chunkBytes))
     }
+
+    @Test
+    fun chunkedHeaderRejectsOversizedChunkSize() {
+        val k = key(8)
+        val valid = E2eeStatus.sealChunked(k, plaintext(1024))!!
+        val oversized = valid.copyOf()
+        val badSize = E2eeStatus.MAX_CHUNKED_CHUNK_BYTES + 1
+        oversized[5] = ((badSize ushr 24) and 0xFF).toByte()
+        oversized[6] = ((badSize ushr 16) and 0xFF).toByte()
+        oversized[7] = ((badSize ushr 8) and 0xFF).toByte()
+        oversized[8] = (badSize and 0xFF).toByte()
+        assertNull(E2eeStatus.parseChunkedHeader(oversized))
+    }
+
+    @Test
+    fun v2PlaintextCacheRecoveryKeepsExactCompleteChunksAndDropsTornTail() {
+        val cs = E2eeStatus.CHUNKED_CHUNK_BYTES
+        val total = cs * 3L + 5_000L
+        assertEquals(0L, E2eeStatus.healedPlaintextLength(0L, total, cs))
+        assertEquals(0L, E2eeStatus.healedPlaintextLength(50_000L, total, cs))
+        // Previously truncated to 24 bytes because ciphertext formula was used on plaintext.
+        assertEquals(cs.toLong(), E2eeStatus.healedPlaintextLength(cs.toLong(), total, cs))
+        assertEquals(cs.toLong(), E2eeStatus.healedPlaintextLength(cs.toLong() + 18_928L, total, cs))
+        assertEquals(cs * 3L, E2eeStatus.healedPlaintextLength(cs * 3L, total, cs))
+        assertEquals(cs * 3L, E2eeStatus.healedPlaintextLength(cs * 3L + 123L, total, cs))
+        assertEquals(total, E2eeStatus.healedPlaintextLength(total, total, cs))
+        // Oversized cache file cannot be a valid prefix.
+        assertEquals(0L, E2eeStatus.healedPlaintextLength(total + 1L, total, cs))
+        // Unmarked v1 copy restarts from 0 so the streaming GHASH verifier stays aligned.
+        assertEquals(0L, E2eeStatus.healedPlaintextLength(4096L, total, null))
+        assertEquals(0L, E2eeStatus.healedPlaintextLength(total, total, null))
+    }
+
+    @Test
+    fun streamingChunkedSealMatchesWholeSealAndRoundTrips() {
+        val k = key(9)
+        for (size in listOf(
+            0, 1, 777,
+            E2eeStatus.CHUNKED_CHUNK_BYTES,
+            E2eeStatus.CHUNKED_CHUNK_BYTES + 33,
+            E2eeStatus.CHUNKED_CHUNK_BYTES * 2 + 19
+        )) {
+            val pt = plaintext(size)
+            val inputFile = java.io.File.createTempFile("nchat-stream-in-", ".bin")
+            val sealedFile = java.io.File.createTempFile("nchat-stream-out-", ".bin")
+            try {
+                inputFile.writeBytes(pt)
+                val returned = E2eeStatus.sealChunkedToFile(k, inputFile, sealedFile)
+                assertNotNull("sealChunkedToFile $size", returned)
+                val sealed = sealedFile.readBytes()
+                assertTrue("magic $size", E2eeStatus.isChunked(sealed))
+                val header = E2eeStatus.parseChunkedHeader(sealed)!!
+                assertEquals(size.toLong(), E2eeStatus.chunkedPlainTextBytes(sealed.size.toLong(), header.chunkBytes))
+                if (size == 0) {
+                    assertEquals(E2eeStatus.CHUNKED_HEADER_BYTES, sealed.size)
+                } else {
+                    assertArrayEquals("roundTrip $size", pt, E2eeStatus.openChunkedWhole(k, sealed))
+                }
+            } finally {
+                inputFile.delete()
+                sealedFile.delete()
+            }
+        }
+    }
 }

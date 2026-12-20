@@ -133,6 +133,7 @@ object E2eeStatus {
 
     const val CHUNKED_HEADER_BYTES = 24
     const val CHUNKED_CHUNK_BYTES = 128 * 1024
+    const val MAX_CHUNKED_CHUNK_BYTES = 4 * 1024 * 1024
     private val CHUNKED_MAGIC = byteArrayOf(0x4E, 0x43, 0x53, 0x32) // "NCS2"
     private const val CHUNKED_VERSION = 1
 
@@ -150,8 +151,29 @@ object E2eeStatus {
             ((head[6].toInt() and 0xFF) shl 16) or
             ((head[7].toInt() and 0xFF) shl 8) or
             (head[8].toInt() and 0xFF)
-        if (chunkBytes <= 0) return null
+        if (chunkBytes <= 0 || chunkBytes > MAX_CHUNKED_CHUNK_BYTES) return null
         return ChunkedHeader(chunkBytes, head.copyOfRange(9, 17))
+    }
+
+    /**
+     * Plaintext prefix length safe to keep when reopening a status video cache
+     * file that has no completion marker (`.meta`).
+     *
+     * The cache file always stores **decrypted plaintext**, never ciphertext:
+     * - Format v2 (`chunkBytes != null`): each record is GCM-authenticated
+     *   before append, so every complete `chunkBytes` boundary is valid and
+     *   only a trailing partial chunk is rolled back.
+     * - Format v1 (`chunkBytes == null`): the streaming GCM tag verifier must
+     *   observe ciphertext from byte 0 in order, so an unmarked partial or
+     *   unverified copy restarts cleanly from 0.
+     * - Any copy larger than [totalPlain] cannot be a valid prefix and resets to 0.
+     */
+    fun healedPlaintextLength(fileLen: Long, totalPlain: Long, chunkBytes: Int?): Long {
+        if (fileLen <= 0L || totalPlain <= 0L || fileLen > totalPlain) return 0L
+        if (chunkBytes == null || chunkBytes <= 0) return 0L
+        if (fileLen == totalPlain) return totalPlain
+        val cs = chunkBytes.toLong()
+        return (fileLen / cs) * cs
     }
 
     /**
@@ -196,6 +218,70 @@ object E2eeStatus {
             }
             out.toByteArray()
         } catch (_: Exception) { null }
+    }
+
+    /**
+     * Streams [input] into [output] as a v2 chunked blob using one fixed 128 KiB
+     * buffer (zero full-file heap allocation). Output bytes are identical to
+     * [sealChunked] for the same plaintext and key.
+     */
+    fun sealChunkedStream(key: ByteArray, input: java.io.InputStream, output: java.io.OutputStream): Boolean {
+        if (key.size != KEY_BYTES) return false
+        return try {
+            val seed = ByteArray(8).also { random.nextBytes(it) }
+            val header = ByteArray(CHUNKED_HEADER_BYTES)
+            System.arraycopy(CHUNKED_MAGIC, 0, header, 0, CHUNKED_MAGIC.size)
+            header[4] = CHUNKED_VERSION.toByte()
+            header[5] = ((CHUNKED_CHUNK_BYTES ushr 24) and 0xFF).toByte()
+            header[6] = ((CHUNKED_CHUNK_BYTES ushr 16) and 0xFF).toByte()
+            header[7] = ((CHUNKED_CHUNK_BYTES ushr 8) and 0xFF).toByte()
+            header[8] = (CHUNKED_CHUNK_BYTES and 0xFF).toByte()
+            System.arraycopy(seed, 0, header, 9, seed.size)
+            output.write(header)
+            val buffer = ByteArray(CHUNKED_CHUNK_BYTES)
+            var index = 0
+            var eof = false
+            while (!eof) {
+                var filled = 0
+                while (filled < buffer.size) {
+                    val read = input.read(buffer, filled, buffer.size - filled)
+                    if (read < 0) {
+                        eof = true
+                        break
+                    }
+                    if (read > 0) filled += read
+                }
+                if (filled > 0) {
+                    val record = sealChunkRecord(key, seed, index, buffer, 0, filled) ?: return false
+                    output.write(record)
+                    index++
+                }
+            }
+            output.flush()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Convenience wrapper for streaming file-to-file v2 sealing; returns [outputFile] on success. */
+    fun sealChunkedToFile(key: ByteArray, inputFile: java.io.File, outputFile: java.io.File): java.io.File? {
+        if (key.size != KEY_BYTES || !inputFile.isFile) return null
+        return try {
+            outputFile.parentFile?.mkdirs()
+            val ok = inputFile.inputStream().use { input ->
+                outputFile.outputStream().use { output ->
+                    sealChunkedStream(key, input, output)
+                }
+            }
+            if (!ok) {
+                outputFile.delete()
+                null
+            } else outputFile
+        } catch (_: Exception) {
+            outputFile.delete()
+            null
+        }
     }
 
     /**

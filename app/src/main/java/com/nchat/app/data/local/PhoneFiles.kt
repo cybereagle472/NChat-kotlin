@@ -24,7 +24,7 @@ import java.io.File
 internal object PhoneFiles {
 
     /** In the app's files directory. */
-    private val ACCOUNT_DIRECTORIES = listOf("voice-out", "blocked", "cache")
+    private val ACCOUNT_DIRECTORIES = listOf("voice-out", "blocked", "cache", "e2ee_resource_keys")
 
     /**
      * Removes all of it, as far as the phone lets it. True when nothing of

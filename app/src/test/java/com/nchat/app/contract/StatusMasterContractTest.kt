@@ -284,4 +284,21 @@ class StatusMasterContractTest {
         val report = read("app/src/main/java/com/nchat/app/data/local/StorageReport.kt")
         assertTrue("storage scan lists files", report.contains("scan(") && report.contains("format("))
     }
+
+    @Test fun statusKeyDistributionTracksFailuresAndUsesThreadSafeMaps() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        val keys = read("app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt")
+
+        assertTrue("sealForRecipientsWithFailures records failed peers", keys.contains("sealForRecipientsWithFailures") && keys.contains("failed.add(peerId)"))
+        assertTrue("distributeStatusKey returns undelivered recipients", keys.contains("distributeStatusKey(statusId: String, key: ByteArray, recipientIds: List<String>): Set<String>"))
+        assertTrue("keyRetryPending uses ConcurrentHashMap key set", repo.contains("keyRetryPending = java.util.concurrent.ConcurrentHashMap.newKeySet"))
+        assertTrue("keyRetryCounts uses ConcurrentHashMap", repo.contains("keyRetryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()"))
+        assertTrue("pendingStatusKeys uses ConcurrentHashMap and computeIfAbsent",
+            repo.contains("pendingStatusKeys = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()") &&
+                repo.contains("pendingStatusKeys.computeIfAbsent(cid)"))
+        assertTrue("pendingKeyDistributions retries on reconnect and refresh",
+            repo.contains("retryPendingKeyDistributions(it)") && repo.contains("retryPendingKeyDistributions(accountId)"))
+        assertTrue("pendingKeyDistributions cleared on account switch and delete",
+            repo.contains("pendingKeyDistributions.clear()") && repo.contains("pendingKeyDistributions.remove(deletedId)"))
+    }
 }

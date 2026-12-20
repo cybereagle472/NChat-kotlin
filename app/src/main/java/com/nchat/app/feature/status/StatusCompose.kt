@@ -128,7 +128,7 @@ fun videoFrame(context: android.content.Context, uri: Uri): ImageBitmap? = runCa
 
 // ------------------------------------------------------------------- models
 
-/** A picked photo or video, already read into memory and ready to upload. */
+/** A picked photo or video, already prepared and ready to upload. Videos stay on disk in [localFile] to avoid OOM. */
 data class PickedStatusMedia(
     val bytes: ByteArray,
     val mimeType: String,
@@ -145,8 +145,12 @@ data class PickedStatusMedia(
      * then carries no audio track at all — only the person posting can mute, and it
      * happens before anything leaves the phone (WhatsApp's rule).
      */
-    val muted: Boolean = false
-)
+    val muted: Boolean = false,
+    /** Prepared draft file on disk (used for videos so raw clips never live in JVM heap). */
+    val localFile: java.io.File? = null
+) {
+    val byteSize: Long get() = localFile?.takeIf { it.isFile }?.length() ?: bytes.size.toLong()
+}
 
 /**
  * What one composed post holds while its screens are open — text, picks and
@@ -225,9 +229,17 @@ object StatusComposeSession {
         textClientId = newClientId()
     }
 
+    private fun releaseDraft(item: PickedStatusMedia?) {
+        val f = item?.localFile ?: return
+        if (f.parentFile?.name == "status-draft" && f.name.startsWith("status-draft-")) {
+            runCatching { f.delete() }
+        }
+    }
+
     /** Opening the media editor: a fresh run of picks for this entry, last audience kept. */
     fun startMedia(entry: String) {
         this.entry = entry
+        media.forEach { releaseDraft(it) }
         media.clear()
         mediaClientIds.clear()
         currentIndex = 0
@@ -246,6 +258,7 @@ object StatusComposeSession {
 
     /** The media editor's close button — the picks are thrown away on purpose. */
     fun discardMedia() {
+        media.forEach { releaseDraft(it) }
         media.clear()
         mediaClientIds.clear()
         currentIndex = 0
@@ -260,6 +273,7 @@ object StatusComposeSession {
 
     fun removeMediaAt(index: Int) {
         if (index in media.indices) {
+            releaseDraft(media[index])
             media.removeAt(index)
             mediaClientIds.removeAt(index)
             if (currentIndex >= media.size) currentIndex = (media.size - 1).coerceAtLeast(0)
@@ -269,6 +283,7 @@ object StatusComposeSession {
     /** Everything is posted — the session starts clean for the next status. */
     fun clearPosted() {
         text = ""
+        media.forEach { releaseDraft(it) }
         media.clear()
         mediaClientIds.clear()
         currentIndex = 0
@@ -307,28 +322,36 @@ suspend fun prepareStatusMedia(
         if (isVideo) {
             val duration = videoDurationMs(context, uri)
             if (duration > MAX_VIDEO_STATUS_MS) return@runCatching PrepareResult.TooLong(duration)
-            var raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return@runCatching PrepareResult.Unreadable
-            // Video adaptive: if >200KB and large, try H.264/HEVC re-encode via Transformer.
-            if (raw.size > MediaPreparer.SKIP_COMPRESSION_BYTES) {
-                val compressed = runCatching {
-                    com.nchat.app.core.util.prepareVideo(context, uri).bytes
-                }.getOrNull()
-                if (compressed != null && compressed.size in 1..MAX_STATUS_BYTES && compressed.size < raw.size) {
-                    raw = compressed
-                }
+            val draftDir = java.io.File(context.cacheDir, "status-draft").apply { mkdirs() }
+            val draftFile = java.io.File(draftDir, "status-draft-${System.nanoTime()}.mp4")
+            val prepared = runCatching {
+                com.nchat.app.core.util.prepareVideoToFile(
+                    context = context,
+                    uri = uri,
+                    output = draftFile,
+                    maxBytes = MAX_STATUS_BYTES.toLong()
+                )
+            }.getOrDefault(false)
+            if (!prepared || !draftFile.isFile || draftFile.length() <= 0L) {
+                draftFile.delete()
+                val rawSize = com.nchat.app.core.util.VideoCompressor.describe(context, uri).sizeBytes
+                return@runCatching if (rawSize > MAX_STATUS_BYTES) PrepareResult.TooLarge else PrepareResult.Unreadable
             }
-            if (raw.size > MAX_STATUS_BYTES) return@runCatching PrepareResult.TooLarge
+            if (draftFile.length() > MAX_STATUS_BYTES) {
+                draftFile.delete()
+                return@runCatching PrepareResult.TooLarge
+            }
             PrepareResult.Ready(
                 PickedStatusMedia(
-                    bytes = raw,
+                    bytes = ByteArray(0),
                     mimeType = mime,
                     fileName = "status.mp4",
                     isVideo = true,
                     durationMs = duration,
                     preview = videoFrame(context, uri),
                     thumbnailBytes = MediaPreparer.videoPoster(context, uri),
-                    sourceUri = uri
+                    sourceUri = uri,
+                    localFile = draftFile
                 )
             )
         } else {

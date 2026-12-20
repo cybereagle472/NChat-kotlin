@@ -187,7 +187,7 @@ class RemoteAuthRepository(
             val uid = tokens.userId
             tokens.clear()
             // The status caches go with the account itself (Phase B).
-            scope.launch { runCatching { wipeStatusCaches(uid) } }
+            runCatching { wipeStatusCaches(uid) }
             onPhone?.left(LogOut.Erase)
             cache?.clear()
             _session.value = null

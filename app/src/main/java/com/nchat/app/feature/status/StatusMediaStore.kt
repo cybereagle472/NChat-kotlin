@@ -27,6 +27,33 @@ object StatusMediaStore {
 
     /** The ceiling for opened status media (Phase B): 200 MB, LRU eviction. */
     private const val MAX_CACHE_BYTES = 200L * 1024 * 1024
+    private const val META_SUFFIX = ".meta"
+    private val fileLock = Any()
+
+    private fun writeAtomically(target: File, bytes: ByteArray) {
+        val parent = target.parentFile ?: run { target.writeBytes(bytes); return }
+        if (!parent.exists()) parent.mkdirs()
+        val temp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
+        try {
+            temp.writeBytes(bytes)
+            if (!temp.renameTo(target)) {
+                if (target.exists()) target.delete()
+                if (!temp.renameTo(target)) {
+                    throw java.io.IOException("Could not move cached status file into place")
+                }
+            }
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }
+
+    /** Updates lastModified on both the data file and its completion marker. */
+    fun touch(file: File) {
+        val now = System.currentTimeMillis()
+        runCatching { file.setLastModified(System.currentTimeMillis()) }
+        val meta = File(file.path + META_SUFFIX)
+        if (meta.isFile) runCatching { meta.setLastModified(now) }
+    }
 
     /**
      * Keeps the author's own copy at [rawUrl] the moment the upload is confirmed:
@@ -36,12 +63,44 @@ object StatusMediaStore {
     suspend fun seed(context: android.content.Context, rawUrl: String, bytes: ByteArray) =
         withContext(Dispatchers.IO) {
             if (rawUrl.isBlank() || bytes.isEmpty()) return@withContext
-            runCatching {
-                val file = cacheFile(context, resolveStatusMediaUrl(rawUrl))
-                file.writeBytes(bytes)
-                markComplete(file, bytes.size.toLong())
+            synchronized(fileLock) {
+                runCatching {
+                    val file = cacheFile(context, resolveStatusMediaUrl(rawUrl))
+                    writeAtomically(file, bytes)
+                    markComplete(file, bytes.size.toLong())
+                }
+                trimToBudget(context)
             }
-            trimToBudget(context)
+        }
+
+    /** File-backed counterpart of [seed] that copies straight on disk without heap buffering. */
+    suspend fun seedFile(context: android.content.Context, rawUrl: String, source: File) =
+        withContext(Dispatchers.IO) {
+            if (rawUrl.isBlank() || !source.isFile || source.length() <= 0L) return@withContext
+            val total = source.length()
+            synchronized(fileLock) {
+                runCatching {
+                    val target = cacheFile(context, resolveStatusMediaUrl(rawUrl))
+                    val parent = target.parentFile ?: return@runCatching
+                    if (!parent.exists()) parent.mkdirs()
+                    val temp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
+                    try {
+                        source.inputStream().use { input ->
+                            temp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+                        }
+                        if (!temp.renameTo(target)) {
+                            if (target.exists()) target.delete()
+                            if (!temp.renameTo(target)) {
+                                throw java.io.IOException("Could not move cached status file into place")
+                            }
+                        }
+                        markComplete(target, total)
+                    } finally {
+                        if (temp.exists()) temp.delete()
+                    }
+                }
+                trimToBudget(context)
+            }
         }
 
     /** The local plaintext copy for [rawUrl] — where the streaming player reads and grows. */
@@ -55,22 +114,29 @@ object StatusMediaStore {
      * ever touching the network again.
      */
     fun markComplete(file: File, totalBytes: Long) {
-        runCatching { File(file.path + ".meta").writeText(totalBytes.toString()) }
+        synchronized(fileLock) {
+            if (totalBytes <= 0L || !file.isFile || file.length() < totalBytes) return
+            runCatching { writeAtomically(File(file.path + ".meta"), totalBytes.toString().toByteArray(Charsets.UTF_8)) }
+        }
     }
 
     /** The recorded total of a completed copy, or null while it is partial/unknown. */
-    fun completedBytes(file: File): Long? = runCatching {
-        File(file.path + ".meta").takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
-    }.getOrNull()
+    fun completedBytes(file: File): Long? = synchronized(fileLock) {
+        runCatching {
+            File(file.path + ".meta").takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
+        }.getOrNull()
+    }
 
     /** Drops the local copy and its completion marker when a status is deleted. */
     suspend fun evict(context: android.content.Context, rawUrl: String?) =
         withContext(Dispatchers.IO) {
             if (rawUrl.isNullOrBlank()) return@withContext
-            val file = cacheFile(context, resolveStatusMediaUrl(rawUrl))
-            listOf(file, File(file.path + ".meta")).forEach { cached ->
-                if (cached.exists() && !cached.delete()) {
-                    throw java.io.IOException("Could not remove a deleted status cache entry")
+            synchronized(fileLock) {
+                val file = cacheFile(context, resolveStatusMediaUrl(rawUrl))
+                listOf(File(file.path + ".meta"), file).forEach { cached ->
+                    if (cached.exists() && !cached.delete()) {
+                        throw java.io.IOException("Could not remove a deleted status cache entry")
+                    }
                 }
             }
         }
@@ -89,7 +155,7 @@ object StatusMediaStore {
         val file = cacheFile(context, url)
         if (file.isFile && file.length() > 0) {
             // Reading is what "recently used" means for the LRU ceiling below.
-            runCatching { file.setLastModified(System.currentTimeMillis()) }
+            touch(file)
             return@withContext file.readBytes()
         }
         val raw = MediaFiles.bytes(url).getOrElse { throw it }
@@ -104,11 +170,13 @@ object StatusMediaStore {
             else E2eeStatus.decryptMedia(key, raw)
             plain ?: error("cannot open this sealed media")
         }
-        runCatching {
-            file.writeBytes(opened)
-            markComplete(file, opened.size.toLong())
+        synchronized(fileLock) {
+            runCatching {
+                writeAtomically(file, opened)
+                markComplete(file, opened.size.toLong())
+            }
+            trimToBudget(context)
         }
-        trimToBudget(context)
         opened
     }
 
@@ -135,7 +203,7 @@ object StatusMediaStore {
         val url = resolveStatusMediaUrl(rawUrl)
         val file = cacheFile(context, url)
         if (file.isFile && file.length() > 0) {
-            runCatching { file.setLastModified(System.currentTimeMillis()) }
+            touch(file)
             return@withContext file
         }
         runCatching {
@@ -151,7 +219,12 @@ object StatusMediaStore {
      */
     suspend fun wipe(context: android.content.Context, userId: String?) =
         withContext(Dispatchers.IO) {
-            runCatching { cacheDir(context).listFiles()?.forEach { it.delete() } }
+            synchronized(fileLock) {
+                runCatching { cacheDir(context).listFiles()?.forEach { it.delete() } }
+                listOf("status-video", "status-draft", "status-edit", "captures").forEach { dirName ->
+                    runCatching { File(context.cacheDir, dirName).takeIf { it.exists() }?.deleteRecursively() }
+                }
+            }
             val uid = userId?.takeIf { it.isNotBlank() }
             if (uid != null) {
                 runCatching { java.io.File(context.filesDir, "status-cache-$uid.json").delete() }
@@ -163,8 +236,10 @@ object StatusMediaStore {
     /** Enforces [MAX_CACHE_BYTES] after every write: oldest-used first. */
     private fun trimToBudget(context: android.content.Context) {
         runCatching {
-            val files = cacheDir(context).listFiles()?.filter { it.isFile }.orEmpty()
-            com.nchat.app.core.util.CacheBudget.trim(files, MAX_CACHE_BYTES)
+            val files = cacheDir(context).listFiles()
+                ?.filter { it.isFile && !it.name.endsWith(".tmp") }
+                .orEmpty()
+            com.nchat.app.core.util.CacheBudget.trim(files, MAX_CACHE_BYTES, sidecarSuffix = META_SUFFIX)
         }
     }
 

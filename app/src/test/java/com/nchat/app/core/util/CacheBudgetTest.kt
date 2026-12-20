@@ -54,4 +54,27 @@ class CacheBudgetTest {
         assertTrue(!b.exists())
         assertTrue(c.exists())
     }
+
+    @Test
+    fun sidecarMetaIsNeverEvictedWithoutItsLiveDataFile() {
+        val oldData = file("old", 60, 1_000)
+        val oldMeta = file("old.meta", 4, 1_000)
+        val activeData = file("active", 60, 5_000)
+        // Simulate an older .meta timestamp on a live video that was recently read.
+        val activeMeta = file("active.meta", 4, 500)
+        val orphanMeta = file("orphan.meta", 4, 9_000)
+
+        val deleted = CacheBudget.trim(
+            listOf(oldData, oldMeta, activeData, activeMeta, orphanMeta),
+            limitBytes = 80,
+            sidecarSuffix = ".meta"
+        )
+        // orphan.meta + old.meta + old evicted; active + active.meta stay together.
+        assertEquals(3, deleted)
+        assertTrue(!orphanMeta.exists())
+        assertTrue(!oldData.exists())
+        assertTrue(!oldMeta.exists())
+        assertTrue(activeData.exists())
+        assertTrue(activeMeta.exists())
+    }
 }

@@ -873,6 +873,28 @@ class NChatApi(private val client: ApiClient) {
     }
 
     /**
+     * File-backed counterpart of [uploadMedia]: streams each chunk (or the
+     * single-shot fallback) directly from [file] without buffering the entire
+     * file in JVM heap.
+     */
+    suspend fun uploadMediaFile(
+        fileName: String,
+        mimeType: String,
+        file: java.io.File,
+        purpose: String? = null,
+        onProgress: ((Float) -> Unit)? = null
+    ): MediaDto {
+        val fields = purpose?.let { mapOf("purpose" to it) } ?: emptyMap()
+        val size = file.length()
+        require(size <= MAX_MEDIA_UPLOAD_BYTES) { "The file is too large to send" }
+        if (size > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+            val raw = ChunkedUploader(client).uploadFile(file, fileName, mimeType, fields, onProgress)
+            if (raw != null) return decode(raw)
+        }
+        return decode(client.uploadFile("/media/upload", file, fileName, mimeType, onProgress, fields))
+    }
+
+    /**
      * Uploads a file that was sealed on this phone ([E2eeAttachment]) for one person
      * ([forUser]) or one group ([forGroup]) — the only ones the server will hand it to.
      *

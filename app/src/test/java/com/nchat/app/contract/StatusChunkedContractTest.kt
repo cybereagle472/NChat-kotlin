@@ -106,7 +106,7 @@ class StatusChunkedContractTest {
         assertTrue("client missing init", upload.contains("\"/media/chunked/init\""))
         assertTrue("client missing part path", upload.contains("/media/chunked/\$sessionId/part/\$part"))
         assertTrue("client missing resume GET", upload.contains("client.get(\"/media/chunked/\$sessionId\")"))
-        assertTrue("client missing complete", upload.contains("client.post(\"/media/chunked/\$session\""))
+        assertTrue("client missing complete", upload.contains("client.post(\"/media/chunked/\$session/complete\""))
 
         // The raw part PUT and the server's own part size must agree with the server constant.
         assertTrue("ApiClient has no raw PUT", apiClient.contains("suspend fun putBytes(path: String, bytes: ByteArray)"))

@@ -51,6 +51,7 @@ class SealedVideoSource(
     private var v1Nonce: ByteArray? = null
     private var verifier: E2eeStatus.MediaTagVerifier? = null
     private var tagChecked = false
+    private var v1TagValid = false
     private var opened = false
 
     /** The transfer listeners are told about — media3's four-event shape. */
@@ -70,6 +71,7 @@ class SealedVideoSource(
         v1Nonce = null
         verifier = null
         tagChecked = false
+        v1TagValid = false
         assumedComplete = false
         transferSpec = dataSpec
         transferIsNetwork = true
@@ -83,6 +85,7 @@ class SealedVideoSource(
         // own seeded file, or a clip an earlier view finished.
         val completed = StatusMediaStore.completedBytes(cacheFile)
         if (completed != null && fileLen >= completed) {
+            StatusMediaStore.touch(cacheFile)
             totalPlain = completed
             opened = true
             transferIsNetwork = false
@@ -106,26 +109,16 @@ class SealedVideoSource(
                 listeners.forEach { it.onTransferStart(this, dataSpec, false) }
                 return totalPlain
             }
+            runCatching { raf.close() }
+            file = null
             throw e
         }
 
-        // Heal a torn append (a write interrupted mid-record): partial files
-        // only ever come from this source, so the boundaries are exact.
-        if (fileLen in 1 until totalFile) {
-            val healed = if (header != null) {
-                if (fileLen < E2eeStatus.CHUNKED_HEADER_BYTES) 0L
-                else {
-                    val cs = header!!.chunkBytes.toLong()
-                    val index = (fileLen - E2eeStatus.CHUNKED_HEADER_BYTES) / (cs + 16)
-                    E2eeStatus.CHUNKED_HEADER_BYTES + index * (cs + 16)
-                }
-            } else {
-                fileLen - (fileLen % 16)
-            }
-            if (healed != fileLen) {
-                raf.setLength(healed)
-                fileLen = healed
-            }
+        // Heal a torn or unmarked plaintext prefix before reading/appending.
+        val healed = E2eeStatus.healedPlaintextLength(fileLen, totalPlain, header?.chunkBytes)
+        if (healed != fileLen) {
+            raf.setLength(healed)
+            fileLen = healed
         }
 
         opened = true
@@ -173,7 +166,9 @@ class SealedVideoSource(
             ) {
                 checkV1Tag()
             }
-            if (!assumedComplete && totalPlain > 0 && fileLen >= totalPlain) {
+            if (!assumedComplete && totalPlain > 0 && fileLen == totalPlain &&
+                (header != null || v1TagValid) && cacheFile.isFile
+            ) {
                 StatusMediaStore.markComplete(cacheFile, totalPlain)
             }
         } catch (_: Exception) {
@@ -225,7 +220,7 @@ class SealedVideoSource(
             append(raf, openedBlock)
             if (fileLen >= totalPlain && !tagChecked) checkV1Tag()
         }
-        if (fileLen >= totalPlain) {
+        if (fileLen == totalPlain && (header != null || v1TagValid) && cacheFile.isFile) {
             StatusMediaStore.markComplete(cacheFile, totalPlain)
         }
     }
@@ -287,14 +282,19 @@ class SealedVideoSource(
     private fun roundUp(value: Long): Long = ((value + 15) / 16) * 16
 
     /** Checks a finished v1 prefix against its GCM tag; damage drops the cache. */
-    private fun checkV1Tag() {
+    private fun checkV1Tag(): Boolean {
+        val v = verifier ?: return false
+        val (tag, _) = rangeGet(12 + totalPlain, 12 + totalPlain + 15) ?: return false
         tagChecked = true
-        val v = verifier ?: return
-        val (tag, _) = rangeGet(12 + totalPlain, 12 + totalPlain + 15) ?: return
         if (tag.size != 16 || !v.finish(tag)) {
-            runCatching { cacheFile.delete() }
+            v1TagValid = false
+            fileLen = 0L
             runCatching { File(cacheFile.path + ".meta").delete() }
+            runCatching { cacheFile.delete() }
+            return false
         }
+        v1TagValid = true
+        return true
     }
 
     private fun append(raf: RandomAccessFile, plaintext: ByteArray) {

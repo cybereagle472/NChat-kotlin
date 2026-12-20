@@ -17,11 +17,13 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.Buffer
 import okio.BufferedSink
 import okio.ForwardingSink
 import okio.buffer
+import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -117,6 +119,39 @@ class ApiClient(
         // Uploads expire exactly like every other call: the access token lives 15 minutes, and
         // without this branch a voice note recorded after that simply failed with 401 — the
         // recorder finished, the bubble appeared and nothing was ever uploaded.
+        val attemptedToken = tokens.accessToken
+        val first = execute(request(attemptedToken))
+        if (first.status == 401) {
+            val refreshed = refreshAccessToken(attemptedToken)
+            if (refreshed != null) return ensureSuccess(execute(request(refreshed)))
+        }
+        return ensureSuccess(first)
+    }
+
+    /**
+     * File-backed multipart upload for `POST /media/upload`: streams straight
+     * from disk through OkHttp so large videos never sit wholly in JVM heap.
+     */
+    suspend fun uploadFile(
+        path: String,
+        file: File,
+        fileName: String,
+        mimeType: String,
+        onProgress: ((Float) -> Unit)? = null,
+        fields: Map<String, String> = emptyMap()
+    ): String {
+        check(isConfigured) { "No backend configured" }
+        val media = (mimeType.ifBlank { "application/octet-stream" }).toMediaType()
+        val body = okhttp3.MultipartBody.Builder()
+            .setType(okhttp3.MultipartBody.FORM)
+            .apply { fields.forEach { (name, value) -> addFormDataPart(name, value) } }
+            .addFormDataPart("file", fileName, ProgressBody(file.asRequestBody(media), onProgress))
+            .build()
+        fun request(token: String?) = Request.Builder()
+            .url(url(path, emptyMap()))
+            .apply { if (token != null) header("authorization", "Bearer $token") }
+            .post(body)
+            .build()
         val attemptedToken = tokens.accessToken
         val first = execute(request(attemptedToken))
         if (first.status == 401) {
