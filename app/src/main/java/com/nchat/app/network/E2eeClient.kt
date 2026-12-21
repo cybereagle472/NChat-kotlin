@@ -4,6 +4,33 @@ import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Peer-scoped failure reasons from the most recent session bootstrap attempt.
+ * Kept pure-JVM (no `android.*` imports) so crypto tests run directly via
+ * `tools/jvm-tests.sh`. Holds only static non-secret category strings and must
+ * be cleared on account switch/sign-out via [clearAll].
+ */
+internal object SealDiag {
+    private val byPeer = ConcurrentHashMap<String, String>()
+
+    fun record(peerId: String, reason: String) {
+        if (peerId.isNotBlank() && reason.isNotBlank()) byPeer[peerId] = reason
+    }
+
+    fun clear(peerId: String) {
+        if (peerId.isNotBlank()) byPeer.remove(peerId)
+    }
+
+    fun peek(peerId: String): String? = if (peerId.isBlank()) null else byPeer[peerId]
+
+    fun take(peerId: String): String? = if (peerId.isBlank()) null else byPeer.remove(peerId)
+
+    fun clearAll() {
+        byPeer.clear()
+    }
+}
 
 /**
  * End-to-end encryption as the rest of the app uses it. There is always one
@@ -462,6 +489,7 @@ class E2eeClient(
      * session is required and cannot be had.
      */
     private suspend fun startSession(peerId: String, expected: ByteArray? = null): Boolean {
+        SealDiag.clear(peerId)
         // A session takes this device's own keys.
         // Settled before the fetch: a bundle we cannot use must not cost the peer a one-time prekey.
         val keys = identity() ?: run {
@@ -469,7 +497,10 @@ class E2eeClient(
             identity()
         }
         if (keys == null) {
-            if (batch { recordFor(peerId) } == null) return false
+            if (batch { recordFor(peerId) } == null) {
+                SealDiag.record(peerId, "this phone's own keys are not ready")
+                return false
+            }
             error(E2eeText.NOT_READY)
         }
         val bundle = fetchBundle(peerId)
@@ -499,10 +530,14 @@ class E2eeClient(
                     store.savePeer(peerId, record, durable = true)
                     changedPeers.remove(peerId)
                     if (record.trust?.held == true) error(E2eeText.CODE_CHANGED)
+                    SealDiag.clear(peerId)
                     true
                 }
                 existing != null -> error(E2eeText.PEER_HAS_NO_KEYS)
-                else -> false
+                else -> {
+                    SealDiag.record(peerId, "this friend's account has no key bundle on the server")
+                    false
+                }
             }
         }
     }
@@ -587,6 +622,12 @@ class E2eeClient(
     }
 
     /** The server has this envelope; it need not be kept for a retry any longer. */
+    /** Acknowledges an envelope sealed via [seal] once the server confirmed storing it. */
+    internal fun markDelivered(peerId: String, clientId: String, editOf: String? = null) {
+        if (peerId.isBlank() || clientId.isBlank()) return
+        delivered(peerId, targetOf(clientId, editOf))
+    }
+
     private fun delivered(peerId: String, target: String) {
         batch {
             if (closed) return@batch

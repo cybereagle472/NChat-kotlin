@@ -19,6 +19,15 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object E2eeResourceKeys {
 
+    // Diagnostic stage notes polled by waiting screens and the owner's own
+    // status viewer so failures identify the broken step without guessing.
+    @Volatile var lastStatusKeyNote: String = ""
+    @Volatile var lastHandoffNote: String = ""
+    @Volatile var lastHandoffDetail: String = ""
+    @Volatile var lastSealError: String? = null
+    private val statusKeyNotes = ConcurrentHashMap<String, String>()
+    private val heldPeersByStatus = ConcurrentHashMap<String, Set<String>>()
+
     // Thread-safe caches of decrypted symmetric keys (statusId -> 32B, etc.).
     // Cleared synchronously on every sign-out or account switch via clearMemory().
     private val statusCache = ConcurrentHashMap<String, ByteArray>()
@@ -29,6 +38,31 @@ object E2eeResourceKeys {
     /** Incremented on every sign-out/switch so stale heal/fetch tasks cannot cross accounts. */
     private val sessionGeneration = AtomicLong(0L)
 
+    private data class CachedOwnKeysVerdict(
+        val owner: String,
+        val generation: Long,
+        val recordedAtMs: Long,
+        val verdict: OwnKeysVerdict
+    )
+
+    private const val OWN_KEYS_VERDICT_TTL_MS = 60_000L
+
+    @Volatile
+    private var cachedOwnKeysVerdict: CachedOwnKeysVerdict? = null
+
+    /** Returns the latest diagnostic note for [statusId] without leaking notes from other statuses. */
+    fun statusKeyNoteFor(statusId: String): String =
+        if (statusId.isBlank()) "" else statusKeyNotes[statusId].orEmpty()
+
+    /** Recipients whose last hand-off for [statusId] was blocked by a safety-code hold. */
+    internal fun heldStatusKeyPeers(statusId: String): Set<String> =
+        if (statusId.isBlank()) emptySet() else heldPeersByStatus[statusId].orEmpty()
+
+    private fun setStatusKeyNote(statusId: String, note: String) {
+        if (statusId.isNotBlank()) statusKeyNotes[statusId] = note
+        lastStatusKeyNote = note
+    }
+
     /** Drop all plaintext resource keys from memory and invalidate in-flight writes. */
     fun clearMemory() {
         sessionGeneration.incrementAndGet()
@@ -36,6 +70,14 @@ object E2eeResourceKeys {
         pollCache.clear()
         profileCache.clear()
         sframeCache.clear()
+        statusKeyNotes.clear()
+        heldPeersByStatus.clear()
+        cachedOwnKeysVerdict = null
+        SealDiag.clearAll()
+        lastStatusKeyNote = ""
+        lastHandoffNote = ""
+        lastHandoffDetail = ""
+        lastSealError = null
     }
 
     /** Removes persisted key envelopes from disk and clears all in-memory caches. */
@@ -191,7 +233,8 @@ object E2eeResourceKeys {
         payloadType: Int,
         key: ByteArray,
         clientIdPrefix: String,
-        resourceId: String
+        resourceId: String,
+        heldOut: MutableSet<String>? = null
     ): Pair<List<GroupKey>, Set<String>> {
         if (recipients.isEmpty()) return emptyList<GroupKey>() to emptySet()
         val uniqueRecipients = recipients.distinct()
@@ -203,13 +246,31 @@ object E2eeResourceKeys {
         val out = mutableListOf<GroupKey>()
         val failed = mutableSetOf<String>()
         for (peerId in uniqueRecipients) {
+            SealDiag.clear(peerId)
             try {
                 val clientId = "$clientIdPrefix:$resourceId:$peerId"
                 val sealed = client.seal(peerId, clientId, payload)
-                if (sealed == null) failed.add(peerId)
-                else out.add(GroupKey(peerId, sealed.recipientIdentity, sealed.envelope))
-            } catch (_: Exception) {
+                if (sealed == null) {
+                    failed.add(peerId)
+                    if (runCatching { client.security(peerId)?.held == true }.getOrDefault(false)) {
+                        heldOut?.add(peerId)
+                    }
+                    lastSealError = SealDiag.take(peerId) ?: "no usable session with a friend"
+                } else {
+                    SealDiag.clear(peerId)
+                    out.add(GroupKey(peerId, sealed.recipientIdentity, sealed.envelope))
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                SealDiag.clear(peerId)
+                throw cancelled
+            } catch (error: Exception) {
+                SealDiag.clear(peerId)
                 failed.add(peerId)
+                if (runCatching { client.security(peerId)?.held == true }.getOrDefault(false)) {
+                    heldOut?.add(peerId)
+                }
+                lastSealError = sanitizeStatusDiagnostic(error.message, 70)
+                    .ifBlank { error::class.java.simpleName }
             }
         }
         return out to failed
@@ -261,44 +322,93 @@ object E2eeResourceKeys {
                 )
             }
             null
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             android.util.Log.w("E2eeResourceKeys", "failed to reveal $expectedPrefix key for $resourceId", error)
             null
         }
     }
 
+    /**
+     * Returns recipient ids guaranteed to have been committed by the Worker.
+     * Because `POST /e2ee/status-keys` reports policy skips only as a count,
+     * acknowledge a batch only when `success == true` and every skipped entry
+     * is accounted for by `identity_changed`.
+     */
+    internal fun confirmedStatusKeyRecipients(
+        batchIds: Collection<String>,
+        success: Boolean,
+        skipped: Int,
+        identityChanged: Collection<String>
+    ): Set<String> {
+        if (!success) return emptySet()
+        val idSet = batchIds.toSet()
+        val changedInBatch = identityChanged.filterTo(mutableSetOf()) { it in idSet }
+        return if (skipped == changedInBatch.size) idSet - changedInBatch else emptySet()
+    }
+
+    private data class BatchSendResult(
+        val undelivered: Set<String>,
+        val identityChanged: Set<String>,
+        val skippedTotal: Int,
+        val firstHttp: Int?,
+        val firstHttpMsg: String?,
+        val anyNetwork: Boolean,
+        val anyUpload: Boolean
+    )
+
     private suspend fun sendStatusKeyBatches(
         statusId: String,
         envelopes: List<GroupKey>,
         owner: String,
         gen: Long
-    ): Pair<Set<String>, Set<String>> {
+    ): BatchSendResult {
         val undelivered = mutableSetOf<String>()
         val identityChanged = mutableSetOf<String>()
+        var skippedTotal = 0
+        var firstHttp: Int? = null
+        var firstHttpMsg: String? = null
+        var anyNetwork = false
+        var anyUpload = false
+        val client = ServiceLocator.endToEnd.messaging() as? E2eeClient
         // The Worker accepts at most 100 envelopes per request. Upserts make
         // each retry idempotent; process every bounded batch so one failed
         // request does not prevent later recipients from receiving the key.
         val batches = statusKeyEnvelopeBatches(envelopes)
         for ((batchIndex, batch) in batches.withIndex()) {
-            if (!isCurrentSession(owner, gen)) return emptySet<String>() to emptySet()
+            if (!isCurrentSession(owner, gen)) {
+                return BatchSendResult(emptySet(), emptySet(), skippedTotal, firstHttp, firstHttpMsg, anyNetwork, anyUpload)
+            }
             var response: StatusKeyDistributeResponse? = null
-            for (attempt in 0 until 3) {
-                if (!isCurrentSession(owner, gen)) return emptySet<String>() to emptySet()
-                try {
-                    response = ServiceLocator.api.distributeStatusKeys(statusId, batch)
-                    break
-                } catch (_: Exception) {
-                    if (attempt < 2) kotlinx.coroutines.delay(400L * (attempt + 1))
-                }
+            response = sendStatusKeyWithRetry(
+                attempts = 3,
+                shouldContinue = { isCurrentSession(owner, gen) },
+                onHttpError = { status -> if (firstHttp == null) firstHttp = status },
+                onHttpDetail = { status, msg ->
+                    if (firstHttp == null) {
+                        firstHttp = status
+                        firstHttpMsg = sanitizeStatusDiagnostic(msg).ifBlank { null }
+                    }
+                },
+                onOtherError = { anyNetwork = true }
+            ) {
+                ServiceLocator.api.distributeStatusKeys(statusId, batch)
+            }
+            if (!isCurrentSession(owner, gen)) {
+                return BatchSendResult(emptySet(), emptySet(), skippedTotal, firstHttp, firstHttpMsg, anyNetwork, anyUpload)
             }
             if (response == null) {
+                if (firstHttp == null && !anyNetwork) anyUpload = true
                 undelivered.addAll(batch.map { it.recipientId })
                 android.util.Log.w(
                     "E2eeResourceKeys",
                     "status key hand-off failed for batch ${batchIndex + 1}/${batches.size} after retries: $statusId"
                 )
-            } else if (response.identityChanged.isNotEmpty() || response.skipped > 0) {
-                val changedInBatch = response.identityChanged.filter { id -> batch.any { it.recipientId == id } }
+            } else {
+                skippedTotal += response.skipped
+                val batchIds = batch.map { it.recipientId }
+                val changedInBatch = response.identityChanged.distinct().filter { it in batchIds }
                 identityChanged.addAll(changedInBatch)
                 if (response.skipped > changedInBatch.size) {
                     android.util.Log.w(
@@ -306,9 +416,24 @@ object E2eeResourceKeys {
                         "status key hand-off skipped ${response.skipped - changedInBatch.size} ineligible recipient(s): $statusId"
                     )
                 }
+                if (isCurrentSession(owner, gen) && client != null) {
+                    val confirmed = confirmedStatusKeyRecipients(
+                        batchIds = batchIds,
+                        success = response.success,
+                        skipped = response.skipped,
+                        identityChanged = changedInBatch
+                    )
+                    confirmed.forEach { recipientId ->
+                        client.markDelivered(recipientId, "status:$statusId:$recipientId")
+                    }
+                }
+                if (!response.success) {
+                    anyUpload = true
+                    undelivered.addAll(batchIds)
+                }
             }
         }
-        return undelivered to identityChanged
+        return BatchSendResult(undelivered, identityChanged, skippedTotal, firstHttp, firstHttpMsg, anyNetwork, anyUpload)
     }
 
     // ── Public API ───────────────────────────────────────────────────
@@ -326,14 +451,30 @@ object E2eeResourceKeys {
         }
         val owner = runCatching { ServiceLocator.tokens.userId }.getOrNull() ?: return emptySet()
         val gen = sessionGeneration.get()
+        if (isCurrentSession(owner, gen)) lastSealError = null
+        val heldPeers = mutableSetOf<String>()
         val (envelopes, sealFailed) = sealForRecipientsWithFailures(
-            recipientIds, E2eePayload.STATUS_KEY, key, "status", statusId
+            recipientIds, E2eePayload.STATUS_KEY, key, "status", statusId, heldOut = heldPeers
         )
         if (!isCurrentSession(owner, gen)) return emptySet()
         val undelivered = sealFailed.toMutableSet()
+        var totalSealFailed = sealFailed.size
+        var skippedTotal = 0
+        var firstHttp: Int? = null
+        var firstHttpMsg: String? = null
+        var anyNetwork = false
+        var anyUpload = false
         if (envelopes.isNotEmpty()) {
-            val (batchFailed, stalePeers) = sendStatusKeyBatches(statusId, envelopes, owner, gen)
-            undelivered.addAll(batchFailed)
+            val firstResult = sendStatusKeyBatches(statusId, envelopes, owner, gen)
+            undelivered.addAll(firstResult.undelivered)
+            skippedTotal += firstResult.skippedTotal
+            if (firstHttp == null) {
+                firstHttp = firstResult.firstHttp
+                firstHttpMsg = firstResult.firstHttpMsg
+            }
+            anyNetwork = anyNetwork || firstResult.anyNetwork
+            anyUpload = anyUpload || firstResult.anyUpload
+            val stalePeers = firstResult.identityChanged
             // When a recipient reinstalled or rotated keys (without a verified
             // safety-code hold), retire the stale session once, re-seal against
             // their fresh registered bundle, and resend so they can decrypt.
@@ -343,24 +484,74 @@ object E2eeResourceKeys {
                     client != null && client.security(peerId)?.held != true
                 }
                 val held = stalePeers - refreshable.toSet()
-                if (held.isNotEmpty()) undelivered.addAll(held)
+                if (held.isNotEmpty()) {
+                    undelivered.addAll(held)
+                    if (client != null) {
+                        held.filterTo(heldPeers) { peerId ->
+                            runCatching { client.security(peerId)?.held == true }.getOrDefault(false)
+                        }
+                    }
+                }
                 if (refreshable.isNotEmpty() && client != null) {
                     refreshable.forEach { peerId -> runCatching { client.retireSessions(peerId) } }
                     val (reEnvelopes, reSealFailed) = sealForRecipientsWithFailures(
-                        refreshable, E2eePayload.STATUS_KEY, key, "status", statusId
+                        refreshable, E2eePayload.STATUS_KEY, key, "status", statusId, heldOut = heldPeers
                     )
                     undelivered.addAll(reSealFailed)
+                    totalSealFailed += reSealFailed.size
                     if (reEnvelopes.isNotEmpty() && isCurrentSession(owner, gen)) {
-                        val (retryFailed, stillStale) = sendStatusKeyBatches(statusId, reEnvelopes, owner, gen)
-                        undelivered.addAll(retryFailed)
-                        undelivered.addAll(stillStale)
+                        val retryResult = sendStatusKeyBatches(statusId, reEnvelopes, owner, gen)
+                        undelivered.addAll(retryResult.undelivered)
+                        undelivered.addAll(retryResult.identityChanged)
+                        skippedTotal += retryResult.skippedTotal
+                        if (firstHttp == null) {
+                            firstHttp = retryResult.firstHttp
+                            firstHttpMsg = retryResult.firstHttpMsg
+                        }
+                        anyNetwork = anyNetwork || retryResult.anyNetwork
+                        anyUpload = anyUpload || retryResult.anyUpload
                     }
                 } else {
                     undelivered.addAll(stalePeers)
                 }
             }
         }
-        if (isCurrentSession(owner, gen)) putStatus(statusId, key)
+        var ownKeysNote: String? = null
+        if (totalSealFailed > 0 && isCurrentSession(owner, gen)) {
+            val verdict = ownKeysVerdict(owner, gen)
+            ownKeysNote = verdict?.text
+            if (verdict?.missingOnServer == true && isCurrentSession(owner, gen)) {
+                ServiceLocator.syncE2eeKeys(force = false)
+            }
+        }
+        if (isCurrentSession(owner, gen)) {
+            if (heldPeers.isEmpty() || undelivered.isEmpty()) {
+                heldPeersByStatus.remove(statusId)
+            } else {
+                heldPeersByStatus[statusId] = heldPeers.toSet()
+            }
+            putStatus(statusId, key)
+            val detail = buildList {
+                if (totalSealFailed > 0) {
+                    add("could not seal for $totalSealFailed: ${lastSealError ?: "no usable session"}")
+                }
+                ownKeysNote?.let { add(it) }
+                if (skippedTotal > 0) add("server skipped $skippedTotal (identity or privacy)")
+                firstHttp?.let {
+                    add("server refused with HTTP $it${firstHttpMsg?.let { m -> ": $m" } ?: ""}")
+                }
+                if (anyNetwork) add("cannot reach the server")
+                if (anyUpload) add("upload failed after retries")
+            }.joinToString(" · ")
+            lastHandoffDetail = detail
+            lastHandoffNote = if (undelivered.isEmpty()) {
+                "sent to all ${recipientIds.size} friend(s)"
+            } else if (detail.isNotBlank()) {
+                "$detail — retrying"
+            } else {
+                "not yet for ${undelivered.size} of ${recipientIds.size} — retrying"
+            }
+        }
         if (undelivered.isNotEmpty()) {
             android.util.Log.w(
                 "E2eeResourceKeys",
@@ -370,16 +561,77 @@ object E2eeResourceKeys {
         return undelivered
     }
 
+    /**
+     * Checks whether THIS phone currently has a registered identity key on the server.
+     * Uses an account- and generation-scoped TTL cache so repeated 404 polls do not
+     * hammer the `limitSend`-guarded `/keys/prekeys` endpoint.
+     */
+    private suspend fun ownKeysVerdict(
+        owner: String,
+        gen: Long,
+        nowMs: () -> Long = { System.currentTimeMillis() }
+    ): OwnKeysVerdict? {
+        if (!isCurrentSession(owner, gen)) return null
+        val now = nowMs()
+        val cached = cachedOwnKeysVerdict
+        if (cached != null && cached.owner == owner && cached.generation == gen &&
+            isOwnKeysVerdictFresh(cached.recordedAtMs, now, OWN_KEYS_VERDICT_TTL_MS)
+        ) {
+            return cached.verdict
+        }
+        val verdict = try {
+            ownKeysVerdictFromStatus(ServiceLocator.api.keyStatus())
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ownKeysVerdictFromError(error)
+        }
+        if (!isCurrentSession(owner, gen)) return null
+        cachedOwnKeysVerdict = CachedOwnKeysVerdict(owner, gen, nowMs(), verdict)
+        return verdict
+    }
+
     suspend fun fetchStatusKey(statusId: String, ownerId: String): ByteArray? {
-        getStatus(statusId)?.let { return it }
         val owner = runCatching { ServiceLocator.tokens.userId }.getOrNull() ?: return null
         val gen = sessionGeneration.get()
+        getStatus(statusId)?.let {
+            if (isCurrentSession(owner, gen)) setStatusKeyNote(statusId, "key already on this phone")
+            return it
+        }
         val dto = try {
-            ServiceLocator.api.fetchStatusKey(statusId)
-        } catch (error: Exception) {
+            ServiceLocator.api.fetchStatusKeyOrThrow(statusId)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: ApiException) {
+            if (isCurrentSession(owner, gen)) {
+                val safeMsg = sanitizeStatusDiagnostic(error.message)
+                val base = if (error.status == 404) {
+                    "server says: ${safeMsg.ifBlank { "No key for this status" }}"
+                } else {
+                    "server error ${error.status}${if (safeMsg.isNotBlank()) ": $safeMsg" else ""}"
+                }
+                if (error.status == 404) {
+                    val verdict = ownKeysVerdict(owner, gen)
+                    if (isCurrentSession(owner, gen)) {
+                        setStatusKeyNote(
+                            statusId,
+                            if (verdict != null) "$base · ${verdict.text}" else base
+                        )
+                        if (verdict?.missingOnServer == true) {
+                            ServiceLocator.syncE2eeKeys(force = false)
+                        }
+                    }
+                } else {
+                    setStatusKeyNote(statusId, base)
+                }
+            }
             android.util.Log.w("E2eeResourceKeys", "status key fetch failed for $statusId", error)
-            null
-        } ?: return null
+            return null
+        } catch (error: Exception) {
+            if (isCurrentSession(owner, gen)) setStatusKeyNote(statusId, "cannot reach the server")
+            android.util.Log.w("E2eeResourceKeys", "status key fetch failed for $statusId", error)
+            return null
+        }
         val key = revealEnvelope(
             ownerId = ownerId,
             resourceId = statusId,
@@ -387,9 +639,15 @@ object E2eeResourceKeys {
             expectedPrefix = "status",
             expectedType = E2eePayload.STATUS_KEY,
             expectedBytes = E2eeStatus.KEY_BYTES
-        ) ?: return null
+        ) ?: run {
+            if (isCurrentSession(owner, gen)) {
+                setStatusKeyNote(statusId, "the key arrived but would not open")
+            }
+            return null
+        }
         if (!isCurrentSession(owner, gen)) return null
         putStatus(statusId, key)
+        setStatusKeyNote(statusId, "key opened")
         return key
     }
 
@@ -405,11 +663,15 @@ object E2eeResourceKeys {
         val gen = sessionGeneration.get()
         val owners = items.toMap()
         var opened = 0
+        var anyError = false
         for ((batchIndex, batch) in statusKeyFetchBatches(items).withIndex()) {
             if (!isCurrentSession(ownerAccount, gen)) return opened
             val dto = try {
                 ServiceLocator.api.fetchStatusKeys(batch.map { it.first })
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
+                anyError = true
                 android.util.Log.w(
                     "E2eeResourceKeys",
                     "status key batch fetch ${batchIndex + 1} failed (${batch.size} items)",
@@ -430,7 +692,15 @@ object E2eeResourceKeys {
                 ) ?: continue
                 if (!isCurrentSession(ownerAccount, gen)) return opened
                 putStatus(entry.statusId, key)
+                statusKeyNotes[entry.statusId] = "key opened"
                 opened++
+            }
+        }
+        if (isCurrentSession(ownerAccount, gen)) {
+            lastStatusKeyNote = when {
+                opened > 0 -> "keys arrived and opened"
+                anyError -> "cannot reach the server"
+                else -> "the server has no keys for this phone yet"
             }
         }
         return opened
@@ -450,7 +720,13 @@ object E2eeResourceKeys {
         val owner = runCatching { ServiceLocator.tokens.userId }.getOrNull() ?: return null
         val gen = sessionGeneration.get()
         // poll envelope doesn't carry owner, but we can fetch by pollId and try reveal with any peer that voted/created
-        val dto = try { ServiceLocator.api.fetchPollKey(pollId) } catch (_: Exception) { null } ?: return null
+        val dto = try {
+            ServiceLocator.api.fetchPollKey(pollId)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return null
         // If owner known, use it; otherwise try reveal with poll creator as peer (we don't have creator here, so try empty)
         val peer = ownerId ?: dto.pollId ?: pollId
         val key = revealEnvelope(peer, pollId, dto.envelope, "poll", E2eePayload.POLL_KEY, E2eeStatus.KEY_BYTES) ?: run {
@@ -475,7 +751,13 @@ object E2eeResourceKeys {
         getProfile(ownerId)?.let { return it }
         val owner = runCatching { ServiceLocator.tokens.userId }.getOrNull() ?: return null
         val gen = sessionGeneration.get()
-        val dto = try { ServiceLocator.api.fetchProfileKey(ownerId) } catch (_: Exception) { null } ?: return null
+        val dto = try {
+            ServiceLocator.api.fetchProfileKey(ownerId)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return null
         val key = revealEnvelope(ownerId, ownerId, dto.envelope, "profile", E2eePayload.PROFILE_KEY, E2eeStatus.KEY_BYTES) ?: return null
         if (!isCurrentSession(owner, gen)) return null
         putProfile(ownerId, key)
@@ -508,10 +790,78 @@ object E2eeResourceKeys {
                 result.add(key)
                 putSFrame(callId, key)
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: Exception) {}
         if (!isCurrentSession(owner, gen)) return emptyList()
         // Also check local cache
         getSFrame(callId)?.let { if (it !in result) result.add(it) }
         return result
     }
+}
+
+/**
+ * Retries a status-key batch upload for HTTP/transient failures while letting
+ * [kotlinx.coroutines.CancellationException] propagate immediately so a
+ * cancelled call never records a network failure or marks recipients undelivered.
+ */
+internal data class OwnKeysVerdict(
+    val text: String,
+    val missingOnServer: Boolean
+)
+
+/**
+ * Interprets `GET /keys/prekeys`, which returns HTTP 200 with
+ * `identity_public_key = null` when this account has never registered keys.
+ */
+internal fun ownKeysVerdictFromStatus(status: KeyStatusDto): OwnKeysVerdict =
+    if (status.identityPublicKey.isNullOrBlank()) {
+        OwnKeysVerdict("THIS PHONE HAS NO KEYS ON THE SERVER", missingOnServer = true)
+    } else {
+        OwnKeysVerdict("this phone's keys are registered", missingOnServer = false)
+    }
+
+internal fun ownKeysVerdictFromError(error: Exception): OwnKeysVerdict = when {
+    error is ApiException && (error.status == 404 || error.status == NChatApi.KEYS_NOT_SET_UP) ->
+        OwnKeysVerdict("THIS PHONE HAS NO KEYS ON THE SERVER", missingOnServer = true)
+    error is ApiException ->
+        OwnKeysVerdict("key status check failed (HTTP ${error.status})", missingOnServer = false)
+    else ->
+        OwnKeysVerdict("key status check unreachable", missingOnServer = false)
+}
+
+internal fun isOwnKeysVerdictFresh(recordedAtMs: Long, nowMs: Long, ttlMs: Long): Boolean =
+    nowMs - recordedAtMs in 0L until ttlMs
+
+internal fun sanitizeStatusDiagnostic(message: String?, maxLen: Int = 80): String =
+    message.orEmpty()
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(maxLen)
+
+internal suspend fun <T> sendStatusKeyWithRetry(
+    attempts: Int = 3,
+    shouldContinue: () -> Boolean = { true },
+    onHttpError: (Int) -> Unit = {},
+    onOtherError: () -> Unit = {},
+    onHttpDetail: (Int, String?) -> Unit = { _, _ -> },
+    delayBetweenAttempts: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+    call: suspend () -> T
+): T? {
+    for (attempt in 0 until attempts) {
+        if (!shouldContinue()) return null
+        try {
+            return call()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (e: ApiException) {
+            onHttpDetail(e.status, e.message)
+            onHttpError(e.status)
+            if (attempt < attempts - 1) delayBetweenAttempts(400L * (attempt + 1))
+        } catch (_: Exception) {
+            onOtherError()
+            if (attempt < attempts - 1) delayBetweenAttempts(400L * (attempt + 1))
+        }
+    }
+    return null
 }

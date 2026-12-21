@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LocationOn
@@ -558,26 +557,39 @@ fun MessageBubble(
                             .clickable(onClick = onRetrySend)
                     )
                 } else if (mine) {
-                    Icon(
-                        imageVector = when (message.state) {
-                            DeliveryState.Sending -> Icons.Rounded.Schedule
-                            DeliveryState.Sent -> Icons.Rounded.Check
-                            DeliveryState.Delivered -> Icons.Rounded.DoneAll
-                            DeliveryState.Read -> Icons.Rounded.DoneAll
-                        },
-                        contentDescription = when (message.state) {
-                            DeliveryState.Sending -> "Sending"
-                            DeliveryState.Sent -> "Sent"
-                            DeliveryState.Delivered -> "Delivered"
-                            DeliveryState.Read -> "Read"
-                        },
-                        tint = if (message.state == DeliveryState.Read) {
-                            Color(0xFFE0F2FE)
-                        } else {
-                            extra.bubbleMetaOnGradient
-                        },
-                        modifier = Modifier.size(13.dp)
-                    )
+                    // NChat's star delivery mark: clock while sending, one star once
+                    // accepted by the server, two delivered, two green when seen.
+                    val seen = message.state == DeliveryState.Read
+                    val doubleMark = message.state == DeliveryState.Delivered || seen
+                    val markTint = if (seen) Color(0xFF22C55E) else extra.bubbleMetaOnGradient
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (message.state == DeliveryState.Sending) {
+                                Icons.Rounded.Schedule
+                            } else {
+                                Icons.Rounded.Star
+                            },
+                            contentDescription = when {
+                                seen -> "Seen"
+                                message.state == DeliveryState.Sending -> "Sending"
+                                doubleMark -> "Delivered"
+                                else -> "Sent"
+                            },
+                            tint = markTint,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        if (doubleMark) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = markTint,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1139,10 +1151,10 @@ private fun VoiceContent(
         )
     }
 
-    // A player per bubble, bound to the local file. Media is served with byte ranges, so a seek
-    // on a downloaded clip is immediate.
-    val player = remember(filePath, generation) {
-        filePath?.let {
+    // Allocate only after playback demand, not when an idle row scrolls into view.
+    var playerRequested by remember(mediaUrl) { mutableStateOf(false) }
+    val player = remember(filePath, generation, playerRequested) {
+        filePath?.takeIf { playerRequested }?.let {
             runCatching {
                 MediaPlayer().apply {
                     setAudioAttributes(
@@ -1188,6 +1200,7 @@ private fun VoiceContent(
 
     /** Gives up on this player and says why; the next tap builds a new one. */
     fun failPlayback(message: String) {
+        playerRequested = false
         playing = false
         playWhenReady = false
         preparing = false
@@ -1251,6 +1264,7 @@ private fun VoiceContent(
      * moment the file lands.
      */
     fun start(from: Int = positionMs) {
+        playerRequested = true
         val current = player
         val path = filePath
         if (current == null || path == null) {
@@ -1354,8 +1368,8 @@ private fun VoiceContent(
     }
 
     // The file arrived while the user was waiting on it: honour the tap that asked for it.
-    LaunchedEffect(filePath) {
-        if (filePath != null && playWhenReady && !prepared && !preparing) {
+    LaunchedEffect(filePath, player) {
+        if (filePath != null && player != null && playWhenReady && !prepared && !preparing) {
             val from = pendingStartAt ?: positionMs
             pendingStartAt = null
             start(from)

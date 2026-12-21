@@ -646,6 +646,7 @@ object ServiceLocator {
             // does a message that was still waiting to be sent: it goes out once its account
             // is back.
             reopenLocalState = {
+                resetKeySyncState()
                 com.nchat.app.network.E2eeResourceKeys.clearMemory()
                 local.reopen()
                 notifications.cancelAll()
@@ -653,6 +654,7 @@ object ServiceLocator {
             // "Log out and erase", and a phone that starts anew for an account: nothing of
             // whoever was here before stays, sealed or in the open — including sealed media indices.
             eraseLocalState = {
+                resetKeySyncState()
                 com.nchat.app.network.E2eeResourceKeys.clearMemory()
                 val gone = runCatching { local.erase() }.getOrDefault(false)
                 if (!gone) CrashLog.note("erase", IllegalStateException("not everything of the account could be removed"))
@@ -668,7 +670,10 @@ object ServiceLocator {
                 }
                 notifications.cancelAll()
             },
-            restoreOffer = restoreOffer
+            restoreOffer = restoreOffer,
+            eraseReplacedHandoffs = { arrivingUid ->
+                com.nchat.app.data.repository.StatusHandoffCleanup.clearExceptAccount(requireContext(), arrivingUid)
+            }
         )
     }
 
@@ -682,6 +687,9 @@ object ServiceLocator {
             syncKeys = { syncE2eeKeys() },
             wipeStatusCaches = { uid ->
                 com.nchat.app.feature.status.StatusMediaStore.wipe(requireContext(), uid)
+            },
+            eraseStatusHandoffs = { uid ->
+                com.nchat.app.data.repository.StatusHandoffCleanup.clearAccount(requireContext(), uid)
             }
         )
     }
@@ -727,45 +735,86 @@ object ServiceLocator {
         }
     }
 
-    /** When the keys were last confirmed with the server (`elapsedRealtime`), 0 for "not yet". */
-    @Volatile
-    private var keysConfirmedAt = 0L
-
     /** Between two confirmations; also bounds how long a replaced phone can go on unaware. */
     private const val KEY_SYNC_INTERVAL_MS = 6L * 60L * 60L * 1000L
 
+    /** Minimum pause after a failed non-forced sync so polling never spawns a request storm. */
+    private const val KEY_SYNC_FAILURE_COOLDOWN_MS = 30_000L
+
     /** Realtime event the server sends an account's phones when its encryption keys are replaced. */
     private const val KEYS_CHANGED_EVENT = "keys:changed"
+
+    /** Account- and generation-scoped key-sync scheduler with pending follow-up handoff. */
+    private val keySyncCoordinator = com.nchat.app.core.util.KeySyncCoordinator(
+        confirmIntervalMs = KEY_SYNC_INTERVAL_MS,
+        failureCooldownMs = KEY_SYNC_FAILURE_COOLDOWN_MS
+    )
+
+    private fun resetKeySyncState() {
+        keySyncCoordinator.reset()
+    }
 
     /**
      * Registers this phone's public keys, or confirms that they are still the account's, and
      * keeps the server supplied with one-time prekeys.
      *
-     * Called on launch, after a sign-in and whenever realtime connects; between two successful
-     * runs it waits [KEY_SYNC_INTERVAL_MS], since nothing changes that quickly. A failure is not
-     * an error to show anyone: the next call tries again, and a message that needs the keys
-     * before then registers them itself.
+     * Called on launch, after a sign-in, when realtime connects, and when status-key checks
+     * confirm this phone has no registered identity key. Deduplicates overlapping runs for the
+     * active account, queues a single follow-up when another account requests sync while a
+     * departing sync is still in flight, and enforces a short failure cooldown for non-forced callers.
      */
     fun syncE2eeKeys(force: Boolean = true) {
-        if (!tokens.signedIn.value) return
-        val confirmed = keysConfirmedAt
-        if (!force && confirmed != 0L && SystemClock.elapsedRealtime() - confirmed < KEY_SYNC_INTERVAL_MS) return
-        appScope.launch {
-            try {
-                if (endToEnd.sync() != null) keysConfirmedAt = SystemClock.elapsedRealtime()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: IOException) {
-                // No connection, or a server that is busy: expected, and tried again later.
-            } catch (error: ApiException) {
-                // Invalid or expired token — the session is being cleared (401) or forbidden (403).
-                // Not a crash; the sign-in screen handles it via TokenStore.sessionLost.
-                if (error.status != 401 && error.status != 403) {
+        val ticket = keySyncCoordinator.request(
+            signedIn = tokens.signedIn.value,
+            owner = tokens.userId,
+            force = force,
+            nowMs = SystemClock.elapsedRealtime()
+        ) ?: return
+        launchKeySync(ticket)
+    }
+
+    private fun launchKeySync(ticket: com.nchat.app.core.util.KeySyncCoordinator.Ticket) {
+        try {
+            appScope.launch {
+                var succeeded = false
+                var recordOutcome = false
+                try {
+                    if (!keySyncCoordinator.isCurrent(ticket, tokens.signedIn.value, tokens.userId)) {
+                        return@launch
+                    }
+                    val outcome = endToEnd.sync()
+                    succeeded = outcome != null
+                    recordOutcome = true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: IOException) {
+                    // No connection, or a server that is busy: expected, and tried again later.
+                    recordOutcome = true
+                } catch (error: ApiException) {
+                    recordOutcome = true
+                    // Invalid or expired token — the session is being cleared (401) or forbidden (403).
+                    // Not a crash; the sign-in screen handles it via TokenStore.sessionLost.
+                    if (error.status != 401 && error.status != 403) {
+                        CrashLog.note("e2ee key sync", error)
+                    }
+                } catch (error: Throwable) {
+                    recordOutcome = true
                     CrashLog.note("e2ee key sync", error)
+                } finally {
+                    val next = keySyncCoordinator.complete(
+                        ticket = ticket,
+                        succeeded = succeeded,
+                        recordOutcome = recordOutcome,
+                        nowMs = SystemClock.elapsedRealtime(),
+                        currentSignedIn = tokens.signedIn.value,
+                        currentOwner = tokens.userId
+                    )
+                    if (next != null) launchKeySync(next)
                 }
-            } catch (error: Throwable) {
-                CrashLog.note("e2ee key sync", error)
             }
+        } catch (error: Throwable) {
+            keySyncCoordinator.releaseAfterLaunchFailure()
+            throw error
         }
     }
 
@@ -776,7 +825,7 @@ object ServiceLocator {
      */
     private fun movedToAnotherPhone() {
         val refresh = tokens.refreshToken
-        keysConfirmedAt = 0L
+        resetKeySyncState()
         tokens.endForAnotherPhone()
         // Best effort: end this phone's session on the server too. No keys are withdrawn —
         // the ones registered now are the other phone's.
@@ -879,6 +928,26 @@ object ServiceLocator {
 
     val profile: UserProfile get() = profileRepository.profile.value
 }
+
+internal fun shouldStartKeySync(
+    signedIn: Boolean,
+    force: Boolean,
+    inFlight: Boolean,
+    nowMs: Long,
+    confirmedAtMs: Long,
+    failedAtMs: Long,
+    confirmIntervalMs: Long,
+    failureCooldownMs: Long
+): Boolean = com.nchat.app.core.util.evaluateKeySyncStart(
+    signedIn = signedIn,
+    force = force,
+    inFlight = inFlight,
+    nowMs = nowMs,
+    confirmedAtMs = confirmedAtMs,
+    failedAtMs = failedAtMs,
+    confirmIntervalMs = confirmIntervalMs,
+    failureCooldownMs = failureCooldownMs
+)
 
 /**
  * What a notification tap asked for: which conversation, and which message inside it.

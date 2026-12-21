@@ -56,6 +56,7 @@ class SealedVideoSource(
     @Volatile private var opened = false
     @Volatile private var aborted = false
     @Volatile private var activeCall: okhttp3.Call? = null
+    private val sleepLock = Object()
 
     /** The transfer listeners are told about — media3's four-event shape. */
     private var transferSpec: DataSpec? = null
@@ -76,7 +77,10 @@ class SealedVideoSource(
         tagChecked = false
         v1TagValid = false
         assumedComplete = false
-        aborted = false
+        synchronized(sleepLock) {
+            aborted = false
+            activeCall = null
+        }
         transferSpec = dataSpec
         transferIsNetwork = true
 
@@ -89,13 +93,14 @@ class SealedVideoSource(
         // own seeded file, or a clip an earlier view finished.
         val completed = StatusMediaStore.completedBytes(cacheFile)
         if (completed != null && fileLen >= completed) {
+            val remaining = requestLengthOrClose(raf, completed, dataSpec.position, dataSpec.length)
             StatusMediaStore.touch(cacheFile)
             totalPlain = completed
             opened = true
             transferIsNetwork = false
             listeners.forEach { it.onTransferInitializing(this, dataSpec, false) }
             listeners.forEach { it.onTransferStart(this, dataSpec, false) }
-            return totalPlain
+            return remaining
         }
 
         listeners.forEach { it.onTransferInitializing(this, dataSpec, true) }
@@ -106,17 +111,21 @@ class SealedVideoSource(
             // no metadata): it is the plaintext file itself — play it as far
             // as it goes instead of failing on a network that is not there.
             if (fileLen > 0) {
+                val remaining = requestLengthOrClose(raf, fileLen, dataSpec.position, dataSpec.length)
                 totalPlain = fileLen
                 assumedComplete = true
                 opened = true
                 transferIsNetwork = false
                 listeners.forEach { it.onTransferStart(this, dataSpec, false) }
-                return totalPlain
+                return remaining
             }
             runCatching { raf.close() }
             file = null
             throw e
         }
+
+        // Validate the requested position/length before truncating or starting transfer.
+        val remaining = requestLengthOrClose(raf, totalPlain, dataSpec.position, dataSpec.length)
 
         // Heal a torn or unmarked plaintext prefix before reading/appending.
         val healed = E2eeStatus.healedPlaintextLength(fileLen, totalPlain, header?.chunkBytes)
@@ -127,7 +136,20 @@ class SealedVideoSource(
 
         opened = true
         listeners.forEach { it.onTransferStart(this, dataSpec, true) }
-        return totalPlain
+        return remaining
+    }
+
+    private fun requestLengthOrClose(
+        raf: RandomAccessFile,
+        totalBytes: Long,
+        position: Long,
+        requestedLength: Long
+    ): Long = try {
+        StatusRangeResponse.requestLength(totalBytes, position, requestedLength)
+    } catch (e: IOException) {
+        runCatching { raf.close() }
+        file = null
+        throw e
     }
 
 
@@ -158,10 +180,18 @@ class SealedVideoSource(
     }
 
     override fun close() {
-        aborted = true
-        activeCall?.cancel()
-        activeCall = null
-        if (!opened) return
+        val callToCancel: okhttp3.Call? = synchronized(sleepLock) {
+            aborted = true
+            sleepLock.notifyAll()
+            activeCall.also { activeCall = null }
+        }
+        // Cancel outside the lock so callbacks or I/O teardown cannot deadlock with wait/notify.
+        callToCancel?.cancel()
+        if (!opened) {
+            runCatching { file?.close() }
+            file = null
+            return
+        }
         opened = false
         try {
             // A v1 prefix that ran to the end gets its tag checked now: a
@@ -329,24 +359,29 @@ class SealedVideoSource(
     private fun rangeGet(start: Long, end: Long): Pair<ByteArray, Long>? {
         if (start < 0 || end < start) throw IOException("invalid video byte range")
         for (attempt in 0 until MAX_RANGE_ATTEMPTS) {
-            if (aborted) return null
-            val request = Request.Builder().url(url).header("Range", "bytes=$start-$end").build()
-            val call = http.newCall(request)
-            activeCall = call
+            val call = synchronized(sleepLock) {
+                if (aborted) return null
+                http.newCall(Request.Builder().url(url).header("Range", "bytes=$start-$end").build())
+                    .also { activeCall = it }
+            }
             val response = try {
                 call.execute()
             } catch (_: Exception) {
-                activeCall = null
+                synchronized(sleepLock) {
+                    if (activeCall === call) activeCall = null
+                }
                 if (aborted || attempt + 1 >= MAX_RANGE_ATTEMPTS) return null
-                pauseBeforeRetry(attempt)
+                if (!pauseBeforeRetry(attempt)) return null
                 continue
             }
             try {
                 if (shouldRetryRangeStatus(response.code)) {
                     if (aborted || attempt + 1 >= MAX_RANGE_ATTEMPTS) return null
                     response.close()
-                    activeCall = null
-                    pauseBeforeRetry(attempt)
+                    synchronized(sleepLock) {
+                        if (activeCall === call) activeCall = null
+                    }
+                    if (!pauseBeforeRetry(attempt)) return null
                     continue
                 }
                 val body = response.body
@@ -374,23 +409,25 @@ class SealedVideoSource(
                 return null
             } catch (_: IOException) {
                 if (aborted || attempt + 1 >= MAX_RANGE_ATTEMPTS) return null
-                pauseBeforeRetry(attempt)
+                if (!pauseBeforeRetry(attempt)) return null
             } finally {
                 response.close()
-                activeCall = null
+                synchronized(sleepLock) {
+                    if (activeCall === call) activeCall = null
+                }
             }
         }
         return null
     }
 
-    private fun pauseBeforeRetry(attempt: Int) {
+    private fun pauseBeforeRetry(attempt: Int): Boolean {
         val delayMs = RANGE_RETRY_BACKOFF_MS.getOrElse(attempt) { 1_200L }
-        try {
-            Thread.sleep(delayMs)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            aborted = true
-        }
+        return waitBackoff(
+            lock = sleepLock,
+            delayMs = delayMs,
+            isAborted = { aborted },
+            onInterrupted = { aborted = true }
+        )
     }
 
     internal companion object {
@@ -399,6 +436,28 @@ class SealedVideoSource(
         const val LOW_RAM_PULL_BYTES = 256 * 1024
         const val MAX_RANGE_ATTEMPTS = 4
         val RANGE_RETRY_BACKOFF_MS = longArrayOf(250L, 600L, 1_200L)
+
+        /**
+         * Waits for [delayMs] on [lock] so [close] can wake the retry thread immediately.
+         * On [InterruptedException], marks aborted, restores the thread's interrupt flag,
+         * and returns `false` so the caller exits cleanly without starting another retry.
+         */
+        internal fun waitBackoff(
+            lock: Object,
+            delayMs: Long,
+            isAborted: () -> Boolean,
+            onInterrupted: () -> Unit
+        ): Boolean = synchronized(lock) {
+            if (isAborted()) return@synchronized false
+            try {
+                lock.wait(delayMs)
+                !isAborted()
+            } catch (_: InterruptedException) {
+                onInterrupted()
+                Thread.currentThread().interrupt()
+                false
+            }
+        }
 
         /** Retry only transient throttling or server failures; never auth/range/not-found errors. */
         internal fun shouldRetryRangeStatus(statusCode: Int): Boolean =

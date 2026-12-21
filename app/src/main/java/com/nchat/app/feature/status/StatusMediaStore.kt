@@ -27,24 +27,11 @@ object StatusMediaStore {
 
     /** The ceiling for opened status media (Phase B): 200 MB, LRU eviction. */
     private const val MAX_CACHE_BYTES = 200L * 1024 * 1024
-    private const val META_SUFFIX = ".meta"
+    private const val META_SUFFIX = com.nchat.app.core.util.StatusMediaSeed.META_SUFFIX
     private val fileLock = Any()
 
     private fun writeAtomically(target: File, bytes: ByteArray) {
-        val parent = target.parentFile ?: run { target.writeBytes(bytes); return }
-        if (!parent.exists()) parent.mkdirs()
-        val temp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
-        try {
-            temp.writeBytes(bytes)
-            if (!temp.renameTo(target)) {
-                if (target.exists()) target.delete()
-                if (!temp.renameTo(target)) {
-                    throw java.io.IOException("Could not move cached status file into place")
-                }
-            }
-        } finally {
-            if (temp.exists()) temp.delete()
-        }
+        com.nchat.app.core.util.StatusMediaSeed.writeAtomically(target, bytes)
     }
 
     /** Updates lastModified on both the data file and its completion marker. */
@@ -59,47 +46,40 @@ object StatusMediaStore {
      * Keeps the author's own copy at [rawUrl] the moment the upload is confirmed:
      * the viewer finds it here first, so opening your own photo, thumbnail or
      * video is instant and works with no network — WhatsApp's behaviour.
+     *
+     * Propagates I/O failures so callers can log them (without failing an already
+     * accepted upload); cache trimming remains best-effort in `finally`.
      */
     suspend fun seed(context: android.content.Context, rawUrl: String, bytes: ByteArray) =
         withContext(Dispatchers.IO) {
             if (rawUrl.isBlank() || bytes.isEmpty()) return@withContext
             synchronized(fileLock) {
-                runCatching {
+                try {
                     val file = cacheFile(context, resolveStatusMediaUrl(rawUrl))
-                    writeAtomically(file, bytes)
-                    markComplete(file, bytes.size.toLong())
+                    com.nchat.app.core.util.StatusMediaSeed.writeSeed(file, bytes)
+                } finally {
+                    trimToBudget(context)
                 }
-                trimToBudget(context)
             }
         }
 
-    /** File-backed counterpart of [seed] that copies straight on disk without heap buffering. */
+    /**
+     * File-backed counterpart of [seed] that copies straight on disk without heap
+     * buffering. Propagates I/O failures so callers can log them explicitly.
+     */
     suspend fun seedFile(context: android.content.Context, rawUrl: String, source: File) =
         withContext(Dispatchers.IO) {
             if (rawUrl.isBlank() || !source.isFile || source.length() <= 0L) return@withContext
             val total = source.length()
             synchronized(fileLock) {
-                runCatching {
+                try {
                     val target = cacheFile(context, resolveStatusMediaUrl(rawUrl))
-                    val parent = target.parentFile ?: return@runCatching
-                    if (!parent.exists()) parent.mkdirs()
-                    val temp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
-                    try {
-                        source.inputStream().use { input ->
-                            temp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
-                        }
-                        if (!temp.renameTo(target)) {
-                            if (target.exists()) target.delete()
-                            if (!temp.renameTo(target)) {
-                                throw java.io.IOException("Could not move cached status file into place")
-                            }
-                        }
-                        markComplete(target, total)
-                    } finally {
-                        if (temp.exists()) temp.delete()
+                    source.inputStream().use { input ->
+                        com.nchat.app.core.util.StatusMediaSeed.writeSeedStream(target, input, total)
                     }
+                } finally {
+                    trimToBudget(context)
                 }
-                trimToBudget(context)
             }
         }
 
@@ -114,9 +94,15 @@ object StatusMediaStore {
      * ever touching the network again.
      */
     fun markComplete(file: File, totalBytes: Long) {
+        runCatching { markCompleteOrThrow(file, totalBytes) }
+    }
+
+    internal fun markCompleteOrThrow(file: File, totalBytes: Long) {
         synchronized(fileLock) {
-            if (totalBytes <= 0L || !file.isFile || file.length() < totalBytes) return
-            runCatching { writeAtomically(File(file.path + ".meta"), totalBytes.toString().toByteArray(Charsets.UTF_8)) }
+            if (totalBytes <= 0L || !file.isFile || file.length() < totalBytes) {
+                throw java.io.IOException("Cannot mark incomplete status cache file complete")
+            }
+            com.nchat.app.core.util.StatusMediaSeed.writeMarker(file, totalBytes)
         }
     }
 
@@ -160,7 +146,13 @@ object StatusMediaStore {
         }
         val raw = MediaFiles.bytes(url).getOrElse { throw it }
         val key = E2eeResourceKeys.getStatus(statusId)
-            ?: runCatching { E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+            ?: try {
+                E2eeResourceKeys.fetchStatusKey(statusId, ownerId)
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                null
+            }
         // Whole-file opens answer format v1 and v2 alike (Phase D): a chunked
         // blob is opened record by record, an older one in a single pass. A
         // blob that will not open is an error — the ciphertext itself is never

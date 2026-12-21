@@ -331,4 +331,23 @@ class E2eeMediaStreamTest {
             }
         }
     }
+
+    @Test
+    fun videoOpenReportsRemainingRequestedBytesAfterSeek() {
+        assertEquals(900L, StatusRangeResponse.requestLength(1000L, 100L, -1L))
+        assertEquals(50L, StatusRangeResponse.requestLength(1000L, 100L, 50L))
+        assertEquals(100L, StatusRangeResponse.requestLength(1000L, 900L, 500L))
+        assertEquals(0L, StatusRangeResponse.requestLength(1000L, 1000L, -1L))
+        assertEquals(0L, StatusRangeResponse.requestLength(1000L, 1000L, 50L))
+        for (bad in listOf(-1L to -1L, 1001L to -1L, 0L to -1L)) {
+            val total = if (bad.first == 0L && bad.second == -1L) -1L else 1000L
+            var rejected = false
+            try {
+                StatusRangeResponse.requestLength(total, bad.first, bad.second)
+            } catch (_: java.io.IOException) {
+                rejected = true
+            }
+            assertTrue("expected IOException for total=$total pos=${bad.first}", rejected)
+        }
+    }
 }

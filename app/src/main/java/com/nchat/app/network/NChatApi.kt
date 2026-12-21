@@ -1001,6 +1001,8 @@ class NChatApi(private val client: ApiClient) {
         return runCatching { decode<StatusKeyDistributeResponse>(raw) }.getOrDefault(StatusKeyDistributeResponse())
     }
     suspend fun fetchStatusKey(statusId: String): EnvelopeDto? = try { decode(client.get("/e2ee/status-keys/$statusId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
+    /** Fetches a status key without collapsing HTTP 404 to null so diagnostics can surface the server message. */
+    suspend fun fetchStatusKeyOrThrow(statusId: String): EnvelopeDto = decode(client.get("/e2ee/status-keys/$statusId"))
     suspend fun fetchStatusKeys(statusIds: List<String>): StatusKeysEnvelope = decode(client.post("/e2ee/status-keys/fetch", body { putJsonArray("status_ids") { statusIds.forEach { add(it) } } }))
 
     suspend fun distributePollKeys(pollId: String, keys: List<GroupKey>) {

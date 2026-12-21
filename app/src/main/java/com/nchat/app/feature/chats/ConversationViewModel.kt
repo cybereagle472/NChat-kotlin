@@ -12,7 +12,9 @@ import com.nchat.app.core.util.PickedFile
 import com.nchat.app.data.local.DraftStore
 import com.nchat.app.data.repository.ChatRepository
 import com.nchat.app.network.PeerSecurity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withContext
 
 class ConversationViewModel(
     val chatId: String,
@@ -168,12 +171,15 @@ class ConversationViewModel(
         draftJob?.cancel()
         draftJob = viewModelScope.launch {
             delay(350)
-            drafts?.set(chatId, value)
+            // Read current composer text at write time on IO so a Send racing this
+            // timer can never be overwritten with stale draft text.
+            withContext(Dispatchers.IO) { drafts?.set(chatId, _composerText.value) }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
+        // Final synchronous flush as the scope tears down.
         draftJob?.cancel()
         drafts?.set(chatId, _composerText.value)
     }
@@ -196,8 +202,12 @@ class ConversationViewModel(
         _replyTo.value = null
         _statusQuote.value = null
         repository.setTyping(chatId, false)
+        val pendingDraft = draftJob
         draftJob?.cancel()
-        drafts?.clear(chatId)
+        viewModelScope.launch {
+            pendingDraft?.cancelAndJoin()
+            withContext(Dispatchers.IO) { drafts?.clear(chatId) }
+        }
     }
 
     /** Quotes [messageId] straight from a swipe, without going through the menu. */

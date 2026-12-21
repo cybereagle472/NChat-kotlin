@@ -101,6 +101,7 @@ import com.nchat.app.data.repository.StatusPost
 import com.nchat.app.ui.components.NcHeaderAction
 import com.nchat.app.ui.components.NcTabHeader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -166,8 +167,15 @@ fun StatusScreen(
     LaunchedEffect(isViewing) {
         onViewingChange(isViewing)
         // Fresh rows fold into the open run through the statuses effect below —
-        // a status whose key or payload arrived late fills in within a second.
-        if (isViewing) onRefresh()
+        // a status whose key or payload arrived late fills in, and deletions are
+        // noticed on tab entry, on viewer close, and every 20s while open.
+        onRefresh()
+        if (isViewing) {
+            while (true) {
+                delay(20_000)
+                onRefresh()
+            }
+        }
     }
     DisposableEffect(Unit) { onDispose { onViewingChange(false) } }
     // The compose speed-dial FAB — the one entry point for posting, now that

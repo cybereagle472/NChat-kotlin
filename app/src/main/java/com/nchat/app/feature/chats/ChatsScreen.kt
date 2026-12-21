@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -888,24 +889,39 @@ private fun DeliveryFailed() {
 @Composable
 private fun DeliveryTick(state: DeliveryState?) {
     if (state == null) return
-    val icon = when (state) {
-        DeliveryState.Sending -> Icons.Rounded.Schedule
-        DeliveryState.Sent -> Icons.Rounded.Check
-        DeliveryState.Delivered -> Icons.Rounded.DoneAll
-        DeliveryState.Read -> Icons.Rounded.DoneAll
+    // The list carries NChat's star mark, same as the bubble: a clock while
+    // sending, one star = sent, two = delivered, two green = seen.
+    val seen = state == DeliveryState.Read
+    val doubleMark = state == DeliveryState.Delivered || seen
+    val tint = if (seen) NcTheme.extra.readTick else NcTheme.extra.textMuted
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+        Icon(
+            imageVector = if (state == DeliveryState.Sending) {
+                Icons.Rounded.Schedule
+            } else {
+                Icons.Rounded.Star
+            },
+            contentDescription = when {
+                seen -> "Read"
+                state == DeliveryState.Sending -> "Sending"
+                doubleMark -> "Delivered"
+                else -> "Sent"
+            },
+            tint = tint,
+            modifier = Modifier.size(14.dp)
+        )
+        if (doubleMark) {
+            Icon(
+                imageVector = Icons.Rounded.Star,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(14.dp)
+            )
+        }
     }
-    val description = when (state) {
-        DeliveryState.Sending -> "Sending"
-        DeliveryState.Sent -> "Sent"
-        DeliveryState.Delivered -> "Delivered"
-        DeliveryState.Read -> "Read"
-    }
-    Icon(
-        imageVector = icon,
-        contentDescription = description,
-        tint = if (state == DeliveryState.Read) NcTheme.extra.readTick else NcTheme.extra.textMuted,
-        modifier = Modifier.size(14.dp)
-    )
 }
 
 @Composable

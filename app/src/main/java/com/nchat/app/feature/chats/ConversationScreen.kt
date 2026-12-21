@@ -265,7 +265,10 @@ fun ConversationScreen(
     var lastStates by remember(chatId) { mutableStateOf<Map<String, DeliveryState>?>(null) }
 
     LaunchedEffect(chatId, messages) {
-        val states = messages.associate { it.id to it.state }
+        // Key by clientMessageId (falling back to row id) so the local-bubble ->
+        // server-row ack swap preserves the Sending state and plays the sent sound.
+        fun identity(message: Message): String = message.clientMessageId ?: message.id
+        val states = messages.associate { identity(it) to it.state }
         val previous = lastStates
         lastStates = states
         if (previous == null) return@LaunchedEffect
@@ -275,7 +278,7 @@ fun ConversationScreen(
         // older history sliding in behind it.
         val arrived = messages.any { message ->
             !message.isMine &&
-                message.id !in previous &&
+                identity(message) !in previous &&
                 message.timestamp >= openedAt - CLOCK_GRACE_MS
         }
         if (arrived) ChatSounds.incoming()
@@ -283,7 +286,9 @@ fun ConversationScreen(
         // Our own message actually leaving: the whoosh belongs to the server accepting it, not to
         // the finger on the button. A message that never sends never makes the sound.
         val left = messages.any { message ->
-            message.isMine && previous[message.id] == DeliveryState.Sending && message.state != DeliveryState.Sending
+            message.isMine &&
+                previous[identity(message)] == DeliveryState.Sending &&
+                message.state != DeliveryState.Sending
         }
         if (left) ChatSounds.sent()
     }
@@ -420,7 +425,8 @@ fun ConversationScreen(
     }
     LaunchedEffect(chatId, isGroupChat, resumeVersion, deviceOnline) {
         if (!isGroupChat) {
-            ServiceLocator.friendRepository.refresh()
+            // Check only whether the peer account was deleted (the friend graph
+            // already refreshes on socket connect/events); re-check every 5 min.
             while (true) {
                 try {
                     ServiceLocator.api.user(chatId).profile?.let { checkedDeleted = it.deleted }
@@ -431,7 +437,7 @@ fun ConversationScreen(
                 } finally {
                     checkedPeer = true
                 }
-                delay(30_000)
+                delay(300_000)
                 if (lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED) break
             }
         }
@@ -585,7 +591,7 @@ fun ConversationScreen(
     }
     val firstUnreadId by viewModel.firstUnreadId.collectAsStateWithLifecycle()
     val timeline = remember(messages, firstUnreadId) {
-        buildTimeline(messages, firstUnreadId) { timestamp -> TimeFormat.daySeparator(timestamp) }
+        buildTimeline(messages, firstUnreadId, cachedDayLabels { timestamp -> TimeFormat.daySeparator(timestamp) })
     }
     val typingRow = if (chat?.isTyping == true) 1 else 0
     val scope = rememberCoroutineScope()
@@ -596,6 +602,8 @@ fun ConversationScreen(
     // themselves; otherwise new traffic must never yank the viewport away.
     val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
     var didInitialScroll by remember { mutableStateOf(false) }
+    var previousNewestId by remember(chatId) { mutableStateOf<String?>(null) }
+    var previousMessageIds by remember(chatId) { mutableStateOf<Set<String>>(emptySet()) }
 
     /*
      * Land on the message the notification was about.
@@ -618,7 +626,12 @@ fun ConversationScreen(
         highlightId = target
     }
 
-    LaunchedEffect(timeline.size, typingRow) {
+    LaunchedEffect(timeline.size, typingRow, messages.lastOrNull()?.id) {
+        val previous = previousNewestId
+        val newestId = messages.lastOrNull()?.let { it.clientMessageId ?: it.id }
+        val newestAlreadyPresent = newestId in previousMessageIds
+        previousNewestId = newestId
+        previousMessageIds = messages.mapTo(HashSet()) { it.clientMessageId ?: it.id }
         val last = timeline.lastIndex + typingRow
         if (last < 0) return@LaunchedEffect
         if (!didInitialScroll) {
@@ -628,7 +641,7 @@ fun ConversationScreen(
             listState.scrollToItem(if (marker >= 0) marker else last)
             return@LaunchedEffect
         }
-        if (atBottom || messages.lastOrNull()?.isMine == true) {
+        if (shouldFollowConversation(previous, newestId, messages.lastOrNull()?.isMine == true, atBottom, newestAlreadyPresent)) {
             listState.animateScrollToItem(last)
         }
     }

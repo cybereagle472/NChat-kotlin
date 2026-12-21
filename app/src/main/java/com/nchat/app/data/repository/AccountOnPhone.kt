@@ -37,6 +37,14 @@ class AccountOnPhone(
     private val eraseLocalState: () -> Unit = {},
     /** Who is to be asked "Restore your messages?". */
     private val restoreOffer: RestoreOffer? = null,
+    /**
+     * Clears persisted status-handoff audience entries belonging to any account
+     * other than [arrivingUserId] when a new account replaces the previous local
+     * account ([startedAnew] == true). Called explicitly with the arriving id so
+     * it never depends on `tokens.userId` after identity overwrite, and never
+     * clears valid entries for [arrivingUserId] or on same-account [LogOut.Keep].
+     */
+    private val eraseReplacedHandoffs: (arrivingUserId: String) -> Unit = {},
 ) {
 
     /**
@@ -52,6 +60,7 @@ class AccountOnPhone(
             // The phone held nothing of this account. Whatever the stores still have was
             // somebody else's, or sealed with keys that are gone: it goes.
             eraseLocalState()
+            if (userId != null) eraseReplacedHandoffs(userId)
         } else {
             // Its keys were here — and so is what it left when it logged out.
             reopenLocalState()

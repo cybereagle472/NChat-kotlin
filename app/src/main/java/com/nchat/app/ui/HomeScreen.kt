@@ -182,8 +182,11 @@ fun HomeScreen(
          */
         if (chats.isEmpty()) ServiceLocator.chatRepository.refresh()
         ServiceLocator.friendRepository.refresh()
-        if (statuses.isEmpty()) ServiceLocator.statusRepository.refresh()
+        ServiceLocator.statusRepository.refresh()
         if (calls.isEmpty()) ServiceLocator.callRepository.refresh()
+    }
+    LaunchedEffect(deviceOnline) {
+        if (deviceOnline) ServiceLocator.statusRepository.refresh()
     }
     // ── status freshness ────────────────────────────────────────────────────
     // WhatsApp's contract with the reader: a status posted while the app is open

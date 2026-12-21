@@ -49,7 +49,7 @@ APP_MAIN=(
   feature/chats/EncryptionMarks.kt feature/chats/ChatPreview.kt core/util/VideoPlan.kt
   feature/chats/ConversationTimeline.kt feature/chats/RestoreText.kt
   feature/settings/BackupText.kt feature/settings/LogOutText.kt
-  core/util/CacheBudget.kt
+  core/util/CacheBudget.kt core/util/StatusMediaSeed.kt core/util/StatusHandoffPolicy.kt core/util/KeySyncCoordinator.kt
 )
 APP_TESTS=(
   data/local/LocalStoresTest data/local/MessageStoreTest data/local/OutboxStoreTest
@@ -63,7 +63,7 @@ APP_TESTS=(
   contract/StatusStreamContractTest contract/StatusMasterContractTest
   contract/StatusChunkedContractTest contract/OfflineCacheContractTest
   contract/StatusFixesContractTest
-  core/util/CacheBudgetTest
+  core/util/CacheBudgetTest core/util/StatusMediaSeedTest core/util/StatusHandoffPolicyTest core/util/KeySyncCoordinatorTest
 )
 
 mkdir -p "$TOOLS"

@@ -213,13 +213,16 @@ fun StatusViewer(
         if (!isVideo && !isPhoto && !isPendingE2eeText) onViewed(current.id)
     }
 
-    // Actively re-poll while an E2EE text status waits for its key so the real
-    // decrypted text appears as soon as the sender's hand-off lands.
+    /**
+     * Polling cadence while an E2EE text status waits for its key (~116s total):
+     * quick initial checks for fast hand-offs, then widening intervals so a slow
+     * retry completes without flooding the server.
+     */
     LaunchedEffect(current.id, isPendingE2eeText) {
         if (!isPendingE2eeText) return@LaunchedEffect
-        repeat(20) {
+        for (waitMs in KEY_POLL_DELAYS_MS) {
+            delay(waitMs)
             refreshCallback.value.invoke()
-            delay(4_000)
         }
     }
 
@@ -345,7 +348,28 @@ fun StatusViewer(
                 contentAlignment = Alignment.Center
             ) {
                 if (isPendingE2eeText) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                    var keyNote by remember(current.id) {
+                        mutableStateOf(com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(current.id))
+                    }
+                    LaunchedEffect(current.id) {
+                        while (true) {
+                            keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(current.id)
+                            delay(1_200)
+                        }
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                        if (keyNote.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = keyNote,
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = NcSpace.xxxl)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -383,6 +407,28 @@ fun StatusViewer(
                         vertical = if (isPhoto || isVideo) 84.dp else 0.dp
                     )
             )
+        }
+
+        // On the author's own status, show key-delivery progress and retry countdown.
+        if (current.isMine) {
+            var handoffNote by remember(current.id) { mutableStateOf("") }
+            LaunchedEffect(current.id) {
+                while (true) {
+                    handoffNote = com.nchat.app.network.E2eeResourceKeys.lastHandoffNote
+                    delay(1_500)
+                }
+            }
+            if (handoffNote.isNotBlank()) {
+                Text(
+                    text = "Key delivery: $handoffNote",
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = NcSpace.lg, vertical = 72.dp)
+                )
+            }
         }
 
         // Who saw *this* update of mine — per segment, the way WhatsApp shows it.
@@ -623,11 +669,18 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
     // loader, which could only feed it ciphertext to fail on.
     var keyPending by remember(statusId) { mutableStateOf(false) }
     var keyAttempt by remember(statusId) { mutableStateOf(0) }
+    var keyNote by remember(statusId) { mutableStateOf("") }
     var localImage by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(statusId, ownerId, url, keyAttempt) {
         var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
-            ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+            ?: try {
+                com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId)
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                null
+            }
         // The author's key hand-off lands just after the row does: a status that
         // declares itself sealed waits for it, instead of treating the ciphertext
         // as an old plaintext picture and failing on it. After the first 15s the
@@ -645,9 +698,17 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
             }
             delay(1_200)
             waited += 1_200
+            keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(statusId)
             key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             if (key == null && waited % 6_000 == 0) {
-                key = runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
+                key = try {
+                    com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId)
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    null
+                }
+                keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(statusId)
             }
         }
         keyPending = false
@@ -691,6 +752,16 @@ private fun StatusPhoto(url: String, thumbnailUrl: String?, statusId: String, ow
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 14.sp
                     )
+                    if (keyNote.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = keyNote,
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = NcSpace.xxxl)
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     TextButton(onClick = { keyAttempt++ }) { Text("Retry") }
                 }
@@ -836,38 +907,57 @@ private fun StatusVideo(
     var statusKey by remember(statusId) { mutableStateOf<ByteArray?>(null) }
     var localFile by remember(statusId) { mutableStateOf<java.io.File?>(null) }
     var localThumb by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    val retryRequests = remember(statusId) {
+        kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    }
+    DisposableEffect(retryRequests) { onDispose { retryRequests.close() } }
+    var keyPending by remember(statusId) { mutableStateOf(false) }
+    var keyNote by remember(statusId) { mutableStateOf("") }
     LaunchedEffect(statusId, ownerId, url) {
         var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
-            ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId) }.getOrNull()
-        // Same race as the photo: a sealed clip waits briefly for the key that is
-        // still being handed over before it would stream ciphertext as a movie.
+            ?: try {
+                com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId)
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                null
+            }
+        keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(statusId)
+        // Same persistent wait as StatusPhoto: never stream ciphertext for a sealed
+        // clip. After 15s, show an honest waiting state with Retry while continuing
+        // to check locally every 1.2s and fetch over the network every 6s.
         var waited = 0
-        while (key == null && expectKey && waited < STATUS_KEY_WAIT_MS) {
-            delay(1_200)
-            waited += 1_200
+        while (key == null && expectKey) {
+            if (waited >= STATUS_KEY_WAIT_MS && !keyPending) {
+                keyPending = true
+            }
+            val received = kotlinx.coroutines.withTimeoutOrNull(1_200L) {
+                retryRequests.receiveCatching()
+            }
+            if (received != null && !received.isSuccess) return@LaunchedEffect
+            val manualRetry = received?.isSuccess == true
+            waited = if (manualRetry) 0 else waited + 1_200
+            keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(statusId)
             key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             // Check the local hand-off frequently, but do not issue a network
-            // key fetch on every tick while the viewer is waiting to start.
-            if (key == null && waited % 6_000 == 0) {
-                key = runCatching {
+            // key fetch on every tick unless the user explicitly tapped Retry.
+            if (key == null && (manualRetry || waited % 6_000 == 0)) {
+                key = try {
                     com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId)
-                }.getOrNull()
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    null
+                }
+                keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(statusId)
             }
         }
+        keyPending = false
         hasKey = key != null
         statusKey = key
-        // A sealed clip whose key never arrived must not be streamed as if it were
-        // plaintext: the bytes on the wire are ciphertext, and playing them would
-        // only burn bandwidth before failing. Fail honestly instead — the refresh
-        // that runs when the viewer opens may deliver the key for the next attempt.
-        if (expectKey && key == null) {
-            failed = true
-            failedCallback.value.invoke()
-            return@LaunchedEffect
-        }
-        // Start the player as soon as its key is known. Loading a poster is only
-        // a visual enhancement; it must not hold the video behind another
-        // network request.
+        // Start the player as soon as its key is known (or for legacy plaintext).
+        // Loading a poster is only a visual enhancement; it must not hold the video
+        // behind another network request.
         resolved = true
     }
 
@@ -968,6 +1058,17 @@ private fun StatusVideo(
         if (paused) view.pause() else view.play()
     }
 
+    // Fail cleanly if a clip never reaches its first ready frame within 30s,
+    // instead of spinning forever on a stalled or unreadable stream.
+    LaunchedEffect(player) {
+        val view = player ?: return@LaunchedEffect
+        delay(STATUS_VIDEO_FIRST_FRAME_TIMEOUT_MS)
+        if (player === view && !ready && !failed) {
+            failed = true
+            failedCallback.value.invoke()
+        }
+    }
+
     // Progress from the player's own position: it holds still while buffering or paused,
     // and runs only while the clip is playing — the bar never promises what was not watched.
     LaunchedEffect(player, paused) {
@@ -1018,11 +1119,42 @@ private fun StatusVideo(
                 update = { playerView -> playerView.player = active }
             )
         }
-        // Spinner while the source is unresolved (a sealed clip may be waiting
-        // out the key hand-off), or once it is playing but not yet ready with
-        // no poster to show.
-        if (!failed && ((!ready && (hasKey || expectKey || thumbnailUrl.isNullOrBlank())) || !resolved)) {
-            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+        // Persistent honest waiting state for a sealed clip whose key has not
+        // landed after STATUS_KEY_WAIT_MS, or spinner while resolving/buffering.
+        if (!failed && !resolved && expectKey && keyPending) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "Waiting for the encryption key…",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 14.sp
+                )
+                if (keyNote.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = keyNote,
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = NcSpace.xxxl)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                TextButton(onClick = { retryRequests.trySend(Unit) }) { Text("Retry") }
+            }
+        } else if (!failed && ((!ready && (hasKey || expectKey || thumbnailUrl.isNullOrBlank())) || !resolved)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                if (!resolved && expectKey && !hasKey && keyNote.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = keyNote,
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = NcSpace.xxxl)
+                    )
+                }
+            }
         }
     }
 }
@@ -1062,6 +1194,13 @@ private const val STATUS_VIDEO_CACHE_BYTES = 128L * 1024 * 1024
  * poster holds the screen, instead of streaming ciphertext as a movie.
  */
 private const val STATUS_KEY_WAIT_MS = 15_000
+private const val STATUS_VIDEO_FIRST_FRAME_TIMEOUT_MS = 30_000L
+
+/** 14 widening polls totaling 116s while an E2EE text status waits for its key. */
+internal val KEY_POLL_DELAYS_MS = longArrayOf(
+    2_000L, 4_000L, 4_000L, 4_000L, 6_000L, 6_000L, 8_000L,
+    8_000L, 10_000L, 10_000L, 12_000L, 12_000L, 15_000L, 15_000L
+)
 
 /** Resolve a status media URL that may be relative (\"/media/file/...\") to an absolute one. */
 private fun resolveStatusMediaUrl(raw: String): String {

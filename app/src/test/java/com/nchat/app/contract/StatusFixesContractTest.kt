@@ -1,5 +1,6 @@
 package com.nchat.app.contract
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -100,8 +101,15 @@ class StatusFixesContractTest {
                 source.contains("statusCode == 429 || statusCode in 500..599"))
         assertTrue("v2 pulls coalesce contiguous records with low-RAM budget cap",
             source.contains("fun pullRecordCount(") && source.contains("lowRam -> 256 * 1024"))
-        assertTrue("closing source cancels in-flight HTTP call",
-            source.contains("activeCall?.cancel()"))
+        assertTrue("closing source cancels in-flight HTTP call outside sleepLock",
+            source.contains("private val sleepLock = Object()") &&
+                source.contains("callToCancel?.cancel()") &&
+                source.contains("sleepLock.notifyAll()"))
+        assertTrue("pauseBeforeRetry restores interrupt status and aborts retry loop",
+            source.contains("Thread.currentThread().interrupt()") &&
+                source.contains("if (!pauseBeforeRetry(attempt)) return null"))
+        assertTrue("closing before open completes still releases any partial file handle",
+            source.contains("if (!opened) {\n            runCatching { file?.close() }"))
 
         val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
         assertTrue("ExoPlayer uses bounded statusLoadControl",
@@ -124,5 +132,291 @@ class StatusFixesContractTest {
         val trace = read("app/src/main/java/com/nchat/app/core/diagnostics/CallTrace.kt")
         assertTrue("CallTrace records ended timestamp for diagnostics",
             trace.contains("KEY_ENDED_AT") && trace.contains("fun lastCallEndedAt()"))
+    }
+
+    @Test
+    fun reliabilityFixesAndRestoredDraftImprovementsAreWired() {
+        val e2eeClient = read("app/src/main/java/com/nchat/app/network/E2eeClient.kt")
+        assertTrue("E2eeClient exposes internal markDelivered helper without altering DM send",
+            e2eeClient.contains("internal fun markDelivered(peerId: String, clientId: String, editOf: String? = null)") &&
+                e2eeClient.contains("delivered(peerId, targetOf(clientId, editOf))"))
+
+        val keys = read("app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt")
+        assertTrue("only fully confirmed status-key batches call markDelivered",
+            keys.contains("fun confirmedStatusKeyRecipients(") &&
+                keys.contains("client.markDelivered(recipientId, \"status:\$statusId:\$recipientId\")"))
+        assertTrue("diagnostic notes are reset on clearMemory for account isolation",
+            keys.contains("lastStatusKeyNote = \"\"") && keys.contains("lastHandoffNote = \"\""))
+        assertTrue("batch and single key fetches rethrow CancellationException",
+            keys.contains("catch (cancelled: kotlinx.coroutines.CancellationException)"))
+
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        assertTrue("refresh uses StatusRefreshCoordinator with stateLock and mutex (no AtomicBoolean)",
+            repo.contains("class StatusRefreshCoordinator(") &&
+                repo.contains("internal fun Job?.isIncomplete(): Boolean = this != null && !isCompleted && !isCancelled") &&
+                !repo.contains("AtomicBoolean"))
+        val snapshot = repo.substringAfter("private suspend fun runRefreshSnapshot")
+            .substringBefore("The offline copy of this account's list:")
+        assertTrue("refresh uses StatusRefreshCoordinator without recursive refresh inside runRefreshSnapshot",
+            repo.contains("refreshCoordinator.request(accountId)") &&
+                !snapshot.contains("if (isCurrentAccount(accountId)) refresh()"))
+        assertTrue("account-scoped audience heal and reconnect catch-up are present",
+            repo.contains("rememberStatusAudience(") &&
+                repo.contains("healActiveStatusKeys(") &&
+                repo.contains("socket.state.collectLatest"))
+        assertTrue("existing backoff constants and network-fetch guard stay intact",
+            repo.contains("KEY_RETRY_BACKOFF_MS") &&
+                repo.contains("KEY_DIST_BACKOFF_MS") &&
+                repo.contains("allowNetworkKeyFetch = false"))
+        assertTrue("photo status seeds locally before returning and logs failures",
+            repo.contains("Own status local preview could not be saved"))
+
+        val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
+        assertTrue("viewer polls with 14-step 116s KEY_POLL_DELAYS_MS before calling refresh",
+            viewer.contains("internal val KEY_POLL_DELAYS_MS = longArrayOf(") &&
+                viewer.contains("delay(waitMs)\n            refreshCallback.value.invoke()"))
+        assertTrue("video has 30s first-frame timeout and owner shows key delivery line",
+            viewer.contains("STATUS_VIDEO_FIRST_FRAME_TIMEOUT_MS = 30_000L") &&
+                viewer.contains("\"Key delivery: \$handoffNote\""))
+        assertFalse("blank pending text statuses do not fabricate caption fallback text",
+            viewer.contains("Waiting for this status’s encryption key…"))
+
+        val screen = read("app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt")
+        assertTrue("StatusScreen refreshes on enter/close and polls every 20s while viewing",
+            screen.contains("delay(20_000)") && screen.contains("if (isViewing)"))
+
+        val home = read("app/src/main/java/com/nchat/app/ui/HomeScreen.kt")
+        assertFalse("HomeScreen refreshes statuses unconditionally",
+            home.contains("if (statuses.isEmpty()) ServiceLocator.statusRepository.refresh()"))
+        assertTrue("HomeScreen refreshes statuses when coming online",
+            home.contains("LaunchedEffect(deviceOnline)"))
+
+        val colors = read("app/src/main/java/com/nchat/app/core/designsystem/NcColor.kt")
+        assertFalse("readTick switched from Sky to Green500",
+            colors.contains("readTick = NcPalette.Sky"))
+        val bubble = read("app/src/main/java/com/nchat/app/feature/chats/MessageBubble.kt")
+        assertTrue("message bubble uses green star seen mark and lazy MediaPlayer",
+            bubble.contains("0xFF22C55E") && bubble.contains("var playerRequested by remember(mediaUrl)"))
+        val chats = read("app/src/main/java/com/nchat/app/feature/chats/ChatsScreen.kt")
+        assertTrue("chat list uses star delivery marks", chats.contains("Icons.Rounded.Star"))
+        val backdrop = read("app/src/main/java/com/nchat/app/feature/chats/ChatBackdrop.kt")
+        assertTrue("mesh backdrop uses 100ms throttled clock", backdrop.contains("elapsedMs - lastEmitted >= 100L"))
+        val vm = read("app/src/main/java/com/nchat/app/feature/chats/ConversationViewModel.kt")
+        assertTrue("draft writes happen off main thread and clear awaits cancelAndJoin",
+            vm.contains("pendingDraft?.cancelAndJoin()") && vm.contains("withContext(Dispatchers.IO)"))
+        val chatRepo = read("app/src/main/java/com/nchat/app/data/repository/RemoteChatRepository.kt")
+        assertTrue("retrySend captures ownerId synchronously and acquires deliveryGate inside SerialOutboxRunner",
+            chatRepo.contains("val ownerId = OutboxOwnerGuard.captureOwner { myId } ?: return") &&
+                chatRepo.contains("if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@submit") &&
+                chatRepo.contains("if (!deliveryGate.tryAcquire(messageId))"))
+        assertTrue("deferred outbox writes run serially on Dispatchers.IO without stalling next enqueue",
+            chatRepo.contains("private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO") &&
+                chatRepo.contains("private val outboxRunner = SerialOutboxRunner(scope, ioDispatcher)") &&
+                chatRepo.contains("private suspend fun deliver(entry: OutboxEntry, expectedOwnerId: String? = null) = withContext(ioDispatcher)") &&
+                chatRepo.contains("scope.launch(ioDispatcher) { deliver(entry, ownerId) }") &&
+                chatRepo.contains("scope.launch(ioDispatcher) {\n            if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch"))
+        val authRepo = read("app/src/main/java/com/nchat/app/data/repository/RemoteAuthRepository.kt")
+        assertTrue("deleteAccount, LogOut.Erase, and adopt capture departing uid before overwriting tokens",
+            authRepo.contains("runCatching { eraseStatusHandoffs(uid) }") &&
+                authRepo.contains("if (how == LogOut.Erase) {\n            runCatching { eraseStatusHandoffs(uid) }\n        }") &&
+                authRepo.contains("val previousUserId = tokens.userId?.takeIf { it.isNotBlank() }"))
+        val accountOnPhone = read("app/src/main/java/com/nchat/app/data/repository/AccountOnPhone.kt")
+        assertTrue("AccountOnPhone clears replaced handoffs with arriving userId on startedAnew only",
+            accountOnPhone.contains("if (userId != null) eraseReplacedHandoffs(userId)"))
+        val locator = read("app/src/main/java/com/nchat/app/data/ServiceLocator.kt")
+        assertTrue("ServiceLocator wires clearExceptAccount on replacement and clearAccount on explicit erase",
+            !locator.contains("StatusHandoffCleanup.clearAccount(requireContext(), currentOwner)") &&
+                locator.contains("StatusHandoffCleanup.clearExceptAccount(requireContext(), arrivingUid)") &&
+                locator.contains("eraseStatusHandoffs = { uid ->\n                com.nchat.app.data.repository.StatusHandoffCleanup.clearAccount(requireContext(), uid)\n            }"))
+        assertTrue("StatusRepository forgets deleted handoffs and prunes stale IDs only when mineResult succeeds",
+            repo.contains("forgetStatusAudience(accountId, deletedId)") &&
+                repo.contains("pruneNonLive = mineResult.isSuccess"))
+        assertTrue("sendStatusKeyWithRetry rethrows CancellationException before general catch",
+            keys.contains("response = sendStatusKeyWithRetry(") &&
+                keys.contains("catch (cancelled: kotlinx.coroutines.CancellationException) {\n            throw cancelled\n        }"))
+        val conv = read("app/src/main/java/com/nchat/app/feature/chats/ConversationScreen.kt")
+        assertTrue("peer deleted check runs every 5 minutes without full friend graph refresh",
+            conv.contains("delay(300_000)") && !conv.contains("ServiceLocator.friendRepository.refresh()"))
+    }
+
+    @Test
+    fun sealedVideoOpenReturnsRemainingRequestLengthAndPreservesHealedPrefix() {
+        val validator = read("app/src/main/java/com/nchat/app/network/StatusRangeResponse.kt")
+        val source = read("app/src/main/java/com/nchat/app/feature/status/SealedVideoSource.kt")
+        assertTrue("StatusRangeResponse defines requestLength without restoring buggy resumablePrefix",
+            validator.contains("fun requestLength(totalBytes: Long, position: Long, requestedLength: Long): Long") &&
+                !validator.contains("fun resumablePrefix("))
+        assertEquals(
+            "all three open() return paths validate remaining bytes via requestLengthOrClose",
+            3,
+            Regex("requestLengthOrClose\\(").findAll(source).count() - 1
+        )
+        assertTrue("SealedVideoSource preserves E2eeStatus.healedPlaintextLength",
+            source.contains("E2eeStatus.healedPlaintextLength(fileLen, totalPlain, header?.chunkBytes)"))
+    }
+
+    @Test
+    fun statusMediaSeedPropagatesErrorsAndClearsStaleMarkersUnderFileLock() {
+        val store = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaStore.kt")
+        val seedBlock = store.substringAfter("suspend fun seed(").substringBefore("/** The local plaintext copy")
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        val seedFileCall = repo.substringAfter("StatusMediaStore.seedFile").substringBefore("} finally {")
+
+        assertTrue("seed and seedFile delegate to StatusMediaSeed inside fileLock without swallowing errors",
+            seedBlock.contains("synchronized(fileLock)") &&
+                seedBlock.contains("StatusMediaSeed.writeSeed(file, bytes)") &&
+                seedBlock.contains("StatusMediaSeed.writeSeedStream(target, input, total)") &&
+                !seedBlock.contains("runCatching"))
+        assertTrue("trimToBudget runs in finally for seed and seedFile",
+            Regex("finally \\{\\s*trimToBudget\\(context\\)\\s*}").findAll(seedBlock).count() == 2)
+        assertTrue("StatusRepository logs seedFile failures and rethrows CancellationException",
+            seedFileCall.contains("catch (cancelled: kotlinx.coroutines.CancellationException)") &&
+                seedFileCall.contains("throw cancelled") &&
+                seedFileCall.contains("Own status local preview could not be saved"))
+    }
+
+    @Test
+    fun sealDiagAndExactStatusKey404ArePeerAndStatusScoped() {
+        val client = read("app/src/main/java/com/nchat/app/network/E2eeClient.kt")
+        val api = read("app/src/main/java/com/nchat/app/network/NChatApi.kt")
+        val keys = read("app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt")
+
+        assertTrue("SealDiag is peer-scoped in E2eeClient without android imports",
+            client.contains("internal object SealDiag") &&
+                client.contains("ConcurrentHashMap<String, String>()") &&
+                !client.contains("import android."))
+        assertTrue("E2eeClient clears SealDiag on startSession entry and success",
+            client.contains("SealDiag.clear(peerId)") && client.contains("SealDiag.record(peerId,"))
+        assertTrue("NChatApi exposes fetchStatusKeyOrThrow so HTTP 404 detail reaches E2eeResourceKeys",
+            api.contains("suspend fun fetchStatusKeyOrThrow(statusId: String): EnvelopeDto"))
+        assertTrue("clearMemory clears statusKeyNotes and SealDiag for account isolation",
+            keys.contains("statusKeyNotes.clear()") && keys.contains("SealDiag.clearAll()"))
+        assertTrue("fetchStatusKey calls fetchStatusKeyOrThrow and always overwrites stale note",
+            keys.contains("ServiceLocator.api.fetchStatusKeyOrThrow(statusId)") &&
+                keys.contains("server says:") &&
+                !keys.contains("if (lastStatusKeyNote.isBlank())"))
+    }
+
+    @Test
+    fun ownKeysVerdictChecksIdentityPublicKeyWithTtlCacheAndSyncDedup() {
+        val keys = read("app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt")
+        val locator = read("app/src/main/java/com/nchat/app/data/ServiceLocator.kt")
+
+        assertTrue("ownKeysVerdict inspects KeyStatusDto.identityPublicKey rather than HTTP 200 alone",
+            keys.contains("status.identityPublicKey.isNullOrBlank()") &&
+                keys.contains("missingOnServer = true"))
+        assertTrue("ownKeysVerdict caches per owner/generation and clears on clearMemory",
+            keys.contains("OWN_KEYS_VERDICT_TTL_MS = 60_000L") &&
+                keys.contains("cached.owner == owner && cached.generation == gen") &&
+                keys.contains("cachedOwnKeysVerdict = null"))
+        assertTrue("syncE2eeKeys is gated on missingOnServer and coordinated with pending follow-up + failure cooldown",
+            keys.contains("if (verdict?.missingOnServer == true") &&
+                locator.contains("KeySyncCoordinator(") &&
+                locator.contains("keySyncCoordinator.request(") &&
+                locator.contains("keySyncCoordinator.complete(") &&
+                locator.contains("if (next != null) launchKeySync(next)") &&
+                locator.contains("KEY_SYNC_FAILURE_COOLDOWN_MS = 30_000L") &&
+                locator.contains("resetKeySyncState()"))
+    }
+
+    @Test
+    fun statusVideoShowsStatusScopedKeyNotesAndPersistentWaitingRetryState() {
+        val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
+        val videoBlock = viewer.substringAfter("private fun StatusVideo(")
+            .substringBefore("private val videoCacheLock")
+
+        assertTrue("all waiting screens read status-scoped statusKeyNoteFor",
+            viewer.contains("statusKeyNoteFor(current.id)") &&
+                viewer.contains("statusKeyNoteFor(statusId)") &&
+                !viewer.contains("E2eeResourceKeys.lastStatusKeyNote"))
+        assertTrue("StatusVideo initializes blank keyNote, keeps expectKey guard, and waits persistently with Retry",
+            videoBlock.contains("var keyNote by remember(statusId) { mutableStateOf(\"\") }") &&
+                videoBlock.contains("LaunchedEffect(statusId, ownerId, url)") &&
+                videoBlock.contains("while (key == null && expectKey)") &&
+                videoBlock.contains("if (!failed && ((!ready && (hasKey || expectKey || thumbnailUrl.isNullOrBlank())) || !resolved))") &&
+                videoBlock.contains("TextButton(onClick = { retryRequests.trySend(Unit) }) { Text(\"Retry\") }"))
+        assertTrue("StatusVideo preserves 30s first-frame timeout and centers padded keyNote",
+            viewer.contains("STATUS_VIDEO_FIRST_FRAME_TIMEOUT_MS = 30_000L") &&
+                videoBlock.contains("textAlign = TextAlign.Center"))
+    }
+
+    @Test
+    fun healActiveStatusKeysAppliesCooldownsPreservesRemainingRecipientsAndGroupsRetryBuckets() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        val keys = read("app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt")
+
+        assertTrue("fast retry budgets are preserved",
+            repo.contains("MAX_KEY_DIST_ATTEMPTS = 5") &&
+                repo.contains("longArrayOf(2_000L, 8_000L, 20_000L, 45_000L)") &&
+                repo.contains("longArrayOf(2_000L, 4_000L, 8_000L, 15_000L, 30_000L, 30_000L)"))
+        assertTrue("healActiveStatusKeys checks cooldown and forwards remainingRecipients",
+            repo.contains("if (handoffCooldown.isCoolingDown(status.id, accountId)) return@forEach") &&
+                repo.contains("explicitRecipients = remaining"))
+        assertTrue("reconnect expires transient cooldowns while friend-graph change clears account cooldowns",
+            repo.contains("handoffCooldown.expireTransientForAccount(it)") &&
+                repo.contains("handoffCooldown.clearAccount(accountId)") &&
+                repo.contains("handoffCooldown.clearAll()") &&
+                repo.contains("handoffCooldown.retainOnly(liveIds)"))
+        assertTrue("scheduleKeyRetry delegates to groupKeyRetryDelays and held peers are tracked per status",
+            repo.contains("groupKeyRetryDelays(") &&
+                keys.contains("heldPeersByStatus") &&
+                keys.contains("internal fun heldStatusKeyPeers(statusId: String)"))
+        assertTrue("distributeStatusKey guards empty-recipient and post-send mutations with accountEpoch and applyStatusHandoffOutcome",
+            repo.contains("private val accountEpoch =") &&
+                repo.contains("accountEpoch.incrementAndGet()") &&
+                repo.contains("private val activeDistributionTokens =") &&
+                repo.contains("activeDistributionTokens.remove(statusId, lockToken)") &&
+                Regex("applyStatusHandoffOutcome\\(").findAll(repo).count() == 2 &&
+                repo.contains("val stillActiveAfterSend = isActiveRun()"))
+    }
+
+    @Test
+    fun fetchStatusKeyCallSitesRethrowCancellationInsteadOfRunCatching() {
+        val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
+        val store = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaStore.kt")
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+
+        val rethrowPattern = Regex(
+            "fetchStatusKey\\([^)]*\\)\\s*}\\s*catch\\s*\\(c:\\s*kotlinx\\.coroutines\\.CancellationException\\)\\s*\\{\\s*throw c\\s*\\}"
+        )
+        assertFalse("StatusViewer never wraps fetchStatusKey in runCatching",
+            Regex("runCatching\\s*\\{[^}]*fetchStatusKey").containsMatchIn(viewer))
+        assertEquals("all four StatusViewer fetchStatusKey call sites rethrow CancellationException",
+            4, rethrowPattern.findAll(viewer).count())
+        assertFalse("StatusMediaStore.bytes never wraps fetchStatusKey in runCatching",
+            Regex("runCatching\\s*\\{[^}]*fetchStatusKey").containsMatchIn(store))
+        assertEquals("StatusMediaStore.bytes rethrows CancellationException on fetchStatusKey",
+            1, rethrowPattern.findAll(store).count())
+        assertFalse("StatusRepository.decryptedModel never wraps fetchStatusKey in runCatching",
+            Regex("runCatching\\s*\\{[^}]*fetchStatusKey").containsMatchIn(repo))
+        assertEquals("StatusRepository.decryptedModel rethrows CancellationException on fetchStatusKey",
+            1, rethrowPattern.findAll(repo).count())
+    }
+
+    @Test
+    fun revealEnvelopeAndResourceKeyFetchesRethrowCancellationException() {
+        val keys = read("app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt")
+
+        val revealBlock = keys.substringAfter("private suspend fun revealEnvelope(")
+            .substringBefore("internal fun confirmedStatusKeyRecipients(")
+        val pollBlock = keys.substringAfter("suspend fun fetchPollKey(")
+            .substringBefore("suspend fun distributeProfileKey(")
+        val profileBlock = keys.substringAfter("suspend fun fetchProfileKey(")
+            .substringBefore("suspend fun distributeSFrameKey(")
+        val sframeBlock = keys.substringAfter("suspend fun fetchSFrameKeys(")
+            .substringBefore("internal data class OwnKeysVerdict(")
+
+        for ((name, block) in listOf(
+            "revealEnvelope" to revealBlock,
+            "fetchPollKey" to pollBlock,
+            "fetchProfileKey" to profileBlock,
+            "fetchSFrameKeys" to sframeBlock
+        )) {
+            val cancelIdx = block.indexOf("catch (cancelled: kotlinx.coroutines.CancellationException)")
+            val genericIdx = block.indexOf("catch (error: Exception)").takeIf { it >= 0 }
+                ?: block.indexOf("catch (_: Exception)")
+            assertTrue("$name rethrows CancellationException before generic Exception catch",
+                cancelIdx >= 0 && genericIdx > cancelIdx && block.contains("throw cancelled"))
+        }
     }
 }
