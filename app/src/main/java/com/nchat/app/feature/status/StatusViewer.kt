@@ -214,15 +214,49 @@ fun StatusViewer(
     }
 
     /**
-     * Polling cadence while an E2EE text status waits for its key (~116s total):
-     * quick initial checks for fast hand-offs, then widening intervals so a slow
-     * retry completes without flooding the server.
+     * Direct single-status key recovery while an E2EE text status waits for its
+     * key: try immediately on open, then follow the bounded KEY_POLL_DELAYS_MS
+     * cadence (~116s total). Matches photo/video direct retrieval while capping
+     * refreshes for an already-cached key to once per viewing session.
      */
-    LaunchedEffect(current.id, isPendingE2eeText) {
+    var refreshedForCachedKey by remember(current.id) { mutableStateOf(false) }
+    LaunchedEffect(current.id, current.authorId, isPendingE2eeText) {
         if (!isPendingE2eeText) return@LaunchedEffect
+        suspend fun tryDirectKeyFetch(): Boolean {
+            if (com.nchat.app.network.E2eeResourceKeys.getStatus(current.id) != null) {
+                if (!refreshedForCachedKey) {
+                    refreshedForCachedKey = true
+                    refreshCallback.value.invoke()
+                }
+                return true
+            }
+            if (current.authorId.isBlank()) {
+                refreshCallback.value.invoke()
+                return false
+            }
+            val fetched = try {
+                com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(current.id, current.authorId)
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                null
+            }
+            if (kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.isActive == false) {
+                return false
+            }
+            if (fetched != null) {
+                if (!refreshedForCachedKey) {
+                    refreshedForCachedKey = true
+                    refreshCallback.value.invoke()
+                }
+                return true
+            }
+            return false
+        }
+        if (tryDirectKeyFetch()) return@LaunchedEffect
         for (waitMs in KEY_POLL_DELAYS_MS) {
             delay(waitMs)
-            refreshCallback.value.invoke()
+            if (tryDirectKeyFetch()) return@LaunchedEffect
         }
     }
 

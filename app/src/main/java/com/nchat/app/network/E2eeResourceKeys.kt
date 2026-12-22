@@ -681,6 +681,7 @@ object E2eeResourceKeys {
             }
             if (!isCurrentSession(ownerAccount, gen)) return opened
             for (entry in dto.keys) {
+                if (getStatus(entry.statusId) != null) continue
                 val owner = owners[entry.statusId] ?: continue
                 val key = revealEnvelope(
                     ownerId = owner,
@@ -689,8 +690,14 @@ object E2eeResourceKeys {
                     expectedPrefix = "status",
                     expectedType = E2eePayload.STATUS_KEY,
                     expectedBytes = E2eeStatus.KEY_BYTES
-                ) ?: continue
+                ) ?: run {
+                    if (isCurrentSession(ownerAccount, gen) && getStatus(entry.statusId) == null) {
+                        setStatusKeyNote(entry.statusId, "the key arrived but would not open")
+                    }
+                    continue
+                }
                 if (!isCurrentSession(ownerAccount, gen)) return opened
+                if (getStatus(entry.statusId) != null) continue
                 putStatus(entry.statusId, key)
                 statusKeyNotes[entry.statusId] = "key opened"
                 opened++

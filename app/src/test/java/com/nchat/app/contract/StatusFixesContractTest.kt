@@ -172,9 +172,9 @@ class StatusFixesContractTest {
             repo.contains("Own status local preview could not be saved"))
 
         val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
-        assertTrue("viewer polls with 14-step 116s KEY_POLL_DELAYS_MS before calling refresh",
+        assertTrue("viewer polls with 14-step 116s KEY_POLL_DELAYS_MS before calling direct key fetch and refresh",
             viewer.contains("internal val KEY_POLL_DELAYS_MS = longArrayOf(") &&
-                viewer.contains("delay(waitMs)\n            refreshCallback.value.invoke()"))
+                viewer.contains("for (waitMs in KEY_POLL_DELAYS_MS) {\n            delay(waitMs)\n            if (tryDirectKeyFetch()) return@LaunchedEffect\n        }"))
         assertTrue("video has 30s first-frame timeout and owner shows key delivery line",
             viewer.contains("STATUS_VIDEO_FIRST_FRAME_TIMEOUT_MS = 30_000L") &&
                 viewer.contains("\"Key delivery: \$handoffNote\""))
@@ -381,8 +381,11 @@ class StatusFixesContractTest {
         )
         assertFalse("StatusViewer never wraps fetchStatusKey in runCatching",
             Regex("runCatching\\s*\\{[^}]*fetchStatusKey").containsMatchIn(viewer))
-        assertEquals("all four StatusViewer fetchStatusKey call sites rethrow CancellationException",
-            4, rethrowPattern.findAll(viewer).count())
+        val viewerFetchCount = Regex("fetchStatusKey\\(").findAll(viewer).count()
+        assertEquals("StatusViewer contains exactly five fetchStatusKey( occurrences",
+            5, viewerFetchCount)
+        assertEquals("all five StatusViewer fetchStatusKey call sites rethrow CancellationException",
+            viewerFetchCount, rethrowPattern.findAll(viewer).count())
         assertFalse("StatusMediaStore.bytes never wraps fetchStatusKey in runCatching",
             Regex("runCatching\\s*\\{[^}]*fetchStatusKey").containsMatchIn(store))
         assertEquals("StatusMediaStore.bytes rethrows CancellationException on fetchStatusKey",
