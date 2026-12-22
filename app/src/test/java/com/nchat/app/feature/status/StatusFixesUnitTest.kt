@@ -608,7 +608,7 @@ class StatusFixesUnitTest {
     }
 
     @Test
-    fun serialOutboxRunnerHandlesConsumerCancellationScopeCancellationAndCapacity() = runBlocking {
+    fun serialOutboxRunnerHandlesConsumerCancellationScopeCancellationAndCapacity(): Unit = runBlocking {
         // 1) Direct consumer Job cancellation while scope remains active resets/restarts cleanly.
         val activeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
