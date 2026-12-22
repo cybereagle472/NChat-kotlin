@@ -690,7 +690,8 @@ object E2eeResourceKeys {
                     expectedPrefix = "status",
                     expectedType = E2eePayload.STATUS_KEY,
                     expectedBytes = E2eeStatus.KEY_BYTES
-                ) ?: run {
+                )
+                if (key == null) {
                     if (isCurrentSession(ownerAccount, gen) && getStatus(entry.statusId) == null) {
                         setStatusKeyNote(entry.statusId, "the key arrived but would not open")
                     }
