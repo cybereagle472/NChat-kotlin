@@ -1,4 +1,4 @@
-run: 51096421065
+run: 51254904080
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -27,10 +27,13 @@ Warning: SDK processing. This version only understands SDK XML versions up to 3 
 > Task :app:javaPreCompileDebugUnitTest FROM-CACHE
 > Task :app:processDebugResources
 > Task :app:compileDebugKotlin
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt:697:21 The feature "break continue in inline lambdas" is experimental and should be enabled explicitly
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:918:45 Unresolved reference. None of the following candidates is applicable because of receiver type mismatch: 
+public fun <T> StateFlow<TypeVariable(T)>.collectAsState(context: CoroutineContext = ...): State<TypeVariable(T)> defined in androidx.compose.runtime
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:943:56 Unresolved reference: restart
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:1446:14 Unresolved reference: buffer
 
 > Task :app:compileDebugKotlin FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1797953517662.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1798003201174.json
 
 FAILURE: Build failed with an exception.
 
@@ -236,5 +239,5 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 1m 2s
+BUILD FAILED in 1m 5s
 17 actionable tasks: 9 executed, 8 from cache
