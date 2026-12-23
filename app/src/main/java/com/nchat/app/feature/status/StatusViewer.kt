@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,7 +32,6 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -81,7 +79,6 @@ import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.designsystem.NcSpace
-import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.util.STATUS_TEXT_RECOVERY_ATTEMPTS
 import com.nchat.app.core.util.STATUS_TEXT_RECOVERY_INTERVAL_MS
 import com.nchat.app.core.util.STATUS_TEXT_KEY_POLL_INTERVAL_MS
@@ -206,14 +203,10 @@ fun StatusViewer(
             advanceAt(indexState.value)
         }
     }
-    // A failed clip is not a finished one. The player draws the failure and its own Retry, and
-    // the run stays on this segment: advancing here is what made a broken video look like a
-    // short one.
-    val failureUpdate = rememberUpdatedState<() -> Unit> {
-        if (statuses.getOrNull(indexState.value)?.id == current.id) {
-            NcToaster.show("Couldn't play this video")
-        }
-    }
+    // A failed clip is not a finished one: the run stays on this segment (advancing here is
+    // what made a broken video look like a short one) and nothing is announced about it. The
+    // failure state and the log keep it diagnosable; the screen stays clean.
+    val failureUpdate = rememberUpdatedState<() -> Unit> { }
 
     // A new item starts unread-to-read and from the beginning. The reset is keyed on the
     // update's own id, so re-reading the same update later in the run starts it over too.
@@ -236,12 +229,8 @@ fun StatusViewer(
      * key: try immediately on open, then follow the bounded KEY_POLL_DELAYS_MS
      * cadence (~116s total).
      *
-     * [textKeyAttempt] is the user's Retry: bumping it re-runs this effect from
-     * the top, so the first thing that happens is a real key fetch rather than a
-     * wait for the next tick.
      */
-    var textKeyAttempt by remember(current.id) { mutableIntStateOf(0) }
-    LaunchedEffect(current.id, current.authorId, isPendingE2eeText, textKeyAttempt) {
+    LaunchedEffect(current.id, current.authorId, isPendingE2eeText) {
         if (!isPendingE2eeText) return@LaunchedEffect
         suspend fun tryDirectKeyFetch(): Boolean {
             if (com.nchat.app.network.E2eeResourceKeys.getStatus(current.id) != null) {
@@ -285,21 +274,18 @@ fun StatusViewer(
      * for decryption passes and keeps asking, for [STATUS_TEXT_RECOVERY_ATTEMPTS] of them
      * [STATUS_TEXT_RECOVERY_INTERVAL_MS] apart. Stopping after the first pass is exactly the
      * bug this replaces; stopping eventually is what keeps a genuinely broken payload from
-     * refreshing a feed every three seconds for the rest of the day. After that the screen says
-     * the truth and offers Retry, which re-arms both this and the fetch above.
+     * refreshing a feed every three seconds for the rest of the day. The screen is silent about
+     * all of it: it draws a spinner until the row opens, and simply stops spinning (keeping the
+     * row's failure state) when it does not.
      */
     var textKeyCached by remember(current.id) {
         mutableStateOf(com.nchat.app.network.E2eeResourceKeys.getStatus(current.id) != null)
     }
-    var textKeyNote by remember(current.id) {
-        mutableStateOf(com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(current.id))
-    }
     var textRecoveryPasses by remember(current.id) { mutableIntStateOf(0) }
-    LaunchedEffect(current.id, isPendingE2eeText, textKeyAttempt) {
+    LaunchedEffect(current.id, isPendingE2eeText) {
         if (!isPendingE2eeText) return@LaunchedEffect
         var passes = 0
         while (true) {
-            textKeyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(current.id)
             textKeyCached = com.nchat.app.network.E2eeResourceKeys.getStatus(current.id) != null
             textRecoveryPasses = passes
             if (textKeyCached && passes < STATUS_TEXT_RECOVERY_ATTEMPTS) {
@@ -442,42 +428,18 @@ fun StatusViewer(
                 contentAlignment = Alignment.Center
             ) {
                 if (isPendingE2eeText) {
-                    // One honest screen per state (see textPhaseFor): a spinner only while the
-                    // key is genuinely missing, and a plain failure with a Retry once the key is
-                    // here and the payload still will not open. "Key opened" under a spinner
-                    // forever was the state this replaces.
+                    // A sealed text status that is not open yet: one quiet spinner and nothing
+                    // else. No key note, no server reply, no retry counter, no button — what
+                    // this phone is doing with keys is not the reader's business. The recovery
+                    // behind this surface (direct key fetch, decryption passes) is unchanged.
+                    // An unreadable payload simply stops the spinner rather than pretending to
+                    // still be loading; the failure stays in the row and in the log.
                     val textPhase = textPhaseFor(textKeyCached, current.keyMissing, textRecoveryPasses)
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (textPhase == StatusTextPhase.WaitingForKey || textPhase == StatusTextPhase.Decrypting) {
-                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.height(10.dp))
-                        }
-                        Text(
-                            text = when (textPhase) {
-                                StatusTextPhase.WaitingForKey -> "Waiting for the encryption key…"
-                                StatusTextPhase.Decrypting -> "Opening this status…"
-                                StatusTextPhase.Unreadable -> "This status could not be opened"
-                                StatusTextPhase.Ready -> ""
-                            },
-                            color = Color.White.copy(alpha = 0.9f),
-                            fontSize = 14.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = NcSpace.xxxl)
+                    if (textPhase != StatusTextPhase.Unreadable) {
+                        CircularProgressIndicator(
+                            color = Color.White.copy(alpha = 0.55f),
+                            strokeWidth = 2.dp
                         )
-                        if (textKeyNote.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = textKeyNote,
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = NcSpace.xxxl)
-                            )
-                        }
-                        if (textPhase != StatusTextPhase.Decrypting) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            TextButton(onClick = { textKeyAttempt++ }) { Text("Retry") }
-                        }
                     }
                 }
             }
@@ -518,29 +480,10 @@ fun StatusViewer(
             )
         }
 
-        // On the author's own status, show THIS status's key delivery and retry countdown —
-        // never whatever hand-off finished most recently, which is how one friend without a
-        // usable bundle used to appear under a status that had been delivered everywhere.
-        if (current.isMine) {
-            var handoffNote by remember(current.id) { mutableStateOf("") }
-            LaunchedEffect(current.id) {
-                while (true) {
-                    handoffNote = com.nchat.app.network.E2eeResourceKeys.handoffNoteFor(current.id)
-                    delay(1_500)
-                }
-            }
-            if (handoffNote.isNotBlank()) {
-                Text(
-                    text = "Key delivery: $handoffNote",
-                    color = Color.White.copy(alpha = 0.75f),
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = NcSpace.lg, vertical = 72.dp)
-                )
-            }
-        }
+        // The author's own key-delivery state is deliberately not drawn: no banner, no
+        // counter, no error. It is still recorded per status in the key store and in the log,
+        // so a hand-off can be diagnosed later without a friend's key trouble appearing on
+        // anybody's screen.
 
         // Who saw *this* update of mine — per segment, the way WhatsApp shows it.
         if (current.isMine) {
@@ -751,9 +694,10 @@ private fun statusImageRequest(context: android.content.Context, url: String): c
  *
  * The screen is one of four states ([photoPhaseFor]) and draws at most one indicator in each:
  * the poster and a single spinner while the bytes are on their way, the picture alone once it
- * is decoded (poster and spinner both gone), or a sentence and a Retry when it failed. [onReady]
- * — which opens the segment's five-second clock — fires only for a photo that is really on
- * screen, so a failed load neither advances the run nor counts as a view.
+ * is decoded (poster and spinner both gone), or just the poster when it failed — never a
+ * sentence about keys, servers or retries. [onReady] — which opens the segment's five-second
+ * clock — fires only for a photo that is really on screen, so a failed load neither advances
+ * the run nor counts as a view.
  */
 @Composable
 private fun StatusPhoto(
@@ -779,8 +723,6 @@ private fun StatusPhoto(
     // (it lands late all the time) — it never falls through to the plaintext
     // loader, which could only feed it ciphertext to fail on.
     var keyPending by remember(statusId) { mutableStateOf(false) }
-    var keyAttempt by remember(statusId) { mutableIntStateOf(0) }
-    var keyNote by remember(statusId) { mutableStateOf("") }
     var localImage by remember(statusId) { mutableStateOf<ImageBitmap?>(null) }
     var localThumb by remember(statusId) { mutableStateOf<ImageBitmap?>(null) }
     // Success and failure are separate, one-way answers. The old single "settled" flag counted
@@ -788,8 +730,6 @@ private fun StatusPhoto(
     // counted as seen.
     var decoded by remember(statusId) { mutableStateOf(false) }
     var failed by remember(statusId) { mutableStateOf(false) }
-    // Retrying a plaintext load means a new loader, not the same model offered again.
-    var plaintextRetry by remember(statusId) { mutableIntStateOf(0) }
 
     fun settleSuccess() {
         if (decoded || failed) return
@@ -805,14 +745,15 @@ private fun StatusPhoto(
 
     fun settleFailure() {
         if (decoded) return
-        if (!failed) {
-            failed = true
-            NcToaster.show("Couldn't load this status")
-        }
+        // Recorded, not announced: the screen shows the poster (or the backdrop) and nothing
+        // else, while this flag and the log keep the failure recoverable and diagnosable.
+        failed = true
     }
 
-    LaunchedEffect(statusId, ownerId, url, keyAttempt) {
-        // A retry is a fresh attempt: clear the last failure, keep what already worked.
+    // Named keys so this download stays visibly independent of the player's own effect: a new
+    // picture, a new owner or a different account re-downloads; nothing else does.
+    LaunchedEffect(key1 = statusId, key2 = ownerId, key3 = url) {
+        // A fresh attempt clears the last failure but keeps what already worked.
         if (!decoded) failed = false
         var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             ?: try {
@@ -840,7 +781,6 @@ private fun StatusPhoto(
             }
             delay(STATUS_TEXT_KEY_POLL_INTERVAL_MS)
             waited += STATUS_TEXT_KEY_POLL_INTERVAL_MS.toInt()
-            keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(statusId)
             key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             if (key == null && waited % 6_000 == 0) {
                 key = try {
@@ -850,7 +790,6 @@ private fun StatusPhoto(
                 } catch (_: Exception) {
                     null
                 }
-                keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(statusId)
             }
         }
         keyPending = false
@@ -886,38 +825,17 @@ private fun StatusPhoto(
     val phase = photoPhaseFor(waitingForKey = keyPending && sealedStatus == null, decoded = decoded, failed = failed)
     when (sealedStatus) {
         null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (keyPending) {
-                // Honest state: the status is sealed and its key has not reached
-                // this phone yet — never a blank picture pretending to be broken.
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Waiting for the encryption key…",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 14.sp
-                    )
-                    if (keyNote.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = keyNote,
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = NcSpace.xxxl)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TextButton(onClick = { keyAttempt++ }) { Text("Retry") }
-                }
-            } else {
-                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
-            }
+            // Sealed and not open yet: a quiet spinner while the key is fetched and the
+            // payload opened. No key note, no server reply, no button.
+            CircularProgressIndicator(
+                color = Color.White.copy(alpha = 0.55f),
+                strokeWidth = 2.dp
+            )
         }
-        false -> key(plaintextRetry) {
-            // One loader, keyed on the retry so Retry really runs the request again: offering
-            // the identical model back to Coil is treated (correctly) as already answered, and
-            // that is why the old Retry appeared to do nothing. `onState` is the loader's own
-            // report, so success is the picture and failure is one sentence plus a Retry — with
-            // no spinner left running over either of them.
+        false -> {
+            // The loader's own report decides what is drawn: the picture when it arrives, the
+            // poster (or the backdrop) while it is on its way or if it cannot be had. Nothing
+            // is said about a failure on screen.
             var imageState by remember(url) { mutableStateOf<AsyncImagePainter.State?>(null) }
             SubcomposeAsyncImage(
                 model = fullImageRequest,
@@ -933,18 +851,21 @@ private fun StatusPhoto(
                     }
                 }
             ) {
-                when (val reported = imageState) {
+                when (imageState) {
                     is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
-                    is AsyncImagePainter.State.Error -> Column(
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "Couldn't load this status",
-                            color = Color.White.copy(alpha = 0.8f),
-                            fontSize = 13.sp
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        TextButton(onClick = { plaintextRetry++ }) { Text("Retry") }
+                    is AsyncImagePainter.State.Error -> {
+                        // Quiet: the poster if there is one, otherwise the dark backdrop. No
+                        // sentence and no button — swiping or reopening retries the load.
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            if (!expectKey && !thumbnailUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = thumbnailRequest ?: thumbnailUrl,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
                     }
                     else -> {
                         if (!expectKey && !thumbnailUrl.isNullOrBlank()) {
@@ -957,9 +878,13 @@ private fun StatusPhoto(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        // Exactly one indicator while the picture is still on its way.
+                        // Exactly one indicator while the picture is still on its way, and
+                        // it is as quiet as the sealed one.
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                            CircularProgressIndicator(
+                                color = Color.White.copy(alpha = 0.55f),
+                                strokeWidth = 2.dp
+                            )
                         }
                     }
                 }
@@ -974,16 +899,21 @@ private fun StatusPhoto(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
-                phase == StatusPhotoPhase.Failed -> Column(
-                    horizontalAlignment = Alignment.CenterHorizontally
+                phase == StatusPhotoPhase.Failed -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "Couldn't load this status",
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 13.sp
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TextButton(onClick = { keyAttempt++ }) { Text("Retry") }
+                    // Nothing to say and nothing to press: the poster holds the screen if the
+                    // keys were opened, otherwise the backdrop does. The failure stays in
+                    // `failed` and in the log for recovery and diagnosis.
+                    if (localThumb != null) {
+                        Image(
+                            bitmap = localThumb!!,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
                 else -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (localThumb != null) {
@@ -996,7 +926,10 @@ private fun StatusPhoto(
                         )
                     }
                     // Exactly one spinner, and only while the picture is still being opened.
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                    CircularProgressIndicator(
+                        color = Color.White.copy(alpha = 0.55f),
+                        strokeWidth = 2.dp
+                    )
                 }
             }
         }
@@ -1042,9 +975,6 @@ private fun StatusVideo(
     // with nothing drawn on it yet, and the poster has to hold the screen until it is not.
     var ready by remember(statusId) { mutableStateOf(false) }
     var failed by remember(statusId) { mutableStateOf(false) }
-    var failureText by remember(statusId) { mutableStateOf("") }
-    // Retry is a real rebuild: a new player, prepared again from the top.
-    var retryToken by remember(statusId) { mutableIntStateOf(0) }
     // The player's own reports, kept apart so each one is drawn differently.
     var playbackStage by remember(statusId) { mutableStateOf(StatusPlaybackStage.Idle) }
     var playingNow by remember(statusId) { mutableStateOf(false) }
@@ -1063,13 +993,8 @@ private fun StatusVideo(
     // Bytes the transport has actually delivered. A sealed clip is pulled in whole units, so
     // between two units nothing the player reports moves — at 1 KB/s that silence is minutes
     // long and perfectly healthy. Counting bytes is what tells "slow" apart from "dead".
-    val byteCounter = remember(statusId, retryToken) { TransportByteCounter() }
-    val retryRequests = remember(statusId) {
-        kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
-    }
-    DisposableEffect(retryRequests) { onDispose { retryRequests.close() } }
+    val byteCounter = remember(statusId) { TransportByteCounter() }
     var keyPending by remember(statusId) { mutableStateOf(false) }
-    var keyNote by remember(statusId) { mutableStateOf("") }
     LaunchedEffect(statusId, ownerId, url) {
         var key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
             ?: try {
@@ -1079,26 +1004,18 @@ private fun StatusVideo(
             } catch (_: Exception) {
                 null
             }
-        keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(statusId)
         // Same persistent wait as StatusPhoto: never stream ciphertext for a sealed
-        // clip. After 15s, show an honest waiting state with Retry while continuing
-        // to check locally every 1.2s and fetch over the network every 6s.
+        // clip. The wait is silent — one quiet spinner over the poster — and keeps checking
+        // locally every 1.2s and fetching over the network every 6s regardless.
         var waited = 0
         while (key == null && expectKey) {
             if (waited >= STATUS_KEY_WAIT_MS && !keyPending) {
                 keyPending = true
             }
-            val received = kotlinx.coroutines.withTimeoutOrNull(1_200L) {
-                retryRequests.receiveCatching()
-            }
-            if (received != null && !received.isSuccess) return@LaunchedEffect
-            val manualRetry = received?.isSuccess == true
-            waited = if (manualRetry) 0 else waited + 1_200
-            keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(statusId)
+            delay(1_200)
+            waited += 1_200
             key = com.nchat.app.network.E2eeResourceKeys.getStatus(statusId)
-            // Check the local hand-off frequently, but do not issue a network
-            // key fetch on every tick unless the user explicitly tapped Retry.
-            if (key == null && (manualRetry || waited % 6_000 == 0)) {
+            if (key == null && waited % 6_000 == 0) {
                 key = try {
                     com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(statusId, ownerId)
                 } catch (c: kotlinx.coroutines.CancellationException) {
@@ -1106,7 +1023,6 @@ private fun StatusVideo(
                 } catch (_: Exception) {
                     null
                 }
-                keyNote = com.nchat.app.network.E2eeResourceKeys.statusKeyNoteFor(statusId)
             }
         }
         keyPending = false
@@ -1131,24 +1047,10 @@ private fun StatusVideo(
         }
     }
 
-    // A retry starts from a clean slate: no stale frame, no stale failure, no stale progress.
-    LaunchedEffect(retryToken) {
-        if (retryToken > 0) {
-            ready = false
-            failed = false
-            failureText = ""
-            playbackStage = StatusPlaybackStage.Idle
-            playingNow = false
-            progressCallback.value.invoke(0f)
-        }
-    }
-
     // The effect is keyed on the clip, and a clip is its address: a feed refresh that fills in
     // a better URL for the same update must reopen the source, not keep playing the old one.
     // It waits for the resolution above, so a sealed clip never starts down the streaming path.
-    // `retryToken` is the third way in: a failed clip is prepared again from scratch instead of
-    // being skipped.
-    DisposableEffect(statusId, url, resolved, retryToken) {
+    DisposableEffect(statusId, url, resolved) {
         if (!resolved) {
             onDispose { }
         } else {
@@ -1188,8 +1090,8 @@ private fun StatusVideo(
 
                     override fun onPlayerError(error: PlaybackException) {
                         // Named and kept, never skipped: the code goes to the log for a real
-                        // diagnosis, the screen says it failed, and Retry prepares the clip
-                        // again rather than jumping to the next update.
+                        // diagnosis and the failure state survives, while the screen shows the
+                        // poster rather than a sentence about the player's internals.
                         android.util.Log.w(
                             "StatusViewer",
                             "status video playback failed (errorCode=${error.errorCode}) for $statusId",
@@ -1197,7 +1099,6 @@ private fun StatusVideo(
                         )
                         playingNow = false
                         ready = false
-                        failureText = "Couldn't play this video"
                         failed = true
                         failedCallback.value.invoke()
                     }
@@ -1240,9 +1141,8 @@ private fun StatusVideo(
                 }
             }
             if (local == null && MediaFiles.httpClient() == null) {
-                // No local copy and no authenticated client means nowhere to play
-                // from: same outcome as a load error — and the same visible Retry.
-                failureText = "Couldn't play this video"
+                // No local copy and no authenticated client means nowhere to play from: the
+                // same failure state as a load error, recorded silently.
                 failed = true
                 failedCallback.value.invoke()
             }
@@ -1264,7 +1164,8 @@ private fun StatusVideo(
     // A stall watch, not a stopwatch. The old rule — "no first frame in 30 seconds, give up" —
     // killed clips that were arriving perfectly well at 1–8 KB/s and left a dead stream
     // spinning. This one is re-armed by any byte, buffer or playhead movement, so slow is slow
-    // and only a genuine silence fails, visibly, with a Retry.
+    // and only a genuine silence fails — and the failure is recorded and logged, not narrated
+    // on screen.
     LaunchedEffect(player) {
         val view = player ?: return@LaunchedEffect
         val watch = StatusStallWatch(STATUS_VIDEO_STALL_MS)
@@ -1290,7 +1191,6 @@ private fun StatusVideo(
                     "status video stalled for ${STATUS_VIDEO_STALL_MS}ms with no bytes or buffer progress: $statusId"
                 )
                 playingNow = false
-                failureText = "This video stopped arriving"
                 failed = true
                 failedCallback.value.invoke()
                 return@LaunchedEffect
@@ -1367,55 +1267,21 @@ private fun StatusVideo(
                 update = { playerView -> playerView.player = active }
             )
         }
-        // One screen per state, in the order the user needs them: a truthful failure with a
-        // Retry first, then the key wait, then the single buffering spinner. Nothing here
-        // advances the run — only the player's own "ended" does.
-        if (phase == StatusVideoPhase.Failed) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = failureText.ifBlank { "Couldn't play this video" },
-                    color = Color.White.copy(alpha = 0.9f),
-                    fontSize = 14.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = NcSpace.xxxl)
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                TextButton(onClick = { retryToken++ }) { Text("Retry") }
-            }
-        } else if (phase == StatusVideoPhase.WaitingForKey) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "Waiting for the encryption key…",
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 14.sp
-                )
-                if (keyNote.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = keyNote,
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = NcSpace.xxxl)
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                TextButton(onClick = { retryRequests.trySend(Unit) }) { Text("Retry") }
-            }
+        // While the clip is not on screen there is exactly one quiet indicator and never a
+        // word: no key note, no server reply, no retry counter, no button. A failure draws
+        // nothing at all — the poster (or the last frame) holds the frame, and the reason stays
+        // in the log and in `failed`. Nothing here advances the run: only the player's own
+        // "ended" does.
+        if (phase == StatusVideoPhase.WaitingForKey) {
+            CircularProgressIndicator(
+                color = Color.White.copy(alpha = 0.55f),
+                strokeWidth = 2.dp
+            )
         } else if (!failed && ((!ready && (hasKey || expectKey || thumbnailUrl.isNullOrBlank())) || !resolved)) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
-                if (!resolved && expectKey && !hasKey && keyNote.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = keyNote,
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = NcSpace.xxxl)
-                    )
-                }
-            }
+            CircularProgressIndicator(
+                color = Color.White.copy(alpha = 0.55f),
+                strokeWidth = 2.dp
+            )
         }
     }
 }
