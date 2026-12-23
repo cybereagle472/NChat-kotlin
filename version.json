@@ -1,9 +1,9 @@
 {
-  "versionCode": 124,
-  "versionName": "1.0.116",
-  "releaseTag": "nchat-v1.0.116",
-  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.116/nchat-ui-lab.apk",
+  "versionCode": 125,
+  "versionName": "1.0.117",
+  "releaseTag": "nchat-v1.0.117",
+  "apkUrl": "https://github.com/cybereagle472/NChat-kotlin/releases/download/nchat-v1.0.117/nchat-ui-lab.apk",
   "apkUrls": [],
   "signingCertSha256": "429c0bb9664496faaa275638852d4e6b366bfb203c4e5c6d6b60101106e67912",
-  "releaseNotes": "NChat 1.0.116 — reliable progressive status playback (build 124).\n\n- Status videos now prepare the player before playback and can start after the first requested chunk arrives; thumbnail loading no longer holds up the clip.\n- Sealed video playback accepts verified byte ranges only. If the server ignores a range request, the app refuses to read the whole video before playback.\n- Older sealed video formats remain supported. Status deletion and upload-failure cleanup are safer, and status-key handoffs are split into retried batches.\n- Android versionCode 124 is higher than build 123, so eligible existing installs can receive this update. The package ID and signing certificate remain unchanged."
+  "releaseNotes": "NChat 1.0.117 — statuses that keep trying, and a status viewer with nothing to explain (build 125).\n\n- Text, photo and video statuses recover on their own: direct status-key fetching, automatic key-delivery retries, in-memory encrypted payload recovery, text re-decryption, photo download and video buffering all continue in the background with no tap required.\n- Status videos prepare the player before playback and start as soon as the first verified byte range arrives; a slow clip is no longer mistaken for a dead one, and sealed video playback still accepts verified ranges only.\n- The status viewer shows only content. \"Waiting for the encryption key…\", \"Opening this status…\", \"This status could not be opened\", the server reply, the retry counter and the sender's \"Key delivery:\" line are gone from both sides: while a status is still being opened there is one quiet indicator, and a status that cannot be opened shows its poster instead of an error.\n- The bottom navigation is now an expanding label pill: the active tab widens into a labelled capsule, in the app's own colours and motion.\n- Android versionCode 125 is higher than build 124, so eligible existing installs can receive this update. The package ID and signing certificate remain unchanged."
 }
