@@ -41,7 +41,7 @@ class StatusStreamContractTest {
         val source = read("app/src/main/java/com/nchat/app/feature/status/SealedVideoSource.kt")
         val store = read("app/src/main/java/com/nchat/app/feature/status/StatusMediaStore.kt")
         assertTrue("the player must build the streaming source",
-            viewer.contains("sealedStreamingSource(context, http, url, key)"))
+            viewer.contains("sealedStreamingSource(context, countingClient(http, byteCounter), url, key)"))
         assertTrue("resolution must not pre-download the clip",
             !viewer.contains("fileOrNull(context, url, statusId, ownerId)"))
         assertTrue("the source grows the local prefix range by range",

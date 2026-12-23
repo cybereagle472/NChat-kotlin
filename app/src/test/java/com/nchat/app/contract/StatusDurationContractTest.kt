@@ -71,7 +71,7 @@ class StatusDurationContractTest {
         // ciphertext fallback.
         assertTrue("sealed photo key-pending state missing", viewer.contains("keyPending"))
         assertTrue("sealed video must stream through the sealed source",
-            viewer.contains("sealedStreamingSource(context, http, url, key)"))
+            viewer.contains("sealedStreamingSource(context, countingClient(http, byteCounter), url, key)"))
         assertTrue("the viewer must no longer fully download a clip before playing",
             !viewer.contains("fileOrNull(context, url, statusId, ownerId)"))
     }

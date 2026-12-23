@@ -1,5 +1,6 @@
 package com.nchat.app.network
 
+import com.nchat.app.core.util.statusHandoffShortfall
 import com.nchat.app.data.ServiceLocator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -21,11 +22,15 @@ object E2eeResourceKeys {
 
     // Diagnostic stage notes polled by waiting screens and the owner's own
     // status viewer so failures identify the broken step without guessing.
+    // The per-status maps are what the screens read: a global "last" note is
+    // whatever finished most recently, and showing it beside a different status
+    // is how one broken hand-off looked like every status failing.
     @Volatile var lastStatusKeyNote: String = ""
     @Volatile var lastHandoffNote: String = ""
     @Volatile var lastHandoffDetail: String = ""
     @Volatile var lastSealError: String? = null
     private val statusKeyNotes = ConcurrentHashMap<String, String>()
+    private val handoffNotesByStatus = ConcurrentHashMap<String, String>()
     private val heldPeersByStatus = ConcurrentHashMap<String, Set<String>>()
 
     // Thread-safe caches of decrypted symmetric keys (statusId -> 32B, etc.).
@@ -54,6 +59,34 @@ object E2eeResourceKeys {
     fun statusKeyNoteFor(statusId: String): String =
         if (statusId.isBlank()) "" else statusKeyNotes[statusId].orEmpty()
 
+    /**
+     * The owner's key-delivery line for **this** status only.
+     *
+     * Hand-off runs per status and finishes at different times; [lastHandoffNote] answers
+     * "whatever finished last", which is why one friend without a usable bundle used to put
+     * "could not seal for 1" under a status that had been delivered everywhere. The viewer
+     * reads this, so the line it draws is about the update being looked at.
+     */
+    fun handoffNoteFor(statusId: String): String =
+        if (statusId.isBlank()) "" else handoffNotesByStatus[statusId].orEmpty()
+
+    /** Records the hand-off outcome of ONE status (see [handoffNoteFor]). */
+    fun noteStatusHandoff(statusId: String, note: String) {
+        if (statusId.isNotBlank()) handoffNotesByStatus[statusId] = note
+        lastHandoffNote = note
+    }
+
+    /**
+     * The key reached this phone but the payload behind it will not open — a different failure
+     * from a missing key, and the screens say so instead of spinning under "key opened".
+     */
+    fun noteStatusPayloadUnreadable(statusId: String) {
+        setStatusKeyNote(statusId, PAYLOAD_UNREADABLE_NOTE)
+    }
+
+    /** Wording for [noteStatusPayloadUnreadable], shared with the tests. */
+    const val PAYLOAD_UNREADABLE_NOTE: String = "the key is on this phone, but this update could not be opened"
+
     /** Recipients whose last hand-off for [statusId] was blocked by a safety-code hold. */
     internal fun heldStatusKeyPeers(statusId: String): Set<String> =
         if (statusId.isBlank()) emptySet() else heldPeersByStatus[statusId].orEmpty()
@@ -71,6 +104,7 @@ object E2eeResourceKeys {
         profileCache.clear()
         sframeCache.clear()
         statusKeyNotes.clear()
+        handoffNotesByStatus.clear()
         heldPeersByStatus.clear()
         cachedOwnKeysVerdict = null
         SealDiag.clearAll()
@@ -533,7 +567,12 @@ object E2eeResourceKeys {
             putStatus(statusId, key)
             val detail = buildList {
                 if (totalSealFailed > 0) {
-                    add("could not seal for $totalSealFailed: ${lastSealError ?: "no usable session"}")
+                    // Neutral wording, deliberately. The server answers 404 for "never
+                    // registered" and for "keys withdrawn" alike, so naming either would be
+                    // a guess dressed as a fact; the raw reason stays in [lastSealError] for
+                    // the log. What is true — and what the owner can act on — is that those
+                    // friends' keys are unavailable right now.
+                    add(statusHandoffShortfall(totalSealFailed))
                 }
                 ownKeysNote?.let { add(it) }
                 if (skippedTotal > 0) add("server skipped $skippedTotal (identity or privacy)")
@@ -544,13 +583,15 @@ object E2eeResourceKeys {
                 if (anyUpload) add("upload failed after retries")
             }.joinToString(" · ")
             lastHandoffDetail = detail
-            lastHandoffNote = if (undelivered.isEmpty()) {
+            val handoff = if (undelivered.isEmpty()) {
                 "sent to all ${recipientIds.size} friend(s)"
             } else if (detail.isNotBlank()) {
                 "$detail — retrying"
             } else {
                 "not yet for ${undelivered.size} of ${recipientIds.size} — retrying"
             }
+            // Recorded against this status: the viewers of other statuses never show it.
+            noteStatusHandoff(statusId, handoff)
         }
         if (undelivered.isNotEmpty()) {
             android.util.Log.w(

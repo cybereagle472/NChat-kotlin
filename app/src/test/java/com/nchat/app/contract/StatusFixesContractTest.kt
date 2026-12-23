@@ -175,8 +175,11 @@ class StatusFixesContractTest {
         assertTrue("viewer polls with 14-step 116s KEY_POLL_DELAYS_MS before calling direct key fetch and refresh",
             viewer.contains("internal val KEY_POLL_DELAYS_MS = longArrayOf(") &&
                 viewer.contains("for (waitMs in KEY_POLL_DELAYS_MS) {\n            delay(waitMs)\n            if (tryDirectKeyFetch()) return@LaunchedEffect\n        }"))
-        assertTrue("video has 30s first-frame timeout and owner shows key delivery line",
-            viewer.contains("STATUS_VIDEO_FIRST_FRAME_TIMEOUT_MS = 30_000L") &&
+        assertTrue("video uses a stall-aware window (no blind first-frame deadline) and the owner shows this status's key delivery line",
+            viewer.contains("STATUS_VIDEO_STALL_MS = 20_000L") &&
+                !viewer.contains("STATUS_VIDEO_FIRST_FRAME_TIMEOUT_MS") &&
+                viewer.contains("val watch = StatusStallWatch(STATUS_VIDEO_STALL_MS)") &&
+                viewer.contains("networkBytes = byteCounter.total") &&
                 viewer.contains("\"Key delivery: \$handoffNote\""))
         assertFalse("blank pending text statuses do not fabricate caption fallback text",
             viewer.contains("Waiting for this status’s encryption key…"))
@@ -335,8 +338,9 @@ class StatusFixesContractTest {
                 videoBlock.contains("while (key == null && expectKey)") &&
                 videoBlock.contains("if (!failed && ((!ready && (hasKey || expectKey || thumbnailUrl.isNullOrBlank())) || !resolved))") &&
                 videoBlock.contains("TextButton(onClick = { retryRequests.trySend(Unit) }) { Text(\"Retry\") }"))
-        assertTrue("StatusVideo preserves 30s first-frame timeout and centers padded keyNote",
-            viewer.contains("STATUS_VIDEO_FIRST_FRAME_TIMEOUT_MS = 30_000L") &&
+        assertTrue("StatusVideo replaces the blind deadline with a stall watch and centers padded keyNote",
+            !viewer.contains("STATUS_VIDEO_FIRST_FRAME_TIMEOUT_MS") &&
+                viewer.contains("StatusStallWatch(STATUS_VIDEO_STALL_MS)") &&
                 videoBlock.contains("textAlign = TextAlign.Center"))
     }
 
@@ -394,6 +398,110 @@ class StatusFixesContractTest {
             Regex("runCatching\\s*\\{[^}]*fetchStatusKey").containsMatchIn(repo))
         assertEquals("StatusRepository.decryptedModel rethrows CancellationException on fetchStatusKey",
             1, rethrowPattern.findAll(repo).count())
+    }
+
+
+    /**
+     * The status reliability repair, as wiring: text, photo, video and the sender's hand-off.
+     *
+     * The logic behind each of these is pinned in `StatusReliabilityUnitTest`; this test exists
+     * because a correct state model that a composable never calls fixes nothing.
+     */
+    @Test
+    fun statusReliabilityRepairIsWiredForTextPhotoVideoAndHandoff() {
+        val viewer = read("app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt")
+        val keys = read("app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt")
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+
+        // ── text: a key that opens must actually open the row, and recovery must not stop ──
+        assertFalse("no one-shot 'already refreshed' gate can end text recovery",
+            viewer.contains("refreshedForCachedKey"))
+        assertTrue("the viewer draws the phase the state model computes",
+            viewer.contains("val textPhase = textPhaseFor(textKeyCached, current.keyMissing, textRecoveryPasses)"))
+        assertTrue("recovery keeps asking for passes instead of stopping after one",
+            viewer.contains("passes < STATUS_TEXT_RECOVERY_ATTEMPTS") &&
+                viewer.contains("refreshCallback.value.invoke()"))
+        assertTrue("a missing key and an unreadable payload are drawn differently",
+            viewer.contains("StatusTextPhase.Unreadable") &&
+                viewer.contains("\"This status could not be opened\""))
+        assertTrue("a text status waiting for (or failing on) its key offers a real Retry",
+            viewer.contains("TextButton(onClick = { textKeyAttempt++ }) { Text(\"Retry\") }"))
+
+        // ── the ciphertext survives the model, so a late key can still open the row ──
+        assertTrue("the repository keeps ciphertext for rows already on screen",
+            repo.contains("private val cachedStatusPayloads") &&
+                repo.contains("rememberStatusPayload(id, e2eePayload)"))
+        assertEquals("one definition and one call: the failing-feed path reopens cached rows",
+            2, Regex("redecryptCachedStatuses\\(").findAll(repo).count())
+        val failedFeed = repo.substringAfter("if (feedResult.isFailure)").substringBefore("retainedMine")
+        assertTrue("a failed feed request no longer ends decryption",
+            failedFeed.contains("redecryptCachedStatuses(accountId)"))
+        assertTrue("an unreadable payload is named, not left looking like 'loading'",
+            repo.contains("noteStatusPayloadUnreadable(row.id)"))
+        assertTrue("the payload cache is dropped with the account",
+            repo.contains("cachedStatusPayloads.clear()"))
+
+        // ── photo: one indicator, and no clock on a failure ──
+        assertTrue("a failed photo load never starts the segment's clock",
+            viewer.contains("fun settleFailure()") &&
+                viewer.contains("fun settleSuccess()") &&
+                viewer.contains("if (photoStartsClock(settledPhase))"))
+        assertTrue("the photo retry re-requests for real instead of re-sending the same model",
+            viewer.contains("rememberAsyncImagePainter(model = fullImageRequest)") &&
+                viewer.contains("painter.restart()"))
+        assertTrue("the photo's state is keyed on the status, not on its URL",
+            viewer.contains("var localImage by remember(statusId)") &&
+                viewer.contains("var localThumb by remember(statusId)"))
+
+        // ── video: lifecycle, per-status isolation, every state observed, Retry not skip ──
+        assertTrue("the player belongs to exactly one status",
+            viewer.contains("isVideo -> key(current.id) {"))
+        for (expected in listOf(
+            "Player.STATE_BUFFERING -> StatusPlaybackStage.Buffering",
+            "Player.STATE_READY -> StatusPlaybackStage.Ready",
+            "Player.STATE_ENDED -> StatusPlaybackStage.Ended",
+            "override fun onRenderedFirstFrame()",
+            "override fun onIsPlayingChanged(isPlaying: Boolean)",
+            "override fun onPlayerError(error: PlaybackException)",
+            "errorCode=\${error.errorCode}"
+        )) {
+            assertTrue("StatusVideo observes: $expected", viewer.contains(expected))
+        }
+        assertTrue("the bar advances only while the clip is actually playing",
+            viewer.contains("videoAdvancesProgress(phaseNow, playingNow && view.isPlaying)"))
+        assertTrue("the poster is held until the first frame renders",
+            viewer.contains("graphicsLayer { alpha = if (ready) 1f else 0f }"))
+        assertTrue("a failed clip offers a Retry that prepares playback again",
+            viewer.contains("TextButton(onClick = { retryToken++ }) { Text(\"Retry\") }") &&
+                viewer.contains("DisposableEffect(statusId, url, resolved, retryToken)"))
+        val failureBlock = viewer.substringAfter("val failureUpdate").substringBefore("// A new item starts")
+        assertFalse("a failed clip is never auto-skipped to the next update",
+            failureBlock.contains("advanceAt("))
+        assertTrue("the stall watch is fed delivered bytes as well as player positions",
+            viewer.contains("networkBytes = byteCounter.total") &&
+                viewer.contains("private fun countingClient("))
+
+        // ── hand-off: per status, neutral words, and no claim of a delivery that did not happen ──
+        assertTrue("the owner's line is this status's hand-off, not the last one that finished",
+            viewer.contains("E2eeResourceKeys.handoffNoteFor(current.id)") &&
+                !viewer.contains("lastHandoffNote"))
+        assertTrue("the note is stored per status and cleared with the account",
+            keys.contains("fun handoffNoteFor(statusId: String): String") &&
+                keys.contains("fun noteStatusHandoff(statusId: String, note: String)") &&
+                keys.contains("handoffNotesByStatus.clear()"))
+        assertTrue("every hand-off publication is scoped to its own status",
+            !repo.contains("lastHandoffNote =") &&
+                repo.contains("noteStatusHandoff(statusId,") &&
+                repo.contains("noteStatusHandoff(dto.id,") &&
+                repo.contains("noteStatusHandoff(created.id,"))
+        assertTrue("a missing bundle is reported in neutral words, not as a fact about the friend",
+            keys.contains("add(statusHandoffShortfall(totalSealFailed))") &&
+                !keys.contains("add(\"could not seal for"))
+        assertTrue("an opened key and an unreadable payload are separate notes",
+            keys.contains("PAYLOAD_UNREADABLE_NOTE") &&
+                keys.contains("fun noteStatusPayloadUnreadable(statusId: String)"))
+        assertTrue("delivery is only called complete when nothing is left undelivered",
+            keys.contains("\"sent to all \${recipientIds.size} friend(s)\""))
     }
 
     @Test

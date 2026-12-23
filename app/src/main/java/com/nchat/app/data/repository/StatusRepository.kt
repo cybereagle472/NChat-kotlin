@@ -30,6 +30,9 @@ import kotlinx.serialization.json.decodeFromJsonElement
 /** How long a viewers list answers from memory before it revalidates. */
 private const val VIEWERS_CACHE_MS = 60_000L
 
+/** Bound on the in-memory ciphertext map (about a day of statuses, with room to spare). */
+private const val MAX_CACHED_STATUS_PAYLOADS = 512
+
 /**
  * Statuses (the 24-hour stories): my own, plus the feed of friends who haven't been muted.
  *
@@ -216,6 +219,7 @@ class RemoteStatusRepository(
             viewerCache.clear()
             keyRetryPending.clear()
             keyRetryCounts.clear()
+            cachedStatusPayloads.clear()
             pendingStatusKeys.clear()
             pendingKeyDistributions.clear()
             activeDistributionTokens.clear()
@@ -441,7 +445,10 @@ class RemoteStatusRepository(
         }
         if (!isCurrentAccount(accountId)) return false
         if (feedResult.isFailure) {
-            // Preserve the last good feed when its authoritative request fails.
+            // Preserve the last good feed when its authoritative request fails — but do not
+            // end recovery with it: a key that landed since the last pass can still open rows
+            // that are already on screen, and on a slow link this is the common path.
+            redecryptCachedStatuses(accountId)
             return false
         }
         // A transient own-status failure must not discard a successful friends feed.
@@ -639,6 +646,9 @@ class RemoteStatusRepository(
         allowNetworkKeyFetch: Boolean = true
     ): Decrypted {
         val hasEncryptedPayload = !e2eePayload.isNullOrBlank()
+        // Keep the ciphertext for this account's lifetime in memory: the key can arrive after
+        // this row was modelled, and a row without its payload can never be opened again.
+        if (hasEncryptedPayload) rememberStatusPayload(id, e2eePayload)
         val payload = if (hasEncryptedPayload) {
             val enc = e2eePayload!!
             val key = com.nchat.app.network.E2eeResourceKeys.getStatus(id)
@@ -696,6 +706,80 @@ class RemoteStatusRepository(
                 if (isCurrentAccount(accountId)) refresh()
             }
         }
+    }
+
+    /**
+     * The ciphertext of rows this process has seen, so a key that arrives *after* the row can
+     * still open it.
+     *
+     * [StatusDto.toModel] keeps flags and URLs, never the payload, so a refresh that could not
+     * reach the server had nothing left to decrypt: the status stayed blank forever even once
+     * its key was on the phone. This holds ciphertext only — never plaintext, never written to
+     * disk — and is dropped with the rest of the account's memory when the account changes.
+     */
+    private val cachedStatusPayloads = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun rememberStatusPayload(statusId: String, payload: String?) {
+        if (statusId.isBlank() || payload.isNullOrBlank()) return
+        if (cachedStatusPayloads.size > MAX_CACHED_STATUS_PAYLOADS) cachedStatusPayloads.clear()
+        cachedStatusPayloads[statusId] = payload
+    }
+
+    /**
+     * Opens rows already on screen whose key arrived after they were first seen.
+     *
+     * Returns true when at least one row became readable. A row whose key is here but whose
+     * payload will not open is noted as unreadable, so its screen stops calling it "loading"
+     * and offers a Retry instead. Runs on every refresh — including a refresh whose feed
+     * request failed, which is exactly the slow-link case this is for.
+     */
+    private suspend fun redecryptCachedStatuses(accountId: String): Boolean {
+        if (!isCurrentAccount(accountId)) return false
+        val pending = synchronized(stateLock) {
+            (_statuses.value + _mutedFeed.value).filter {
+                it.keyMissing && cachedStatusPayloads.containsKey(it.id)
+            }
+        }
+        if (pending.isEmpty()) return false
+        val patched = LinkedHashMap<String, StatusUpdate>()
+        for (row in pending) {
+            val payload = cachedStatusPayloads[row.id] ?: continue
+            val key = com.nchat.app.network.E2eeResourceKeys.getStatus(row.id) ?: continue
+            val opened = withContext(Dispatchers.Default) {
+                runCatching { com.nchat.app.network.E2eeStatus.decrypt(key, payload) }.getOrNull()
+            }
+            if (opened == null) {
+                // The key is here and the ciphertext is not readable: name it, rather than
+                // leaving the viewer to spin under a "key opened" note.
+                com.nchat.app.network.E2eeResourceKeys.noteStatusPayloadUnreadable(row.id)
+                android.util.Log.w("StatusRepository", "status payload would not open with the key on this phone: ${row.id}")
+                continue
+            }
+            patched[row.id] = row.copy(
+                caption = opened.textContent?.takeIf { it.isNotBlank() }
+                    ?: opened.caption?.takeIf { it.isNotBlank() }
+                    ?: row.caption,
+                contentUrl = opened.contentUrl ?: row.contentUrl,
+                thumbnailUrl = opened.thumbnailUrl ?: row.thumbnailUrl,
+                backgroundColor = opened.backgroundColor ?: row.backgroundColor,
+                fontStyle = opened.fontStyle ?: row.fontStyle,
+                keyMissing = false
+            )
+        }
+        if (patched.isEmpty()) return false
+        val applied = synchronized(stateLock) {
+            if (activeAccountId != accountId || tokens.userId != accountId) {
+                false
+            } else {
+                statusMutationVersion++
+                _statuses.value = _statuses.value.map { patched[it.id] ?: it }
+                _mutedFeed.value = _mutedFeed.value.map { patched[it.id] ?: it }
+                true
+            }
+        }
+        if (!applied) return false
+        saveCache(accountId)
+        return true
     }
 
     /**
@@ -808,7 +892,7 @@ class RemoteStatusRepository(
                 // Persist audience scoped to this account so reconnect/friend-graph repairs keep restricted statuses restricted.
                 currentAccountId()?.let { rememberStatusAudience(it, dto.id, privacy, audienceIds) }
                 // The hand-off to friends runs alongside the UI, never in front of it.
-                com.nchat.app.network.E2eeResourceKeys.lastHandoffNote = "offering the key to friends…"
+                com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(dto.id, "offering the key to friends…")
                 scope.launch {
                     runCatching { distributeStatusKey(dto.id, e2eeKey, audienceIds, privacy) }
                         .onFailure { android.util.Log.w("StatusRepository", "status key distribution threw for ${dto.id}", it) }
@@ -946,11 +1030,13 @@ class RemoteStatusRepository(
                                 remainingRecipients = emptySet(),
                                 attempts = currentAttempt + 1
                             )
-                            com.nchat.app.network.E2eeResourceKeys.lastHandoffNote =
+                            com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(
+                                statusId,
                                 "waiting for friends list · retry ${currentAttempt + 1} of $MAX_KEY_DIST_ATTEMPTS in ${pauseMs / 1_000}s"
+                            )
                         },
                         onNote = { _, note ->
-                            com.nchat.app.network.E2eeResourceKeys.lastHandoffNote = note
+                            com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(statusId, note)
                         }
                     )
                     if (action != com.nchat.app.core.util.HandoffOutcomeAction.RETRY_EMPTY) return
@@ -993,13 +1079,17 @@ class RemoteStatusRepository(
                             remainingRecipients = undelivered,
                             attempts = currentAttempt + 1
                         )
-                        com.nchat.app.network.E2eeResourceKeys.lastHandoffNote =
-                            (if (detail.isNotBlank()) "$detail · " else "") +
+                        com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(
+                            statusId,
+                            com.nchat.app.core.util.statusHandoffNote(
+                                detail,
                                 "retry ${currentAttempt + 1} of $MAX_KEY_DIST_ATTEMPTS in ${pauseMs / 1_000}s"
+                            )
+                        )
                     },
                     onNote = { newDetail, note ->
                         if (newDetail != null) com.nchat.app.network.E2eeResourceKeys.lastHandoffDetail = newDetail
-                        com.nchat.app.network.E2eeResourceKeys.lastHandoffNote = note
+                        com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(statusId, note)
                     },
                     pauseDetail = detail
                 )
@@ -1338,7 +1428,7 @@ class RemoteStatusRepository(
                 android.util.Log.w("StatusRepository", "author media status key was not saved for ${created.id}")
             }
             currentAccountId()?.let { rememberStatusAudience(it, created.id, privacy, audienceIds) }
-            com.nchat.app.network.E2eeResourceKeys.lastHandoffNote = "offering the key to friends…"
+            com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(created.id, "offering the key to friends…")
             scope.launch {
                 runCatching { distributeStatusKey(created.id, e2eeKey, audienceIds, privacy) }
                     .onFailure { android.util.Log.w("StatusRepository", "media status key distribution threw for ${created.id}", it) }
