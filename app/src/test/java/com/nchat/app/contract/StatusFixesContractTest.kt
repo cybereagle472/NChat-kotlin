@@ -446,9 +446,11 @@ class StatusFixesContractTest {
             viewer.contains("fun settleFailure()") &&
                 viewer.contains("fun settleSuccess()") &&
                 viewer.contains("if (photoStartsClock(settledPhase))"))
-        assertTrue("the photo retry re-requests for real instead of re-sending the same model",
-            viewer.contains("rememberAsyncImagePainter(model = fullImageRequest)") &&
-                viewer.contains("painter.restart()"))
+        assertTrue("the plaintext photo retry rebuilds the loader so the request really runs",
+            viewer.contains("false -> key(plaintextRetry) {") &&
+                viewer.contains("TextButton(onClick = { plaintextRetry++ }) { Text(\"Retry\") }") &&
+                viewer.contains("is AsyncImagePainter.State.Success -> settleSuccess()") &&
+                viewer.contains("is AsyncImagePainter.State.Error -> settleFailure()"))
         assertTrue("the photo's state is keyed on the status, not on its URL",
             viewer.contains("var localImage by remember(statusId)") &&
                 viewer.contains("var localThumb by remember(statusId)"))

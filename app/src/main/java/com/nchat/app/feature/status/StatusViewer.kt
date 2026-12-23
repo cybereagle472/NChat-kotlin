@@ -37,7 +37,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -78,7 +77,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
-import coil.compose.rememberAsyncImagePainter
+import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.designsystem.NcSpace
 import com.nchat.app.core.designsystem.NcToaster
@@ -103,6 +103,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okio.buffer
 import java.io.File
 
 /** How long a text or photo status stays before it advances, as WhatsApp does. */
@@ -787,6 +788,8 @@ private fun StatusPhoto(
     // counted as seen.
     var decoded by remember(statusId) { mutableStateOf(false) }
     var failed by remember(statusId) { mutableStateOf(false) }
+    // Retrying a plaintext load means a new loader, not the same model offered again.
+    var plaintextRetry by remember(statusId) { mutableIntStateOf(0) }
 
     fun settleSuccess() {
         if (decoded || failed) return
@@ -909,29 +912,30 @@ private fun StatusPhoto(
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
             }
         }
-        false -> {
-            // One painter, asked directly, so the three situations are three branches of one
-            // state — and a failure can be restarted for real (`painter.restart()`), which the
-            // slot-based loader could not do: it re-requested the identical model and Coil
-            // correctly treated it as already answered.
-            val painter = rememberAsyncImagePainter(model = fullImageRequest)
-            val imageState by painter.state.collectAsState()
-            LaunchedEffect(imageState) {
-                when (imageState) {
-                    is AsyncImagePainter.State.Success -> settleSuccess()
-                    is AsyncImagePainter.State.Error -> settleFailure()
-                    else -> Unit
+        false -> key(plaintextRetry) {
+            // One loader, keyed on the retry so Retry really runs the request again: offering
+            // the identical model back to Coil is treated (correctly) as already answered, and
+            // that is why the old Retry appeared to do nothing. `onState` is the loader's own
+            // report, so success is the picture and failure is one sentence plus a Retry — with
+            // no spinner left running over either of them.
+            var imageState by remember(url) { mutableStateOf<AsyncImagePainter.State?>(null) }
+            SubcomposeAsyncImage(
+                model = fullImageRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+                onState = { reported ->
+                    imageState = reported
+                    when (reported) {
+                        is AsyncImagePainter.State.Success -> settleSuccess()
+                        is AsyncImagePainter.State.Error -> settleFailure()
+                        else -> Unit
+                    }
                 }
-            }
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                when {
-                    imageState is AsyncImagePainter.State.Success -> Image(
-                        painter = painter,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    imageState is AsyncImagePainter.State.Error -> Column(
+            ) {
+                when (val reported = imageState) {
+                    is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent()
+                    is AsyncImagePainter.State.Error -> Column(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
@@ -940,7 +944,7 @@ private fun StatusPhoto(
                             fontSize = 13.sp
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        TextButton(onClick = { painter.restart() }) { Text("Retry") }
+                        TextButton(onClick = { plaintextRetry++ }) { Text("Retry") }
                     }
                     else -> {
                         if (!expectKey && !thumbnailUrl.isNullOrBlank()) {
@@ -953,7 +957,10 @@ private fun StatusPhoto(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                        // Exactly one indicator while the picture is still on its way.
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                        }
                     }
                 }
             }
@@ -1443,13 +1450,13 @@ private fun countingResponseBody(
     override fun contentType() = body.contentType()
     override fun contentLength() = body.contentLength()
     override fun source(): okio.BufferedSource =
-        okio.buffer(object : okio.ForwardingSource(body.source()) {
+        object : okio.ForwardingSource(body.source()) {
             override fun read(sink: okio.Buffer, byteCount: Long): Long {
                 val read = super.read(sink, byteCount)
                 if (read > 0L) counter.total += read
                 return read
             }
-        })
+        }.buffer()
 }
 
 /** The one process-wide playback cache (SimpleCache allows a single owner per directory). */
