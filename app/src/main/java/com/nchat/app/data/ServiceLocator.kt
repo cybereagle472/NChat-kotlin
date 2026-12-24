@@ -396,6 +396,11 @@ object ServiceLocator {
         com.nchat.app.data.local.AvatarStore(requireContext(), localSeal)
     }
 
+    /** The call list as this phone last saw it, so Calls is not empty on every launch. */
+    val callHistory: com.nchat.app.data.local.CallHistoryStore by lazy {
+        com.nchat.app.data.local.CallHistoryStore(requireContext(), localSeal)
+    }
+
     /** System notifications: per-chat channels, MessagingStyle, inline reply. */
     val notifications: NcNotifications by lazy {
         NcNotifications(requireContext(), appScope) { url -> avatarBitmap(url) }
@@ -705,6 +710,7 @@ object ServiceLocator {
                         runCatching { readMarks.clear(currentOwner) }
                         runCatching { ownProfile.clear(currentOwner) }
                         runCatching { avatars.clear(currentOwner) }
+                        runCatching { callHistory.clear(currentOwner) }
                         runCatching { mediaDatabase.clearOwner(currentOwner) }
                         runCatching { cacheIndex.clearOwner(currentOwner) }
                         // Fire-and-forget file purge (runs on IO via mediaCleanup.scope if needed)
@@ -964,7 +970,7 @@ object ServiceLocator {
         // The context is only for the media engine (audio routing, camera enumeration) — the
         // signalling half is exactly what it was in 1.0.40. `notifications` is for the ongoing-call
         // line in the shade, which is a plain notification: no service, no platform contract.
-        RemoteCallRepository(api, tokens, socket, appScope, requireContext(), notifications)
+        RemoteCallRepository(api, tokens, socket, appScope, requireContext(), notifications, store = callHistory)
     }
     val preferencesRepository: PreferencesRepository by lazy {
         RemotePreferencesRepository(requireContext(), api, appScope)

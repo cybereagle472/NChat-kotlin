@@ -38,7 +38,9 @@ internal object PhoneFiles {
         "own-profile",
         // The faces of the people in the chats: sealed, per account, and no longer in the cache
         // directory the system is free to empty.
-        "avatars"
+        "avatars",
+        // The call list: who called, when, for how long.
+        "call-history"
     )
 
     /**
