@@ -1,6 +1,8 @@
 package com.nchat.app.feature.chats
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.nestedScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
@@ -56,6 +59,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,19 +70,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
@@ -85,6 +95,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.util.ChatRowSwipe
 import com.nchat.app.core.util.DragAxis
+import com.nchat.app.core.util.FilterBarState
+import com.nchat.app.core.util.filterBarAfterScroll
+import com.nchat.app.core.util.filterBarRevealed
 import com.nchat.app.core.util.chatRowOffsetFor
 import com.nchat.app.core.util.chatRowSwipeOnRelease
 import com.nchat.app.core.util.dragAxisAfterMove
@@ -111,6 +124,9 @@ fun ChatsScreen(
     onOpenChat: (Chat) -> Unit,
     onOpenSettings: () -> Unit,
     onNewChat: () -> Unit,
+    /** Which filter is showing — hoisted, so switching tabs and coming back keeps it. */
+    filter: ChatFilter = ChatFilter.All,
+    onFilterChange: (ChatFilter) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -126,7 +142,6 @@ fun ChatsScreen(
     val drafts by ServiceLocator.drafts.drafts.collectAsStateWithLifecycle()
     // Archive is device-side (`ArchivedStore`): the worker has no column for it.
     val archivedIds by ServiceLocator.archived.ids.collectAsStateWithLifecycle()
-    var filter by remember { mutableStateOf(ChatFilter.All) }
     var archiveOpen by remember { mutableStateOf(false) }
 
     val archivedChats = remember(state.chats, archivedIds) {
@@ -149,8 +164,57 @@ fun ChatsScreen(
             }
         )
 
-        ChatFilterRow(filter = filter, onFilter = { filter = it })
+        /*
+         * The All / Unread row rides *over* the list instead of pushing it down: the list keeps a
+         * permanent band of top padding, so sliding the row away moves no row and leaves no hole.
+         * When it goes, and when it comes back, is decided by FilterBarVisibility; the movement is
+         * only read, never consumed, so a swipe still belongs to the row it started on.
+         */
+        val barState = remember { mutableStateOf(FilterBarState()) }
+        val barHeight = 56.dp
+        val barOffset by animateDpAsState(
+            targetValue = if (barState.value.hidden) -barHeight else 0.dp,
+            animationSpec = tween(160),
+            label = "chatFilterBar"
+        )
+        val barAlpha by animateFloatAsState(
+            targetValue = if (barState.value.hidden) 0f else 1f,
+            animationSpec = tween(140),
+            label = "chatFilterBarAlpha"
+        )
+        val scrollConnection = remember(listState) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    // A fling is not counted: a fast flick that ends where it started must not hide
+                    // the row and put it back within the same second.
+                    if (source == NestedScrollSource.Drag && available.y != 0f) {
+                        val next = filterBarAfterScroll(
+                            state = barState.value,
+                            delta = available.y,
+                            atTop = !listState.canScrollBackward
+                        )
+                        if (next != barState.value) barState.value = next
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
+        // The top of the list, a new filter and a new search all bring the row back.
+        LaunchedEffect(listState, filter, state.query) {
+            barState.value = filterBarRevealed(barState.value)
+            snapshotFlow {
+                listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+            }
+                .distinctUntilChanged()
+                .collect { atTop -> if (atTop) barState.value = filterBarRevealed(barState.value) }
+        }
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                // The row slides up out of sight; clipping keeps it from drawing over the header.
+                .clipToBounds()
+        ) {
         // Keep the archive entry visible even when every conversation is archived.
         // Otherwise the list's empty state hides the only route back to those chats.
         if (visibleChats.isEmpty() && archivedChats.isEmpty()) {
@@ -170,13 +234,23 @@ fun ChatsScreen(
                     filter == ChatFilter.Unread -> "You are all caught up"
                     else -> "Start a conversation with your friends"
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = barHeight)
             )
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(NcSpace.md)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(scrollConnection),
+                contentPadding = PaddingValues(
+                    start = NcSpace.md,
+                    end = NcSpace.md,
+                    bottom = NcSpace.md,
+                    // Room for the row above, whether or not it is currently in sight.
+                    top = NcSpace.md + barHeight
+                )
             ) {
                 if (archivedChats.isNotEmpty()) {
                     item(key = "archived", contentType = "archived") {
@@ -231,6 +305,17 @@ fun ChatsScreen(
                     }
                 }
             }
+        }
+            ChatFilterRow(
+                filter = filter,
+                onFilter = onFilterChange,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .graphicsLayer {
+                        translationY = barOffset.toPx()
+                        alpha = barAlpha
+                    }
+            )
         }
     }
 
