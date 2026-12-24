@@ -1342,7 +1342,43 @@ fun ConversationScreen(
                     disappearingOpen = true
                 }
             },
-            disappearingLabel = disappearingTimer.label
+            disappearingLabel = disappearingTimer.label,
+            /*
+             * Unfriend and Block live here now, not behind the three-dot menu of a profile
+             * screen: this is where the chat is, and this is where somebody decides about it.
+             * The calls, their order and their toasts are the ones the profile screen made —
+             * nothing about blocking, unblocking or unfriending changed but the address, and
+             * the profile screen no longer offers a second copy of them.
+             */
+            isFriend = !isGroupChat && friendGraph.any {
+                it.id == chatId && it.relation == FriendRelation.Friend
+            },
+            blocked = isBlocked,
+            onUnfriend = if (isGroupChat) null else {
+                {
+                    optionsOpen = false
+                    ServiceLocator.friendRepository.unfriend(chatId)
+                    NcToaster.show("$chatTitle unfriended")
+                }
+            },
+            onBlock = if (isGroupChat || peerDeleted || isBlocked) null else {
+                {
+                    optionsOpen = false
+                    ServiceLocator.friendRepository.block(
+                        id = chatId,
+                        name = chatTitle,
+                        avatarUrl = chat?.avatarUrl
+                    )
+                    NcToaster.show("$chatTitle blocked")
+                }
+            },
+            onUnblock = if (isGroupChat || !isBlocked) null else {
+                {
+                    optionsOpen = false
+                    ServiceLocator.friendRepository.unblock(chatId)
+                    NcToaster.show("$chatTitle unblocked — your chat is back")
+                }
+            }
         )
     }
 
