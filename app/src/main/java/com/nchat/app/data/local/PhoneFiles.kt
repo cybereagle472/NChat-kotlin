@@ -30,7 +30,10 @@ internal object PhoneFiles {
         "cache",
         "e2ee_resource_keys",
         // The previews kept of statuses messages answer: private pictures of somebody's day.
-        "status-previews"
+        "status-previews",
+        // When each chat was read on this phone; going with the account means a new account
+        // never inherits badges somebody else had already attended to.
+        "read-marks"
     )
 
     /**

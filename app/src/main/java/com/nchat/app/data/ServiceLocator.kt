@@ -367,6 +367,15 @@ object ServiceLocator {
         com.nchat.app.data.local.StatusPreviewStore(requireContext(), localSeal)
     }
 
+    /**
+     * Which chats this phone has read, so a badge does not come back after a restart.
+     *
+     * Sealed for the account and erased with it; it can only take attention away, never add it.
+     */
+    val readMarks: com.nchat.app.data.local.ReadMarkStore by lazy {
+        com.nchat.app.data.local.ReadMarkStore(requireContext(), localSeal)
+    }
+
     /** System notifications: per-chat channels, MessagingStyle, inline reply. */
     val notifications: NcNotifications by lazy {
         NcNotifications(requireContext(), appScope) { url -> avatarBitmap(url) }
@@ -673,6 +682,7 @@ object ServiceLocator {
                     val currentOwner = tokens.userId
                     if (!currentOwner.isNullOrBlank()) {
                         runCatching { statusPreviews.clear(currentOwner) }
+                        runCatching { readMarks.clear(currentOwner) }
                         runCatching { mediaDatabase.clearOwner(currentOwner) }
                         runCatching { cacheIndex.clearOwner(currentOwner) }
                         // Fire-and-forget file purge (runs on IO via mediaCleanup.scope if needed)
@@ -881,6 +891,7 @@ object ServiceLocator {
             blockedIds = { friendRepository.blockedIds.value },
             outbox = outboxStore,
             messages = messageStore,
+            readMarksStore = readMarks,
             online = { networkMonitor.online.value },
             groupCache = groupCache,
             voiceClips = voiceClips,
