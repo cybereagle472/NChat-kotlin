@@ -6,9 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,6 +69,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.widthIn
@@ -82,6 +83,11 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nchat.app.core.designsystem.NcAvatar
+import com.nchat.app.core.util.ChatRowSwipe
+import com.nchat.app.core.util.DragAxis
+import com.nchat.app.core.util.chatRowOffsetFor
+import com.nchat.app.core.util.chatRowSwipeOnRelease
+import com.nchat.app.core.util.dragAxisAfterMove
 import com.nchat.app.core.designsystem.NcGlassEmptyState
 import com.nchat.app.core.designsystem.NcGlassRow
 import com.nchat.app.core.designsystem.NcSize
@@ -363,10 +369,17 @@ private fun ArchivedRow(count: Int, onOpen: () -> Unit) {
 /**
  * A chat row that answers to a swipe.
  *
- * Right reveals **Archive**, left reveals **Mark read** — one axis, claimed only after a
- * horizontal drag, so tapping and scrolling are untouched. The action fires on release past 72 dp
+ * Right reveals **Archive**, left reveals **Mark read**. The action fires on release past 88 dp
  * and the row springs back; the list itself decides what happens next (the archived row simply
  * disappears, which reads exactly like WhatsApp's row flying away).
+ *
+ * The axis is decided once, at the start of the gesture, instead of being claimed by the first
+ * few pixels of sideways movement: `draggable(orientation = Horizontal)` used to take the gesture
+ * away from the list no matter how vertical the flick was, which is how scrolling the chat list
+ * could archive a conversation. Now the swipe has to earn the row — sideways past 18 dp *and*
+ * clearly more sideways than vertical — while anything vertical, or still ambiguous, is handed
+ * untouched to the [LazyColumn]. The decision itself lives in
+ * [com.nchat.app.core.util.dragAxisAfterMove] so it can be tested without a phone.
  */
 @Composable
 private fun SwipeableChatRow(
@@ -382,8 +395,10 @@ private fun SwipeableChatRow(
     val anim = remember(chat.id) { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val threshold = with(density) { 72.dp.toPx() }
+    val threshold = with(density) { 88.dp.toPx() }
     val ceiling = with(density) { 120.dp.toPx() }
+    val horizontalSlop = with(density) { 18.dp.toPx() }
+    val verticalSlop = with(density) { 8.dp.toPx() }
     // Sync anim value to offset when not animating
     val displayOffset = if (anim.isRunning) anim.value else offset
 
@@ -411,25 +426,53 @@ private fun SwipeableChatRow(
         Box(
             modifier = Modifier
                 .offset { IntOffset(displayOffset.roundToInt(), 0) }
-                .draggable(
-                    orientation = Orientation.Horizontal,
-                    state = rememberDraggableState { delta ->
-                        // Direct float update, no coroutine per frame
-                        offset = (offset + delta).coerceIn(-ceiling, ceiling)
-                    },
-                    onDragStopped = {
-                        when {
-                            offset >= threshold -> onArchive()
-                            offset <= -threshold -> onToggleRead()
+                .pointerInput(chat.id) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var axis = DragAxis.Pending
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var released = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                released = true
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (axis == DragAxis.Pending) {
+                                axis = dragAxisAfterMove(
+                                    totalDx, totalDy, horizontalSlop, verticalSlop
+                                )
+                                // The list's scroll wins a vertical or ambiguous drag; stop
+                                // tracking it so the row never moves under the finger.
+                                if (axis == DragAxis.Vertical) break
+                            }
+                            if (axis == DragAxis.Horizontal) {
+                                offset = chatRowOffsetFor(offset, delta.x, ceiling)
+                                change.consume()
+                            }
                         }
-                        // Single smooth spring-back, not per-delta launch
-                        scope.launch {
-                            anim.snapTo(offset)
-                            anim.animateTo(0f, tween(180))
-                            offset = 0f
+                        if (axis == DragAxis.Horizontal) {
+                            if (released) {
+                                when (chatRowSwipeOnRelease(offset, threshold)) {
+                                    ChatRowSwipe.Archive -> onArchive()
+                                    ChatRowSwipe.ToggleRead -> onToggleRead()
+                                    ChatRowSwipe.None -> Unit
+                                }
+                            }
+                            // Single smooth spring-back, not per-delta launch
+                            scope.launch {
+                                anim.snapTo(offset)
+                                anim.animateTo(0f, tween(180))
+                                offset = 0f
+                            }
                         }
                     }
-                )
+                }
         ) {
             content()
         }

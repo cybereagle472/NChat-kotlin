@@ -115,6 +115,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -2798,6 +2799,18 @@ private fun ComposerBar(
             }
         }
 
+        // What the caret and the placeholder share. The two used to be styled separately: the
+        // field was bodyMedium (14sp / 20sp line height) while the placeholder fell back to
+        // LocalTextStyle — bodyLarge, whose 21sp line height survives copy(fontSize = 14.sp) —
+        // and carried 8dp of its own vertical padding. Two line boxes, one caret: the capital T
+        // of "Type a message..." sat ~9dp below the caret before anything was typed. One style,
+        // used by both, is the fix; nothing is nudged into place.
+        val composerTextStyle = MaterialTheme.typography.bodyMedium.copy(
+            color = Color.White,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            platformStyle = PlatformTextStyle(includeFontPadding = false)
+        )
         Box(modifier = Modifier.fillMaxWidth()) {
         // The input row stays composed even while recording: the mic button owns the
         // drag gesture, and a node that leaves composition would drop the pointer.
@@ -2841,28 +2854,27 @@ private fun ComposerBar(
                     )
                 }
 
-                Box(modifier = Modifier.weight(1f)) {
-                    if (text.isEmpty()) {
-                        Text(
-                            text = "Type a message...",
-                            color = Color(0x99FFFFFF),
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
+                BasicTextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    modifier = Modifier.weight(1f),
+                    textStyle = composerTextStyle,
+                    cursorBrush = SolidColor(Color.White),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    maxLines = 4,
+                    // The placeholder is drawn by the field itself, in the field's own line
+                    // box: it moves with the caret when the field grows to a second line, and
+                    // it cannot drift because there is only one text style left to drift from.
+                    decorationBox = { innerTextField ->
+                        if (text.isEmpty()) {
+                            Text(
+                                text = "Type a message...",
+                                style = composerTextStyle.copy(color = Color(0x99FFFFFF))
+                            )
+                        }
+                        innerTextField()
                     }
-                    BasicTextField(
-                        value = text,
-                        onValueChange = onTextChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = Color.White,
-                            fontSize = 14.sp
-                        ),
-                        cursorBrush = SolidColor(Color.White),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        maxLines = 4
-                    )
-                }
+                )
 
                 Box(
                     modifier = Modifier

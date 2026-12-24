@@ -2,11 +2,22 @@
 
 package com.nchat.app.feature.status
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Reply
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -44,6 +55,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -106,6 +122,24 @@ import java.io.File
 /** How long a text or photo status stays before it advances, as WhatsApp does. */
 private const val STATUS_DURATION_MS = 5_000
 
+/** How long the celebration runs after a reaction: the emoji rises, glows, and is gone. */
+private const val REACTION_BURST_MS = 780
+
+/**
+ * Two reactions closer together than this are the same tap. The button is under a thumb and the
+ * message it sends is real, so a bounce must not post twice.
+ */
+private const val REACTION_SEND_GUARD_MS = 600L
+
+/**
+ * What the reaction button offers. A tap sends the first one; a long press opens the rest in a
+ * small strip above the composer. Ordered by how often each is meant to be sent.
+ */
+private val STATUS_REACTIONS = listOf("\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F", "\uD83D\uDC4D")
+
+/** One celebration: [emoji] rises from the button, keyed by [token] so a repeat still plays. */
+private data class EmojiBurst(val emoji: String, val token: Long)
+
 /**
  * Full-screen story viewer.
  *
@@ -131,8 +165,17 @@ fun StatusViewer(
     onViewed: (String) -> Unit,
     onClose: () -> Unit,
     onDelete: (StatusUpdate) -> Unit = {},
-    /** Replying to somebody's status opens your chat with them — the message is a normal one. */
-    onReply: (StatusUpdate) -> Unit = {},
+    /**
+     * Sends the words typed at the bottom of the viewer to the author, as an ordinary direct
+     * message that quotes this update (`status_ref`). The viewer stays open.
+     */
+    onSendReply: (StatusUpdate, String) -> Unit = { _, _ -> },
+    /**
+     * Sends an emoji reaction to the author — the same direct message, with the emoji as its
+     * body, because there is no separate status-reaction backend and this screen will not
+     * pretend there is one.
+     */
+    onSendReaction: (StatusUpdate, String) -> Unit = { _, _ -> },
     /** Who watched one of my updates, by its own id (`GET /status/:id/views`). */
     loadViewers: suspend (String) -> List<com.nchat.app.data.model.StatusViewer> = { emptyList() },
     /** Re-fetches statuses/keys while waiting for an E2EE text status key to arrive. */
@@ -157,6 +200,55 @@ fun StatusViewer(
     // from the segment opening (owner decision 6A).
     var photoSeen by remember(current.id) { mutableStateOf(false) }
     var videoSeen by remember(current.id) { mutableStateOf(false) }
+
+    // ------------------------------------------------------------- the reply composer
+    // A status is not a thread, so the honest reply is a direct message to its author: it leaves
+    // through the same encrypted chat pipeline as every other message, carrying only a
+    // reference to the update, and this screen stays exactly where it is. The reaction takes
+    // the same road with an emoji for a body.
+    var replyText by remember(current.id) { mutableStateOf("") }
+    var pickerOpen by remember(current.id) { mutableStateOf(false) }
+    var burst by remember { mutableStateOf<EmojiBurst?>(null) }
+    var lastReactionAt by remember { mutableStateOf(0L) }
+    val burstProgress = remember { Animatable(0f) }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val composerTextStyle = TextStyle(
+        color = Color.White,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)
+    )
+
+    fun react(emoji: String) {
+        val now = android.os.SystemClock.uptimeMillis()
+        // One message per tap: a second tap inside the celebration window is the same
+        // reaction, not another one.
+        if (now - lastReactionAt < REACTION_SEND_GUARD_MS) return
+        lastReactionAt = now
+        pickerOpen = false
+        burst = EmojiBurst(emoji = emoji, token = now)
+        onSendReaction(current, emoji)
+    }
+
+    fun sendReply() {
+        val body = replyText.trim()
+        if (body.isEmpty()) return
+        replyText = ""
+        paused = false
+        focusManager.clearFocus()
+        onSendReply(current, body)
+    }
+
+    LaunchedEffect(burst?.token) {
+        val started = burst ?: return@LaunchedEffect
+        burstProgress.snapTo(0f)
+        burstProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(REACTION_BURST_MS, easing = LinearOutSlowInEasing)
+        )
+        // Only clear what this animation started: a tap that arrived mid-flight has its own run.
+        if (burst?.token == started.token) burst = null
+    }
 
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var viewers by remember { mutableStateOf<List<com.nchat.app.data.model.StatusViewer>>(emptyList()) }
@@ -518,35 +610,152 @@ fun StatusViewer(
             // adding happens from the list, where the composer entry points live.)
         }
 
-        // Reply: the same thing WhatsApp's bottom text field does, minus the field. A status is
-        // not a message thread, so the honest reply is a direct message to that person.
+        // ------------------------------------------------ reply composer
+        // The bottom of the screen is a field, not a button: type here, send here, keep watching.
+        // The pill it replaces had to open the chat to say anything at all, which threw the
+        // viewer away mid-story.
         if (!current.isMine) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = NcSpace.md, bottom = 32.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0x33FFFFFF))
-                    .clickable {
-                        paused = true
-                        onReply(current)
-                    }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .imePadding()
+                    .padding(start = NcSpace.md, end = NcSpace.md, bottom = NcSpace.lg)
+                    // Painted rather than clipped: the celebration rises out of the reaction
+                    // button and has to be allowed to leave the pill.
+                    .background(Color(0x40FFFFFF), RoundedCornerShape(26.dp))
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Reply,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
+                BasicTextField(
+                    value = replyText,
+                    onValueChange = { replyText = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 8.dp)
+                        // A story that keeps running while a reply is typed is a story talking
+                        // over itself: focus pauses it, sending resumes it.
+                        .onFocusChanged { paused = it.isFocused },
+                    textStyle = composerTextStyle,
+                    cursorBrush = SolidColor(Color.White),
+                    maxLines = 3,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { sendReply() }),
+                    decorationBox = { innerTextField ->
+                        if (replyText.isEmpty()) {
+                            Text(
+                                text = "Reply to ${current.authorName}",
+                                style = composerTextStyle.copy(color = Color(0x99FFFFFF)),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        innerTextField()
+                    }
                 )
-                Text(
-                    text = "Reply",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+
+                // The reaction: a tap sends the default, a long press opens the small strip.
+                // A fixed 36 dp box: the celebration draws outside it, so a burst never grows
+                // the composer and shifts the field under the user's thumb.
+                Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    val celebrating = burst
+                    if (celebrating != null) {
+                        val progress = burstProgress.value
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    // Rises out of the button and fades as it goes, inside the
+                                    // glow, so the eye follows it up and away instead of
+                                    // watching it blink out.
+                                    translationY = -64.dp.toPx() * progress
+                                    val fade = (1f - progress).coerceIn(0f, 1f)
+                                    alpha = fade
+                                    scaleX = 0.8f + 0.45f * progress
+                                    scaleY = 0.8f + 0.45f * progress
+                                }
+                                .border(
+                                    width = 1.dp,
+                                    color = Color(0xFFC4B5FD).copy(alpha = 0.55f * (1f - progress)),
+                                    shape = CircleShape
+                                )
+                                .background(
+                                    brush = Brush.radialGradient(
+                                        listOf(Color(0xFF8B5CF6).copy(alpha = 0.55f), Color.Transparent)
+                                    ),
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = celebrating.emoji, fontSize = 22.sp)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x33FFFFFF))
+                            .combinedClickable(
+                                onClick = {
+                                    // Tapping again closes an open strip rather than sending
+                                    // behind it.
+                                    if (pickerOpen) pickerOpen = false
+                                    else react(STATUS_REACTIONS.first())
+                                },
+                                onLongClick = { pickerOpen = !pickerOpen }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = STATUS_REACTIONS.first(), fontSize = 18.sp)
+                    }
+                }
+
+                val canSend = replyText.isNotBlank()
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (canSend) Color.White else Color(0x1FFFFFFF))
+                        .clickable(enabled = canSend) { sendReply() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Send,
+                        contentDescription = "Send reply",
+                        tint = if (canSend) Color(0xFF111827) else Color(0x80FFFFFF),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = pickerOpen,
+                enter = fadeIn(tween(120)) + slideInVertically(tween(160)) { it / 3 },
+                exit = fadeOut(tween(100)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = NcSpace.md, bottom = 84.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0xE61E293B))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    STATUS_REACTIONS.forEach { emoji ->
+                        Text(
+                            text = emoji,
+                            fontSize = 22.sp,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { react(emoji) }
+                                .padding(4.dp)
+                        )
+                    }
+                }
             }
         }
 

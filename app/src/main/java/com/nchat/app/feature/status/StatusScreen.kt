@@ -136,8 +136,13 @@ fun StatusScreen(
     onMuteAuthor: (String) -> Unit = {},
     onUnmuteAuthor: (String) -> Unit = {},
     loadViewers: suspend (String) -> List<StatusViewer> = { emptyList() },
-    /** Opens a chat with the author so the reply is a real message. */
-    onReplyToAuthor: (StatusUpdate) -> Unit = {},
+    /**
+     * Delivers what was typed in the viewer to the author as a real direct message quoting
+     * this update. The viewer stays open: a reply is not a reason to leave the story.
+     */
+    onSendStatusReply: (StatusUpdate, String) -> Unit = { _, _ -> },
+    /** Delivers an emoji reaction to a status, on the same road as a reply. */
+    onReactToStatus: (StatusUpdate, String) -> Unit = { _, _ -> },
     onMarkViewed: (String) -> Unit = {},
     /** Tells home whether a status is being viewed, so the tab bar can get out of the way. */
     onViewingChange: (Boolean) -> Unit = {},
@@ -437,10 +442,8 @@ fun StatusScreen(
                     pendingDelete = status
                 },
                 onClose = { viewing = null },
-                onReply = { status ->
-                    viewing = null
-                    onReplyToAuthor(status)
-                },
+                onSendReply = onSendStatusReply,
+                onSendReaction = onReactToStatus,
                 // The viewer's eye button asks this per update — text, photo and video each
                 // get their own list, straight from `GET /status/:id/views`.
                 loadViewers = loadViewers,
