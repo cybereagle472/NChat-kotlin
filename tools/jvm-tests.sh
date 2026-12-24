@@ -51,6 +51,7 @@ APP_MAIN=(
   feature/settings/BackupText.kt feature/settings/LogOutText.kt
   core/util/CacheBudget.kt core/util/StatusMediaSeed.kt core/util/StatusHandoffPolicy.kt core/util/KeySyncCoordinator.kt
   core/util/StatusViewerState.kt core/util/GestureTuning.kt core/util/StatusReplyPreview.kt
+  core/util/StatusReactions.kt
 )
 APP_TESTS=(
   data/local/LocalStoresTest data/local/MessageStoreTest data/local/OutboxStoreTest
@@ -66,7 +67,7 @@ APP_TESTS=(
   contract/StatusFixesContractTest
   core/util/CacheBudgetTest core/util/StatusMediaSeedTest core/util/StatusHandoffPolicyTest core/util/KeySyncCoordinatorTest
   core/util/StatusReliabilityUnitTest
-  core/util/GestureTuningTest core/util/StatusReplyPreviewTest
+  core/util/GestureTuningTest core/util/StatusReplyPreviewTest core/util/StatusReactionsTest
 )
 
 mkdir -p "$TOOLS"

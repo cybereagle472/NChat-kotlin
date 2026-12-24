@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.SpanStyle
@@ -92,6 +94,9 @@ import com.nchat.app.core.designsystem.NcTheme
 import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.util.DragAxis
+import com.nchat.app.core.util.ReactionCapsule
+import com.nchat.app.core.util.reactionCapsuleFor
+import com.nchat.app.core.util.reactionCapsuleLabel
 import com.nchat.app.core.util.StatusReplyPreview
 import com.nchat.app.core.util.statusReplyPreviewFor
 import com.nchat.app.core.util.chatFormatted
@@ -614,11 +619,15 @@ fun MessageBubble(
             }
         }
 
-        if (message.reactions.isNotEmpty()) {
-            ReactionsRow(
-                reactions = message.reactions,
-                mine = mine,
-                modifier = Modifier.padding(top = 2.dp)
+        reactionCapsuleFor(message.reactions)?.let { capsule ->
+            ReactionCapsuleRow(
+                capsule = capsule,
+                // Floating: the capsule rides up over the bubble's own bottom padding, so it
+                // reads as something stuck to the message rather than stacked beneath it. The
+                // inset keeps it inside the bubble's leading edge instead of hanging off it.
+                modifier = Modifier
+                    .offset(y = (-8).dp)
+                    .padding(start = if (mine) 0.dp else 10.dp, end = if (mine) 10.dp else 0.dp)
             )
         }
     }
@@ -810,7 +819,7 @@ private fun StatusReplyQuote(
         else -> "Status unavailable"
     }
     val barHeight = when {
-        preview.posterUrl != null -> 34.dp
+        preview.posterUrl != null -> 52.dp
         preview.text.isNotBlank() -> 30.dp
         else -> 28.dp
     }
@@ -834,12 +843,36 @@ private fun StatusReplyQuote(
                 .clip(RoundedCornerShape(2.dp))
                 .background(accent)
         )
+        // Labels first, then the thumbnail against the trailing edge: the same reading order
+        // WhatsApp's status quote uses — what kind of update this was, then what it looked like.
+        // At 52 dp the picture is recognisable at a glance instead of being a coloured dot.
+        Column(
+            modifier = Modifier
+                .padding(start = 8.dp)
+                .weight(1f)
+        ) {
+            Text(
+                text = "Status",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent
+            )
+            Text(
+                text = line,
+                fontSize = 12.sp,
+                color = secondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 1.dp)
+            )
+        }
+
         preview.posterUrl?.let { url ->
             Box(
                 modifier = Modifier
                     .padding(start = 8.dp)
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(Color(0x33FFFFFF)),
                 contentAlignment = Alignment.Center
             ) {
@@ -879,67 +912,50 @@ private fun StatusReplyQuote(
                 }
             }
         }
-        Column(
-            modifier = Modifier
-                .padding(start = 8.dp)
-                .padding(end = 6.dp)
-        ) {
-            Text(
-                text = "Status",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = accent
-            )
-            Text(
-                text = line,
-                fontSize = 12.sp,
-                color = secondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 1.dp)
-            )
-        }
     }
 }
 
+/**
+ * The bubble's reactions, in the shape WhatsApp gives them and the colours NChat gives them.
+ *
+ * One capsule rather than one chip per emoji: everything a message has collected gathers into a
+ * pill that straddles the bubble's bottom edge, so it reads as a mark left *on* the message and
+ * not as another line *of* it. NChat's own palette stays — white with a hairline shadow for
+ * somebody else's reaction, lavender with a violet border when one of them is this phone's.
+ *
+ * Only three emoji are drawn (the arithmetic lives in [reactionCapsuleFor]); the number at the
+ * end is the honest total, and TalkBack hears the whole sentence rather than a code point.
+ */
 @Composable
-private fun ReactionsRow(reactions: List<Reaction>, mine: Boolean, modifier: Modifier = Modifier) {
+private fun ReactionCapsuleRow(capsule: ReactionCapsule, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(50)
     Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        reactions.forEach { reaction ->
-            val mineReaction = reaction.reactedByMe
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (mineReaction) Color(0xFFEDE9FE) else Color.White)
-                    .then(
-                        if (mineReaction) {
-                            Modifier.border(1.dp, Color(0xFFC4B5FD), CircleShape)
-                        } else {
-                            Modifier.shadow(1.dp, CircleShape)
-                        }
-                    )
-                    .padding(horizontal = 7.dp, vertical = 2.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = reaction.emoji, fontSize = 11.sp)
-                    if (reaction.count > 1) {
-                        Text(
-                            text = reaction.count.toString(),
-                            fontSize = 10.sp,
-                            color = if (mineReaction) {
-                                NcTheme.extra.typing
-                            } else {
-                                NcTheme.extra.textTertiary
-                            },
-                            fontWeight = if (mineReaction) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier.padding(start = 3.dp)
-                        )
-                    }
-                }
+        modifier = modifier
+            .shadow(2.dp, shape)
+            .clip(shape)
+            .background(if (capsule.mineReaction) Color(0xFFEDE9FE) else Color.White)
+            .then(
+                if (capsule.mineReaction) Modifier.border(1.dp, Color(0xFFC4B5FD), shape)
+                else Modifier
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = reactionCapsuleLabel(capsule)
             }
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        capsule.emoji.forEach { emoji ->
+            Text(text = emoji, fontSize = 14.sp)
+        }
+        if (capsule.total > 1) {
+            Text(
+                text = capsule.total.toString(),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (capsule.mineReaction) NcTheme.extra.typing else NcTheme.extra.textTertiary,
+                modifier = Modifier.padding(start = 3.dp)
+            )
         }
     }
 }
