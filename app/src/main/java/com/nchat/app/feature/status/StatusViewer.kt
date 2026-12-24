@@ -712,19 +712,24 @@ fun StatusViewer(
                     enter = fadeIn(tween(120)) + slideInVertically(tween(180)) { it / 2 },
                     exit = fadeOut(tween(100))
                 ) {
+                    // As wide as the composer the strip belongs to, with six equal shares:
+                    // a fixed 6 x 48 dp row fits a 360 dp phone but would be cut on a 320 dp
+                    // one, and a menu that loses its last emoji is not a menu. Each share is
+                    // 48 dp tall everywhere, and 54 dp wide on the phones most people hold.
                     Row(
                         modifier = Modifier
+                            .fillMaxWidth()
                             .clip(RoundedCornerShape(26.dp))
                             .background(Color(0xE61E293B))
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         STATUS_REACTION_CHOICES.forEach { emoji ->
-                            // 48 dp each: a strip of emoji is still a strip of buttons.
                             Box(
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .weight(1f)
+                                    .height(48.dp)
                                     .clip(CircleShape)
                                     .clickable { react(emoji) }
                                     .semantics(mergeDescendants = true) {
