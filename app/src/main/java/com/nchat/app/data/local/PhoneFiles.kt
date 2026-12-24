@@ -40,7 +40,9 @@ internal object PhoneFiles {
         // directory the system is free to empty.
         "avatars",
         // The call list: who called, when, for how long.
-        "call-history"
+        "call-history",
+        // Per-chat settings the server confirmed (the disappearing-messages timer per chat).
+        "chat-settings"
     )
 
     /**

@@ -43,7 +43,7 @@ APP_MAIN=(
   data/model/Models.kt data/model/MessageDelivery.kt
   data/local/LocalFiles.kt data/local/MessageStore.kt data/local/OutboxStore.kt data/local/StatusPreviewStore.kt
   data/local/ReadMarkStore.kt data/local/ProfileStore.kt data/local/AvatarStore.kt
-  data/local/CallHistoryStore.kt
+  data/local/CallHistoryStore.kt data/local/ChatSettingsStore.kt
   data/local/ChatListCache.kt data/local/GroupListCache.kt data/local/FriendGraphCache.kt
   data/local/DraftStore.kt data/local/StarredStore.kt data/local/PinnedMessageStore.kt data/local/ArchivedStore.kt
   data/local/PhoneFiles.kt data/local/LocalState.kt data/repository/RestoreOffer.kt
@@ -59,7 +59,7 @@ APP_MAIN=(
 APP_TESTS=(
   data/local/LocalStoresTest data/local/MessageStoreTest data/local/OutboxStoreTest
   data/local/ReadMarkStoreTest data/local/ProfileStoreTest data/local/AvatarStoreTest
-  data/local/CallHistoryStoreTest
+  data/local/CallHistoryStoreTest data/local/ChatSettingsStoreTest
   data/local/StatusPreviewStoreTest
   data/local/PhoneFilesTest data/repository/RestoreOfferTest data/repository/AccountOnPhoneTest
   feature/chats/EncryptionMarksTest feature/chats/ChatPreviewTest core/util/VideoPlanTest

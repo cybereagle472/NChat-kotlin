@@ -401,6 +401,14 @@ object ServiceLocator {
         com.nchat.app.data.local.CallHistoryStore(requireContext(), localSeal)
     }
 
+    /**
+     * Per-chat settings the server confirmed — today the disappearing-messages timer — so a chat
+     * is not drawn as "Off" while the answer is on its way, or after a restart offline.
+     */
+    val chatSettings: com.nchat.app.data.local.ChatSettingsStore by lazy {
+        com.nchat.app.data.local.ChatSettingsStore(requireContext(), localSeal)
+    }
+
     /** System notifications: per-chat channels, MessagingStyle, inline reply. */
     val notifications: NcNotifications by lazy {
         NcNotifications(requireContext(), appScope) { url -> avatarBitmap(url) }
@@ -711,6 +719,7 @@ object ServiceLocator {
                         runCatching { ownProfile.clear(currentOwner) }
                         runCatching { avatars.clear(currentOwner) }
                         runCatching { callHistory.clear(currentOwner) }
+                        runCatching { chatSettings.clear(currentOwner) }
                         runCatching { mediaDatabase.clearOwner(currentOwner) }
                         runCatching { cacheIndex.clearOwner(currentOwner) }
                         // Fire-and-forget file purge (runs on IO via mediaCleanup.scope if needed)
@@ -920,6 +929,7 @@ object ServiceLocator {
             outbox = outboxStore,
             messages = messageStore,
             readMarksStore = readMarks,
+            settingsStore = chatSettings,
             online = { networkMonitor.online.value },
             groupCache = groupCache,
             voiceClips = voiceClips,

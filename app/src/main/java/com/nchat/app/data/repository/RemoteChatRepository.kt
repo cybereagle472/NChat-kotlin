@@ -6,6 +6,7 @@ import com.nchat.app.data.local.ChatListCache
 import com.nchat.app.data.local.GroupListCache
 import com.nchat.app.data.local.MessageStore
 import com.nchat.app.data.local.OutboxStore
+import com.nchat.app.data.local.ChatSettingsStore
 import com.nchat.app.data.local.ReadMarkStore
 import com.nchat.app.data.local.VoiceClipStore
 import com.nchat.app.data.model.OutboxEntry
@@ -122,6 +123,14 @@ class RemoteChatRepository(
      */
     private val readMarksStore: ReadMarkStore? = null,
     /**
+     * The per-chat settings the server last confirmed — today the disappearing-messages timer.
+     *
+     * Without it a chat opened as if it had no timer until `GET /disappearing-timer` answered,
+     * and offline it never showed one: a chat that deletes messages after seven days could sit
+     * there claiming "Off". See [ChatSettingsStore].
+     */
+    private val settingsStore: ChatSettingsStore? = null,
+    /**
      * Whether the device has a usable connection right now (`NetworkMonitor`).
      *
      * Used to decide between "this failed" and "this is waiting for a network": a send made in
@@ -198,6 +207,43 @@ class RemoteChatRepository(
 
     private val _disappearingTimers = MutableStateFlow<Map<String, DisappearingTimer>>(emptyMap())
     override val disappearingTimers: StateFlow<Map<String, DisappearingTimer>> = _disappearingTimers.asStateFlow()
+
+    /** Whose kept timers [_disappearingTimers] started from; a new account starts from its own. */
+    @Volatile private var settingsOwner: String? = null
+    @Volatile private var settingsWrite: kotlinx.coroutines.Job? = null
+
+    /**
+     * Paints the timers this phone already knew, so a chat is not drawn as "Off" while the
+     * server is being asked.
+     */
+    private fun refreshKeptTimers() {
+        val owner = tokens.userId.orEmpty()
+        if (owner == settingsOwner) return
+        val kept = if (owner.isBlank()) {
+            emptyMap()
+        } else {
+            runCatching { settingsStore?.timers(owner) }.getOrNull().orEmpty()
+        }
+        if (kept.isNotEmpty()) {
+            // A live answer already in memory always wins over the file.
+            _disappearingTimers.update { live -> kept + live }
+        }
+        settingsOwner = owner
+    }
+
+    /** Writes what the server just confirmed, behind a short delay so a burst is one write. */
+    private fun persistTimers() {
+        settingsWrite?.cancel()
+        settingsWrite = scope.launch(Dispatchers.IO) {
+            delay(SETTINGS_WRITE_DELAY_MS)
+            val owner = tokens.userId.orEmpty()
+            val store = settingsStore ?: return@launch
+            if (owner.isBlank() || owner != settingsOwner) return@launch
+            runCatching {
+                store.save(owner, _disappearingTimers.value.mapValues { (_, timer) -> timer.seconds })
+            }
+        }
+    }
 
     private val _polls = MutableStateFlow<Map<String, Poll>>(emptyMap())
     override val polls: StateFlow<Map<String, Poll>> = _polls.asStateFlow()
@@ -288,6 +334,9 @@ class RemoteChatRepository(
         _chats.value = cache?.load().orEmpty()
         // The reads this phone already performed, so a restart does not put the badges back.
         scope.launch(Dispatchers.IO) { runCatching { refreshReadMarks() } }
+        // The timers this phone already knew, so a chat is not drawn as "Off" until the network
+        // answers — or, offline, for good.
+        scope.launch(Dispatchers.IO) { runCatching { refreshKeptTimers() } }
         /*
          * Group ids from the cached list, before `/groups` has answered.
          *
@@ -472,6 +521,7 @@ class RemoteChatRepository(
     private suspend fun reload() {
         // Signed in as somebody else since the last load: their marks, not the previous account's.
         runCatching { refreshReadMarks() }
+        runCatching { refreshKeptTimers() }
         val directResult = runCatching { api.chats().chats }
         val groupResult = runCatching { api.groups().groups }
         val direct = directResult.getOrDefault(emptyList())
@@ -2736,6 +2786,7 @@ class RemoteChatRepository(
         scope.launch {
             runCatching { api.getDisappearingTimer(chatId) }.onSuccess { dto ->
                 _disappearingTimers.update { it + (chatId to DisappearingTimer.fromSeconds(dto.ttlSeconds)) }
+                persistTimers()
             }
         }
     }
@@ -2746,6 +2797,7 @@ class RemoteChatRepository(
             val dto = api.setDisappearingTimer(chatId, timer.seconds)
             val resolved = DisappearingTimer.fromSeconds(dto.ttlSeconds)
             _disappearingTimers.update { it + (chatId to resolved) }
+            persistTimers()
             resolved
         }
     }
@@ -2961,6 +3013,7 @@ class RemoteChatRepository(
                 }
                 val ttl = event.string("ttl_seconds")?.toIntOrNull() ?: 0
                 _disappearingTimers.update { it + (otherId to DisappearingTimer.fromSeconds(ttl)) }
+                persistTimers()
             }
 
             "message:view-once-opened" -> {
@@ -4071,6 +4124,8 @@ class RemoteChatRepository(
         const val LIST_SAVE_DELAY_MS = 700L
         /** Read marks: a burst of opened chats is one sealed write, not one per chat. */
         const val READ_MARKS_WRITE_DELAY_MS = 800L
+        /** Per-chat settings change rarely; one write behind a delay is plenty. */
+        const val SETTINGS_WRITE_DELAY_MS = 600L
         const val SEND_ATTEMPTS = 3
         /** The reference gives up on a queued message after five tries. */
         const val MAX_OUTBOX_ATTEMPTS = 5
