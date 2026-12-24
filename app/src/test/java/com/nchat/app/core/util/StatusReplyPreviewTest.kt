@@ -184,4 +184,127 @@ class StatusReplyPreviewTest {
         assertEquals(StatusReplyPreview.Kind.Unknown, statusKindOf(null))
         assertEquals(StatusReplyPreview.Kind.Unknown, statusKindOf("poll"))
     }
+
+    // ---------------------------------------------------------------- the kept preview
+
+    private fun kept(
+        id: String = "s1",
+        text: String = "GM guys",
+        type: String = "text",
+        hasPoster: Boolean = false
+    ) = StatusSnapshot(
+        statusId = id,
+        text = text,
+        authorName = "USA",
+        type = type,
+        hasPoster = hasPoster,
+        savedAt = now
+    )
+
+    @Test
+    fun aDeletedStatusStillShowsTheWordsThisPhoneKept() {
+        val preview = statusReplyPreviewFor(
+            status = null,
+            fallbackType = "text",
+            nowMs = now,
+            snapshot = kept()
+        )
+        assertEquals("GM guys", preview.text)
+        assertTrue(preview.fromSnapshot)
+        assertFalse("it must not offer to open what is gone", preview.available)
+        assertTrue(preview.hasContent)
+    }
+
+    @Test
+    fun aDeletedPhotoStatusStillShowsTheThumbnailThisPhoneKept() {
+        val preview = statusReplyPreviewFor(
+            status = null,
+            fallbackType = "image",
+            nowMs = now,
+            snapshot = kept(text = "", type = "image", hasPoster = true)
+        )
+        assertEquals(StatusReplyPreview.Kind.Photo, preview.kind)
+        assertTrue(preview.posterInStore)
+        assertTrue(preview.fromSnapshot)
+        assertFalse(preview.available)
+        assertNull("a kept poster is bytes, not an address", preview.posterUrl)
+        assertTrue(preview.hasContent)
+    }
+
+    @Test
+    fun anExpiredStatusKeepsThePreviewItHad() {
+        val preview = statusReplyPreviewFor(
+            status = status(type = "image", thumbnailUrl = "https://cdn/thumb.jpg", expiresAt = now - 1),
+            fallbackType = "image",
+            nowMs = now,
+            snapshot = kept(text = "", type = "image", hasPoster = true)
+        )
+        assertTrue(preview.expired)
+        assertTrue(preview.fromSnapshot)
+        assertTrue(preview.posterInStore)
+        assertFalse(preview.available)
+        assertNull("the address of a gone update is not handed to an image loader", preview.posterUrl)
+    }
+
+    @Test
+    fun aLiveStatusIsPreferredOverTheKeptPreviewAndCanBeOpened() {
+        val preview = statusReplyPreviewFor(
+            status = status(caption = "live words"),
+            fallbackType = "text",
+            nowMs = now,
+            snapshot = kept(text = "kept words")
+        )
+        assertEquals("live words", preview.text)
+        assertTrue(preview.available)
+        assertFalse(preview.fromSnapshot)
+    }
+
+    @Test
+    fun theKindSurvivesEvenWhenTheMessageOnlyCarriedAnUnknownType() {
+        // The message's own status_type is what the server accepted; the snapshot knows what the
+        // update really was, and a deleted one is described from that.
+        val preview = statusReplyPreviewFor(
+            status = null,
+            fallbackType = null,
+            nowMs = now,
+            snapshot = kept(text = "", type = "video", hasPoster = true)
+        )
+        assertEquals(StatusReplyPreview.Kind.Video, preview.kind)
+    }
+
+    @Test
+    fun nothingKeptAndNothingLiveIsStillJustALabel() {
+        val preview = statusReplyPreviewFor(null, "image", now, snapshot = null)
+        assertEquals(StatusReplyPreview.Kind.Photo, preview.kind)
+        assertFalse(preview.available)
+        assertFalse(preview.fromSnapshot)
+        assertFalse(preview.hasContent)
+    }
+
+    @Test
+    fun aSnapshotWorthKeepingIsBuiltFromALiveUpdate() {
+        val live = status(caption = "  GM guys  ")
+        val snapshot = statusSnapshotOf(live, now, hasPoster = false)
+        assertTrue(snapshot != null)
+        assertEquals("s1", snapshot!!.statusId)
+        assertEquals("GM guys", snapshot.text)
+        assertEquals("USA", snapshot.authorName)
+        assertEquals("text", snapshot.type)
+        assertEquals(now, snapshot.savedAt)
+    }
+
+    @Test
+    fun aPhotoSnapshotKeepsTheFactOfItsThumbnailAndNoText() {
+        val snapshot = statusSnapshotOf(status(type = "image", caption = "ignored"), now, hasPoster = true)
+        assertTrue(snapshot != null)
+        assertEquals("image", snapshot!!.type)
+        assertEquals("", snapshot.text)
+        assertTrue(snapshot.hasPoster)
+    }
+
+    @Test
+    fun anExpiredOrEmptyUpdateIsNotWorthKeeping() {
+        assertNull(statusSnapshotOf(status(expiresAt = now - 1), now, hasPoster = true))
+        assertNull(statusSnapshotOf(status(caption = "   "), now, hasPoster = false))
+    }
 }

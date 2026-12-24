@@ -357,6 +357,16 @@ object ServiceLocator {
     /** One pinned message per conversation, shown as the banner under the header. */
     val pinned: PinnedMessageStore by lazy { PinnedMessageStore(requireContext(), localSeal) }
 
+    /**
+     * What this phone keeps of the statuses messages answer: the words, or a bounded thumbnail.
+     *
+     * Sealed for the account, and gone with it — the quote card is the only reader, and it reads
+     * this only when the live update is no longer there to read.
+     */
+    val statusPreviews: com.nchat.app.data.local.StatusPreviewStore by lazy {
+        com.nchat.app.data.local.StatusPreviewStore(requireContext(), localSeal)
+    }
+
     /** System notifications: per-chat channels, MessagingStyle, inline reply. */
     val notifications: NcNotifications by lazy {
         NcNotifications(requireContext(), appScope) { url -> avatarBitmap(url) }
@@ -662,6 +672,7 @@ object ServiceLocator {
                 runCatching {
                     val currentOwner = tokens.userId
                     if (!currentOwner.isNullOrBlank()) {
+                        runCatching { statusPreviews.clear(currentOwner) }
                         runCatching { mediaDatabase.clearOwner(currentOwner) }
                         runCatching { cacheIndex.clearOwner(currentOwner) }
                         // Fire-and-forget file purge (runs on IO via mediaCleanup.scope if needed)

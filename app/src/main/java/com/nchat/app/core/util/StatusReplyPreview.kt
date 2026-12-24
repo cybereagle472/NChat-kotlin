@@ -28,13 +28,71 @@ data class StatusReplyPreview(
     /** Who posted the status — the owner the media store files its bytes under. */
     val ownerId: String = "",
     /** The update has aged out of its 24 hours: the reference stays, the content is gone. */
-    val expired: Boolean = false
+    val expired: Boolean = false,
+    /**
+     * The exact update is still on this phone and can be opened. False for one that was deleted,
+     * aged out, or never arrived — the card then keeps its kept-here preview and says
+     * "Status not available" instead of opening something else.
+     */
+    val available: Boolean = false,
+    /** The content below came from the preview this phone kept, not from a live update. */
+    val fromSnapshot: Boolean = false,
+    /** A kept poster exists in the local preview store for this status. */
+    val posterInStore: Boolean = false
 ) {
     enum class Kind { Unknown, Text, Photo, Video }
 
     /** True when there is something worth drawing beside the label. */
     val hasContent: Boolean
-        get() = !expired && (text.isNotBlank() || posterUrl != null)
+        get() = text.isNotBlank() || posterUrl != null || posterInStore
+}
+
+/**
+ * What this phone keeps of a status that a message answers.
+ *
+ * A status is deleted after 24 hours and can be deleted sooner, and the reply that quoted it is
+ * a message like any other: it stays. Keeping a *preview* — the words, or a thumbnail of the
+ * picture — is what WhatsApp does, and it is the only way a quote card can go on meaning
+ * something after the update is gone. Nothing here travels to the server: the snapshot is built
+ * from what this phone already holds and is stored sealed, for this account alone.
+ *
+ * [type] is the server's own `text` / `image` / `video`, so a quote whose row has aged out still
+ * knows what it was quoting.
+ */
+data class StatusSnapshot(
+    val statusId: String,
+    val text: String = "",
+    val authorName: String = "",
+    val type: String = "text",
+    val hasPoster: Boolean = false,
+    val savedAt: Long = 0L
+)
+
+/**
+ * The snapshot worth keeping of a live update, or null when there is nothing to keep (an update
+ * that has already aged out, or one with neither words nor a picture).
+ */
+fun statusSnapshotOf(
+    status: StatusUpdate,
+    nowMs: Long,
+    hasPoster: Boolean
+): StatusSnapshot? {
+    if (status.expiresAt in 1..nowMs) return null
+    val kind = statusKindOf(status.contentType)
+    val text = if (kind == StatusReplyPreview.Kind.Text) statusPreviewText(status.caption) else ""
+    if (text.isBlank() && !hasPoster) return null
+    return StatusSnapshot(
+        statusId = status.id,
+        text = text,
+        authorName = status.authorName,
+        type = when (kind) {
+            StatusReplyPreview.Kind.Photo -> "image"
+            StatusReplyPreview.Kind.Video -> "video"
+            else -> "text"
+        },
+        hasPoster = hasPoster,
+        savedAt = nowMs
+    )
 }
 
 /** Long statuses are cut for the bubble rather than shrunk to a single unreadable line. */
@@ -50,26 +108,58 @@ const val STATUS_REPLY_TEXT_LIMIT = 140
 fun statusReplyPreviewFor(
     status: StatusUpdate?,
     fallbackType: String?,
-    nowMs: Long
+    nowMs: Long,
+    snapshot: StatusSnapshot? = null
 ): StatusReplyPreview {
-    val kind = statusKindOf(status?.contentType ?: fallbackType)
-    if (status == null) return StatusReplyPreview(kind = kind)
+    val kind = statusKindOf(status?.contentType ?: snapshot?.type ?: fallbackType)
+    /*
+     * Nothing live: the reference still names an update, and this phone may have kept a preview
+     * of it before it went. That preview is drawn — dimmed, and not clickable — so the card keeps
+     * saying what was answered without ever claiming the update is still there.
+     */
+    if (status == null) {
+        val kept = snapshot
+        if (kept != null && (kept.text.isNotBlank() || kept.hasPoster)) {
+            return StatusReplyPreview(
+                kind = kind,
+                text = kept.text,
+                posterInStore = kept.hasPoster,
+                ownerId = "",
+                fromSnapshot = true
+            )
+        }
+        return StatusReplyPreview(kind = kind)
+    }
     val expired = status.expiresAt in 1..nowMs
     if (expired) {
+        val kept = snapshot
+        if (kept != null && (kept.text.isNotBlank() || kept.hasPoster)) {
+            return StatusReplyPreview(
+                kind = kind,
+                text = kept.text,
+                posterInStore = kept.hasPoster,
+                ownerId = status.authorId,
+                expired = true,
+                fromSnapshot = true
+            )
+        }
         return StatusReplyPreview(kind = kind, ownerId = status.authorId, expired = true)
     }
+    // Live, inside its 24 hours, and on this phone: the card opens the exact update.
     return when (kind) {
         StatusReplyPreview.Kind.Text -> StatusReplyPreview(
             kind = kind,
             text = statusPreviewText(status.caption),
-            ownerId = status.authorId
+            ownerId = status.authorId,
+            available = true
         )
         StatusReplyPreview.Kind.Photo -> StatusReplyPreview(
             kind = kind,
             posterUrl = status.thumbnailUrl?.takeIf { it.isNotBlank() }
                 ?: status.contentUrl?.takeIf { it.isNotBlank() },
             sealed = status.e2ee,
-            ownerId = status.authorId
+            ownerId = status.authorId,
+            available = true
         )
         StatusReplyPreview.Kind.Video -> StatusReplyPreview(
             // A video has no poster of its own: only the thumbnail it was posted with, when
@@ -78,9 +168,14 @@ fun statusReplyPreviewFor(
             kind = kind,
             posterUrl = status.thumbnailUrl?.takeIf { it.isNotBlank() },
             sealed = status.e2ee,
-            ownerId = status.authorId
+            ownerId = status.authorId,
+            available = true
         )
-        StatusReplyPreview.Kind.Unknown -> StatusReplyPreview(kind = kind, ownerId = status.authorId)
+        StatusReplyPreview.Kind.Unknown -> StatusReplyPreview(
+            kind = kind,
+            ownerId = status.authorId,
+            available = true
+        )
     }
 }
 

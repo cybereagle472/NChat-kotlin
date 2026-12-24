@@ -24,7 +24,14 @@ import java.io.File
 internal object PhoneFiles {
 
     /** In the app's files directory. */
-    private val ACCOUNT_DIRECTORIES = listOf("voice-out", "blocked", "cache", "e2ee_resource_keys")
+    private val ACCOUNT_DIRECTORIES = listOf(
+        "voice-out",
+        "blocked",
+        "cache",
+        "e2ee_resource_keys",
+        // The previews kept of statuses messages answer: private pictures of somebody's day.
+        "status-previews"
+    )
 
     /**
      * Removes all of it, as far as the phone lets it. True when nothing of

@@ -98,6 +98,8 @@ import com.nchat.app.core.util.ReactionCapsule
 import com.nchat.app.core.util.reactionCapsuleFor
 import com.nchat.app.core.util.reactionCapsuleLabel
 import com.nchat.app.core.util.StatusReplyPreview
+import com.nchat.app.core.util.StatusSnapshot
+import com.nchat.app.core.util.statusSnapshotOf
 import com.nchat.app.core.util.statusReplyPreviewFor
 import com.nchat.app.core.util.chatFormatted
 import com.nchat.app.core.util.dragAxisAfterMove
@@ -791,10 +793,36 @@ private fun StatusReplyQuote(
 ) {
     val statuses by ServiceLocator.statusRepository.statuses.collectAsStateWithLifecycle()
     val status = remember(statuses, statusRef) { statuses.firstOrNull { it.id == statusRef } }
-    val preview = remember(status, type) {
-        statusReplyPreviewFor(status, type, System.currentTimeMillis())
-    }
     val context = LocalContext.current
+    val ownerId = ServiceLocator.tokens.userId.orEmpty()
+    /*
+     * What this phone kept of the update while it was still here.
+     *
+     * The card used to resolve the update from the live feed alone, so the day the update was
+     * deleted — or simply aged out of its 24 hours — the words and the picture went with it and
+     * the bubble fell back to a bare label, although the message quoting it had not changed.
+     * The snapshot is written the first time this phone sees the update, sealed, and read from
+     * disk before the feed is consulted, so it survives a restart and works offline.
+     */
+    var kept by remember(statusRef) { mutableStateOf<StatusSnapshot?>(null) }
+    var keptPoster by remember(statusRef) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(statusRef, ownerId) {
+        if (ownerId.isBlank() || statusRef.isBlank()) return@LaunchedEffect
+        val read = withContext(Dispatchers.IO) {
+            ServiceLocator.statusPreviews.read(ownerId, statusRef)
+        }
+        if (read == null) return@LaunchedEffect
+        kept = read.snapshot
+        keptPoster = read.poster?.let { bytes ->
+            withContext(Dispatchers.Default) {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }
+        }
+    }
+
+    val preview = remember(status, type, kept) {
+        statusReplyPreviewFor(status, type, System.currentTimeMillis(), kept)
+    }
     // A sealed poster cannot go through Coil: the bytes are ciphertext until the store opens
     // them with the per-status key. Decoded once per status, in memory only.
     var poster by remember(statusRef) { mutableStateOf<ImageBitmap?>(null) }
@@ -808,19 +836,54 @@ private fun StatusReplyQuote(
         }
     }
 
+    /*
+     * Keep the preview, once, while it can still be seen: the words of a text status, and a
+     * thumbnail small enough to be a preview rather than a copy. Nothing is sent anywhere and
+     * the store is sealed for this account; it is read back only when the update is gone.
+     */
+    LaunchedEffect(statusRef, ownerId, status?.id, preview.available, posterUrl) {
+        if (ownerId.isBlank() || statusRef.isBlank()) return@LaunchedEffect
+        val live = status ?: return@LaunchedEffect
+        if (!preview.available || kept != null) return@LaunchedEffect
+        val bytes = posterUrl?.let { url ->
+            withContext(Dispatchers.IO) {
+                StatusMediaStore.bytesOrNull(context, url, statusRef, preview.ownerId)
+            }
+        }
+        val snapshot = statusSnapshotOf(
+            status = live,
+            nowMs = System.currentTimeMillis(),
+            hasPoster = bytes != null && bytes.isNotEmpty()
+        ) ?: return@LaunchedEffect
+        val saved = withContext(Dispatchers.IO) {
+            ServiceLocator.statusPreviews.save(ownerId, snapshot, bytes)
+        }
+        if (!saved) return@LaunchedEffect
+        kept = snapshot
+        if (bytes != null) {
+            keptPoster = withContext(Dispatchers.Default) {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }
+        }
+    }
+
     val accent = if (mine) Color.White else MaterialTheme.colorScheme.primary
     val secondary = if (mine) Color(0xCCFFFFFF) else NcTheme.extra.textTertiary
     val line = when {
-        preview.expired -> "Status no longer available"
         preview.text.isNotBlank() -> preview.text
         preview.kind == StatusReplyPreview.Kind.Photo -> "Photo status"
         preview.kind == StatusReplyPreview.Kind.Video -> "Video status"
         preview.kind == StatusReplyPreview.Kind.Text -> "Text status"
         else -> "Status unavailable"
     }
+    // The update that was answered is gone (deleted, aged out, or never on this phone). The
+    // preview stays; the claim that it can be opened does not.
+    val unavailable = !preview.available
+    val decoded = poster ?: keptPoster
+    val hasPoster = posterUrl != null || preview.posterInStore
     val barHeight = when {
-        preview.posterUrl != null -> 52.dp
-        preview.text.isNotBlank() -> 30.dp
+        hasPoster -> 52.dp
+        preview.text.isNotBlank() || unavailable -> 30.dp
         else -> 28.dp
     }
 
@@ -832,7 +895,11 @@ private fun StatusReplyQuote(
             .background(
                 if (mine) Color(0x33FFFFFF) else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
             )
-            .clickable(onClick = onClick)
+            // Only a live update is opened. A quote whose update is gone says so instead of
+            // handing the feed a reference it can only answer with something else.
+            .clickable {
+                if (preview.available) onClick() else NcToaster.show("Status not available")
+            }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -865,9 +932,17 @@ private fun StatusReplyQuote(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 1.dp)
             )
+            if (unavailable) {
+                Text(
+                    text = "Status not available",
+                    fontSize = 10.sp,
+                    color = if (mine) Color(0x99FFFFFF) else NcTheme.extra.textMuted,
+                    modifier = Modifier.padding(top = 1.dp)
+                )
+            }
         }
 
-        preview.posterUrl?.let { url ->
+        if (hasPoster) {
             Box(
                 modifier = Modifier
                     .padding(start = 8.dp)
@@ -876,7 +951,6 @@ private fun StatusReplyQuote(
                     .background(Color(0x33FFFFFF)),
                 contentAlignment = Alignment.Center
             ) {
-                val decoded = poster
                 if (decoded != null) {
                     // Fully qualified: `Image` is also the name of the placeholder icon above.
                     androidx.compose.foundation.Image(
@@ -885,11 +959,13 @@ private fun StatusReplyQuote(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
-                } else if (!preview.sealed) {
-                    val stable = remember(url) { com.nchat.app.network.MediaCacheKeys.stableKey(url) }
-                    val request = remember(url, stable) {
+                } else if (posterUrl != null && !preview.sealed) {
+                    val stable = remember(posterUrl) {
+                        com.nchat.app.network.MediaCacheKeys.stableKey(posterUrl)
+                    }
+                    val request = remember(posterUrl, stable) {
                         coil.request.ImageRequest.Builder(context)
-                            .data(url)
+                            .data(posterUrl)
                             .memoryCacheKey(stable)
                             .diskCacheKey(stable)
                             .crossfade(false)
