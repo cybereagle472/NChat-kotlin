@@ -88,6 +88,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,6 +112,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -156,6 +158,7 @@ import com.nchat.app.core.util.PickedFile
 import com.nchat.app.core.util.readPickedFile
 import com.nchat.app.core.designsystem.NcTypingDots
 import com.nchat.app.core.util.TimeFormat
+import com.nchat.app.core.util.scrollToLatestVisible
 import com.nchat.app.core.util.chatFormatted
 import com.nchat.app.core.media.ChatSounds
 import com.nchat.app.data.ServiceLocator
@@ -603,6 +606,24 @@ fun ConversationScreen(
     // themselves; otherwise new traffic must never yank the viewport away.
     val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
     var didInitialScroll by remember { mutableStateOf(false) }
+    /*
+     * The composer's own height, keyboard inset included, so the jump button can sit above it
+     * instead of at a guessed 96 dp that lands on the reply strip's cancel control.
+     */
+    var composerHeightPx by remember { mutableIntStateOf(0) }
+    val composerLift = with(LocalDensity.current) { composerHeightPx.toDp() }
+    // Half a screen away is far enough to be worth a shortcut; one nudged row is not.
+    val showJumpToLatest by remember {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            scrollToLatestVisible(
+                totalItems = layout.totalItemsCount,
+                lastVisibleIndex = layout.visibleItemsInfo.lastOrNull()?.index ?: -1,
+                atBottom = atBottom,
+                arrived = didInitialScroll
+            )
+        }
+    }
     var previousNewestId by remember(chatId) { mutableStateOf<String?>(null) }
     var previousMessageIds by remember(chatId) { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -946,6 +967,9 @@ fun ConversationScreen(
                 )
             } else {
             ComposerBar(
+                // Its measured height includes the keyboard padding it applies itself, which is
+                // exactly the distance the jump button has to clear.
+                modifier = Modifier.onSizeChanged { composerHeightPx = it.height },
                 textFlow = viewModel.composerText,
                 replyTo = replyTo,
                 statusQuote = pendingStatusQuote,
@@ -1014,10 +1038,10 @@ fun ConversationScreen(
         }
 
         AnimatedVisibility(
-            visible = !atBottom && timeline.isNotEmpty(),
+            visible = showJumpToLatest,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = NcSpace.lg, bottom = 96.dp),
+                .padding(end = NcSpace.lg, bottom = composerLift + 12.dp),
             enter = fadeIn(tween(140)) + scaleIn(tween(180), initialScale = 0.85f),
             exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f)
         ) {
@@ -2604,7 +2628,9 @@ private fun ComposerBar(
     /** Resolves a position and sends it as a `location` message. */
     onShareLocation: () -> Unit = {},
     /** Opens the Create Poll modal. */
-    onCreatePoll: () -> Unit = {}
+    onCreatePoll: () -> Unit = {},
+    /** Where the caller measures it: the jump-to-latest button sits above this height. */
+    modifier: Modifier = Modifier
 ) {
     // Collected here, not in the screen: typing then only recomposes the composer.
     val text by textFlow.collectAsStateWithLifecycle()
@@ -2727,7 +2753,7 @@ private fun ComposerBar(
     val hasText = text.isNotBlank()
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
             .padding(horizontal = NcSpace.md, vertical = NcSpace.md),
