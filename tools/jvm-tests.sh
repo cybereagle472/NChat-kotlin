@@ -65,7 +65,7 @@ APP_TESTS=(
   contract/StorageWipeContractTest contract/StatusScaleContractTest
   contract/StatusStreamContractTest contract/StatusMasterContractTest
   contract/StatusChunkedContractTest contract/OfflineCacheContractTest
-  contract/StatusFixesContractTest
+  contract/StatusFixesContractTest contract/ProfilePhoneContractTest
   core/util/CacheBudgetTest core/util/StatusMediaSeedTest core/util/StatusHandoffPolicyTest core/util/KeySyncCoordinatorTest
   core/util/StatusReliabilityUnitTest
   core/util/GestureTuningTest core/util/StatusReplyPreviewTest core/util/StatusReactionsTest

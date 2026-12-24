@@ -59,6 +59,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -72,21 +75,15 @@ import com.nchat.app.data.repository.UsernameChange
 import kotlinx.coroutines.launch
 import com.nchat.app.data.model.UserProfile
 
-private val Violet: Color
-    @Composable get() = NcTheme.extra.accentText
-private val Slate900: Color
-    @Composable get() = NcTheme.extra.textPrimary
-private val Slate800: Color
-    @Composable get() = NcTheme.extra.textPrimary
-private val Slate500: Color
-    @Composable get() = NcTheme.extra.textTertiary
-private val Slate400: Color
-    @Composable get() = NcTheme.extra.textMuted
-
 /**
- * The `profile` section of `Settings.tsx`: big avatar with the camera upload button
- * (which routes through [ImageCropperScreen]) and the inline-editable Name and About
- * fields, with Username / Phone shown read-only.
+ * Your own profile, as the place it is edited: the photo (with the camera button that routes
+ * through [ImageCropperScreen]), the name, the bio and the @handle, each edited in place.
+ *
+ * The phone number is deliberately absent. It belongs to the account — sign-in, recovery and
+ * verification — and there has never been a way to change it here: `RemoteProfileRepository`
+ * fills `phoneNumber` with an empty string, so the read-only row that used to sit at the bottom
+ * showed a blank label and nothing else. It is not deleted from the account, only from this
+ * screen.
  */
 @Composable
 fun ProfileScreen(
@@ -150,13 +147,14 @@ fun ProfileScreen(
                     Icon(
                         imageVector = Icons.Rounded.ArrowBack,
                         contentDescription = "Back",
-                        tint = Slate800,
+                        tint = extra.textPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
                 Text(
-                    text = "Profile",
-                    color = Slate900,
+                    // What this screen is: the one place your own details are edited.
+                    text = "Edit profile",
+                    color = extra.textPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
@@ -276,29 +274,34 @@ fun ProfileScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = profile.fullName,
-                        color = Slate900,
+                        text = profile.fullName.ifBlank { "Your name" },
+                        color = extra.textPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() }
                     )
                     Text(
                         text = profile.handle,
-                        color = Violet,
+                        color = extra.accentText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp)
                     )
                     if (profile.about.isNotBlank()) {
                         Text(
                             text = profile.about,
-                            color = Slate500,
+                            color = extra.textTertiary,
                             fontSize = 12.5.sp,
                             lineHeight = 18.sp,
                             textAlign = TextAlign.Center,
                             maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 8.dp, start = NcSpace.lg, end = NcSpace.lg)
@@ -306,7 +309,20 @@ fun ProfileScreen(
                     }
                 }
 
-                // Name and About card
+                Text(
+                    text = "PERSONAL INFO",
+                    color = extra.textMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    modifier = Modifier
+                        .padding(start = 4.dp, bottom = 6.dp)
+                        .semantics { heading() }
+                )
+
+                // Name, About and Username. The phone number is *not* here: it belongs to the
+                // account and to sign-in, and this screen never had a way to change it — the row
+                // that used to sit at the bottom only ever showed an empty value.
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -369,19 +385,11 @@ fun ProfileScreen(
                         onChange = onChangeUsername,
                         onCheck = onCheckUsername
                     )
-
-                    FieldDivider()
-
-                    ReadOnlyField(
-                        icon = Icons.Rounded.Lock,
-                        label = "Phone",
-                        value = profile.phoneNumber
-                    )
                 }
 
                 Text(
                     text = "Your profile is how friends find and recognise you on NChat.",
-                    color = Slate400,
+                    color = extra.textMuted,
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -442,15 +450,20 @@ private fun ProfileField(
                 .weight(1f)
                 .padding(start = 12.dp)
         ) {
-            Text(text = label, color = Slate500, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = label,
+                color = NcTheme.extra.textTertiary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
 
             if (editing) {
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraftChange,
                     singleLine = !multiline,
-                    textStyle = TextStyle(fontSize = 15.sp, color = Slate800),
-                    cursorBrush = SolidColor(Violet),
+                    textStyle = TextStyle(fontSize = 15.sp, color = NcTheme.extra.textPrimary),
+                    cursorBrush = SolidColor(NcTheme.extra.accentText),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 6.dp)
@@ -468,7 +481,7 @@ private fun ProfileField(
                     if (counter != null) {
                         Text(
                             text = counter,
-                            color = Slate400,
+                            color = NcTheme.extra.textMuted,
                             fontSize = 11.sp,
                             modifier = Modifier.weight(1f)
                         )
@@ -489,14 +502,17 @@ private fun ProfileField(
                 ) {
                     Text(
                         text = value,
-                        color = Slate800,
+                        color = NcTheme.extra.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    // 40 dp: a comfortable target, with the icon itself kept small.
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onEdit),
                         contentAlignment = Alignment.Center
@@ -504,8 +520,8 @@ private fun ProfileField(
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = "Edit $label",
-                            tint = Violet,
-                            modifier = Modifier.size(15.dp)
+                            tint = NcTheme.extra.accentText,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -603,7 +619,12 @@ private fun UsernameField(
                 .weight(1f)
                 .padding(start = 12.dp)
         ) {
-            Text(text = "Username", color = Slate500, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = "Username",
+                color = NcTheme.extra.textTertiary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
 
             if (editing) {
                 Row(
@@ -617,7 +638,7 @@ private fun UsernameField(
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "@", color = Slate400, fontSize = 15.sp)
+                    Text(text = "@", color = NcTheme.extra.textMuted, fontSize = 15.sp)
                     BasicTextField(
                         value = draft,
                         onValueChange = { raw ->
@@ -626,8 +647,8 @@ private fun UsernameField(
                         },
                         singleLine = true,
                         enabled = !saving,
-                        textStyle = TextStyle(fontSize = 15.sp, color = Slate800),
-                        cursorBrush = SolidColor(Violet),
+                        textStyle = TextStyle(fontSize = 15.sp, color = NcTheme.extra.textPrimary),
+                        cursorBrush = SolidColor(NcTheme.extra.accentText),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Ascii,
                             imeAction = ImeAction.Done
@@ -641,7 +662,7 @@ private fun UsernameField(
                         checking -> CircularProgressIndicator(
                             modifier = Modifier.size(13.dp),
                             strokeWidth = 2.dp,
-                            color = Slate400
+                            color = NcTheme.extra.textMuted
                         )
                         available == true -> Icon(
                             imageVector = Icons.Rounded.Check,
@@ -651,7 +672,7 @@ private fun UsernameField(
                         )
                         available == false -> Text(
                             text = "Taken",
-                            color = Slate500,
+                            color = NcTheme.extra.textSecondary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -668,7 +689,7 @@ private fun UsernameField(
                 if (line != null) {
                     Text(
                         text = line,
-                        color = Slate400,
+                        color = NcTheme.extra.textMuted,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         modifier = Modifier.padding(top = 6.dp, start = 2.dp)
@@ -706,7 +727,7 @@ private fun UsernameField(
                 ) {
                     Text(
                         text = handle.ifBlank { "No username yet" },
-                        color = Slate800,
+                        color = NcTheme.extra.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f)
@@ -714,7 +735,7 @@ private fun UsernameField(
                     if (!locked) {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     draft = current
@@ -727,8 +748,8 @@ private fun UsernameField(
                             Icon(
                                 imageVector = Icons.Rounded.Edit,
                                 contentDescription = "Change username",
-                                tint = Violet,
-                                modifier = Modifier.size(15.dp)
+                                tint = NcTheme.extra.accentText,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -739,7 +760,7 @@ private fun UsernameField(
                     } else {
                         "Unique to you. You can change it once every 7 days."
                     },
-                    color = Slate400,
+                    color = NcTheme.extra.textMuted,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
                     modifier = Modifier.padding(top = 4.dp)
@@ -747,40 +768,13 @@ private fun UsernameField(
                 if (notice != null) {
                     Text(
                         text = notice.orEmpty(),
-                        color = Slate500,
+                        color = NcTheme.extra.textSecondary,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ReadOnlyField(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    value: String
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = NcSpace.md, vertical = NcSpace.md),
-        verticalAlignment = Alignment.Top
-    ) {
-        FieldIcon(icon, muted = true)
-        Column(modifier = Modifier
-            .weight(1f)
-            .padding(start = 12.dp)) {
-            Text(text = label, color = Slate500, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-            Text(
-                text = value,
-                color = Slate500,
-                fontSize = 15.sp,
-                modifier = Modifier.padding(top = 2.dp)
-            )
         }
     }
 }
@@ -794,13 +788,13 @@ private fun FieldIcon(
         modifier = Modifier
             .size(38.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (muted) Color(0xFFF1F5F9) else Color(0xFFEDE9FE)),
+            .background(if (muted) NcTheme.extra.surfaceMuted else NcTheme.extra.accentSurface),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (muted) Slate500 else Violet,
+            tint = if (muted) NcTheme.extra.textTertiary else NcTheme.extra.accentText,
             modifier = Modifier.size(18.dp)
         )
     }
@@ -816,11 +810,11 @@ private fun SmallPill(label: String, filled: Boolean, onClick: () -> Unit) {
                 if (filled) {
                     Brush.linearGradient(NcTheme.extra.brandGradient)
                 } else {
-                    SolidColor(Color(0xFFF1F5F9))
+                    SolidColor(NcTheme.extra.surfaceMuted)
                 }
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -838,14 +832,14 @@ private fun SmallPill(label: String, filled: Boolean, onClick: () -> Unit) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = null,
-                    tint = Slate500,
+                    tint = NcTheme.extra.textSecondary,
                     modifier = Modifier.size(13.dp)
                 )
                 Box(modifier = Modifier.size(4.dp))
             }
             Text(
                 text = label,
-                color = if (filled) Color.White else Slate500,
+                color = if (filled) Color.White else NcTheme.extra.textSecondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )
