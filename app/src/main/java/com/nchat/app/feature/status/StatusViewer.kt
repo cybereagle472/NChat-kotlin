@@ -1,4 +1,6 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+// The reaction button needs combinedClickable (tap = default, long press = the set).
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.nchat.app.feature.status
 
