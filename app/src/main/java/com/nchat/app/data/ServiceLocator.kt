@@ -206,11 +206,15 @@ object ServiceLocator {
      * now requires (see [MediaImages]).
      */
     val images: ImageLoader by lazy {
+        // The sealed avatar store is what makes display pictures survive a restart, and what
+        // makes them belong to one account — see AvatarCache and AvatarStore.
+        AvatarCache.install(avatars, { tokens.userId }, appScope)
         MediaImages.loader(
             context = requireContext(),
             rootUrl = serverUrl,
             accessToken = { tokens.accessToken },
-            renewSession = { apiClient.renewAccessToken() }
+            renewSession = { apiClient.renewAccessToken() },
+            keptAvatar = { url -> AvatarCache.read(url) }
         )
     }
 
@@ -382,6 +386,14 @@ object ServiceLocator {
      */
     val ownProfile: com.nchat.app.data.local.ProfileStore by lazy {
         com.nchat.app.data.local.ProfileStore(requireContext(), localSeal)
+    }
+
+    /**
+     * Display pictures, sealed for the account and kept across restarts — see
+     * [com.nchat.app.data.local.AvatarStore] and [AvatarCache].
+     */
+    val avatars: com.nchat.app.data.local.AvatarStore by lazy {
+        com.nchat.app.data.local.AvatarStore(requireContext(), localSeal)
     }
 
     /** System notifications: per-chat channels, MessagingStyle, inline reply. */
@@ -692,6 +704,7 @@ object ServiceLocator {
                         runCatching { statusPreviews.clear(currentOwner) }
                         runCatching { readMarks.clear(currentOwner) }
                         runCatching { ownProfile.clear(currentOwner) }
+                        runCatching { avatars.clear(currentOwner) }
                         runCatching { mediaDatabase.clearOwner(currentOwner) }
                         runCatching { cacheIndex.clearOwner(currentOwner) }
                         // Fire-and-forget file purge (runs on IO via mediaCleanup.scope if needed)

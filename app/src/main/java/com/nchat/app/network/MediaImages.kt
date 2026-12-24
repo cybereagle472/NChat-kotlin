@@ -46,7 +46,12 @@ object MediaImages {
         context: Context,
         rootUrl: String,
         accessToken: () -> String?,
-        renewSession: suspend () -> String?
+        renewSession: suspend () -> String?,
+        /**
+         * Display pictures this phone already keeps, asked before anything is downloaded — see
+         * [com.nchat.app.data.AvatarCache]. Null when there is no sealed store to read.
+         */
+        keptAvatar: ((String) -> ByteArray?)? = null
     ): ImageLoader {
         val http = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -62,8 +67,12 @@ object MediaImages {
 
         return ImageLoader.Builder(context)
             .okHttpClient(http)
-            // Photos and posters of encrypted conversations are opened on the phone first.
-            .components { add(SealedImageInterceptor()) }
+            // Photos and posters of encrypted conversations are opened on the phone first, then
+            // avatars are answered from the sealed store before the network is bothered.
+            .components {
+                add(SealedImageInterceptor())
+                if (keptAvatar != null) add(AvatarImageInterceptor(keptAvatar))
+            }
             .diskCache {
                 DiskCache.Builder()
                     .directory(context.cacheDir.resolve("media-cache"))
@@ -107,6 +116,27 @@ internal class SealedImageInterceptor : coil.intercept.Interceptor {
             return ErrorResult(request.error, request, error)
         }
         return chain.proceed(request.newBuilder().data(file).build())
+    }
+}
+
+/**
+ * A display picture this phone already keeps.
+ *
+ * Coil's own disk cache lives in `cacheDir` and belongs to whichever account used the phone
+ * last, so it is neither durable in practice (the system clears it) nor private. The sealed
+ * avatar store is both; this step hands Coil the kept bytes, which the decoder reads as if they
+ * had just arrived. A URL that is not kept — every photo, video poster and thumbnail — passes
+ * through untouched, so nothing else changes.
+ */
+internal class AvatarImageInterceptor(
+    private val kept: (String) -> ByteArray?
+) : coil.intercept.Interceptor {
+    override suspend fun intercept(chain: coil.intercept.Interceptor.Chain): ImageResult {
+        val request = chain.request
+        val address = request.data as? String ?: return chain.proceed(request)
+        val bytes = runCatching { kept(address) }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) return chain.proceed(request)
+        return chain.proceed(request.newBuilder().data(java.nio.ByteBuffer.wrap(bytes)).build())
     }
 }
 

@@ -35,7 +35,10 @@ internal object PhoneFiles {
         // never inherits badges somebody else had already attended to.
         "read-marks",
         // The last confirmed copy of the account's own profile: a name, an "About", a photo URL.
-        "own-profile"
+        "own-profile",
+        // The faces of the people in the chats: sealed, per account, and no longer in the cache
+        // directory the system is free to empty.
+        "avatars"
     )
 
     /**
