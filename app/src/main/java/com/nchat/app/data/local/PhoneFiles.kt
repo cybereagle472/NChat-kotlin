@@ -33,7 +33,9 @@ internal object PhoneFiles {
         "status-previews",
         // When each chat was read on this phone; going with the account means a new account
         // never inherits badges somebody else had already attended to.
-        "read-marks"
+        "read-marks",
+        // The last confirmed copy of the account's own profile: a name, an "About", a photo URL.
+        "own-profile"
     )
 
     /**

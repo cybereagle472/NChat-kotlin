@@ -376,6 +376,14 @@ object ServiceLocator {
         com.nchat.app.data.local.ReadMarkStore(requireContext(), localSeal)
     }
 
+    /**
+     * The account's own profile as this phone last saw it confirmed, so Edit profile has an
+     * "About" and a live @handle cooldown before the network answers.
+     */
+    val ownProfile: com.nchat.app.data.local.ProfileStore by lazy {
+        com.nchat.app.data.local.ProfileStore(requireContext(), localSeal)
+    }
+
     /** System notifications: per-chat channels, MessagingStyle, inline reply. */
     val notifications: NcNotifications by lazy {
         NcNotifications(requireContext(), appScope) { url -> avatarBitmap(url) }
@@ -683,6 +691,7 @@ object ServiceLocator {
                     if (!currentOwner.isNullOrBlank()) {
                         runCatching { statusPreviews.clear(currentOwner) }
                         runCatching { readMarks.clear(currentOwner) }
+                        runCatching { ownProfile.clear(currentOwner) }
                         runCatching { mediaDatabase.clearOwner(currentOwner) }
                         runCatching { cacheIndex.clearOwner(currentOwner) }
                         // Fire-and-forget file purge (runs on IO via mediaCleanup.scope if needed)
@@ -879,7 +888,7 @@ object ServiceLocator {
     fun appContextForMedia(): android.content.Context? = appContext
 
     val profileRepository: ProfileRepository by lazy {
-        RemoteProfileRepository(api, tokens, appScope)
+        RemoteProfileRepository(api, tokens, appScope, store = ownProfile)
     }
     val chatRepository: ChatRepository by lazy {
         RemoteChatRepository(

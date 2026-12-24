@@ -1,4 +1,4 @@
-run: 51644994594
+run: 51523042150
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -27,27 +27,10 @@ Warning: SDK processing. This version only understands SDK XML versions up to 3 
 > Task :app:preDebugUnitTestBuild UP-TO-DATE
 > Task :app:javaPreCompileDebugUnitTest FROM-CACHE
 > Task :app:compileDebugKotlin
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/data/repository/RemoteChatRepository.kt:2646:26 Type mismatch: inferred type is Map<String, Long>? but Map<out String, Long> was expected
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatsScreen.kt:29:36 Unresolved reference: nestedScroll
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatsScreen.kt:128:5 'public' function exposes its 'private-in-file' parameter type ChatFilter
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatsScreen.kt:129:5 'public' function exposes its 'private-in-file' parameter type argument ChatFilter
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatsScreen.kt:246:22 Unresolved reference: nestedScroll
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/chats/ChatsScreen.kt:312:17 Cannot find a parameter with this name: modifier
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:93:40 Conflicting import, imported name 'NcToaster' is ambiguous
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusScreen.kt:95:40 Conflicting import, imported name 'NcToaster' is ambiguous
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:250:53 Unresolved reference: LocalLifecycleOwner
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/ui/HomeScreen.kt:254:77 Cannot access 'ChatFilter': it is private in file
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/ui/HomeScreen.kt:254:88 Cannot access 'All': it is public in 'ChatFilter'
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/ui/HomeScreen.kt:254:92 Cannot access 'ChatFilter': it is private in file
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/ui/HomeScreen.kt:256:50 Cannot access 'ChatFilter': it is private in file
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/ui/HomeScreen.kt:256:61 Cannot access 'ChatFilter': it is private in file
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/ui/HomeScreen.kt:257:27 Cannot access 'ChatFilter': it is private in file
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/ui/HomeScreen.kt:258:40 Cannot access 'ChatFilter': it is private in file
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/ui/HomeScreen.kt:258:51 Cannot access 'ChatFilter': it is private in file
-e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/ui/HomeScreen.kt:286:64 Cannot access 'ChatFilter': it is private in file
+e: file:///home/runner/work/NChat-kotlin/NChat-kotlin/app/src/main/java/com/nchat/app/feature/status/StatusViewer.kt:699:30 This foundation API is experimental and is likely to change or be removed in the future.
 
 > Task :app:compileDebugKotlin FAILED
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1798137422738.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1798092302916.json
 
 FAILURE: Build failed with an exception.
 
@@ -253,5 +236,5 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 1m 1s
+BUILD FAILED in 46s
 17 actionable tasks: 5 executed, 12 from cache
