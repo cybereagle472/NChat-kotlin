@@ -68,6 +68,7 @@ APP_TESTS=(
   core/util/CacheBudgetTest core/util/StatusMediaSeedTest core/util/StatusHandoffPolicyTest core/util/KeySyncCoordinatorTest
   core/util/StatusReliabilityUnitTest
   core/util/GestureTuningTest core/util/StatusReplyPreviewTest core/util/StatusReactionsTest
+  core/util/StatusPlaybackTest
 )
 
 mkdir -p "$TOOLS"

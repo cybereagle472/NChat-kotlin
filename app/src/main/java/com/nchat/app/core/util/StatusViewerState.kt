@@ -236,3 +236,59 @@ internal fun statusHandoffNote(detail: String, retrySuffix: String): String = wh
 /** "retry 3 of 5 in 20s" — the same words the sender already shows, kept for continuity. */
 internal fun statusHandoffRetry(attempt: Int, maxAttempts: Int, waitMs: Long): String =
     "retry $attempt of $maxAttempts in ${(waitMs / 1_000L).coerceAtLeast(1L)}s"
+
+/**
+ * Why a story is standing still — one entry per reason, never one boolean.
+ *
+ * The viewer used to keep a single `paused` flag that five different places wrote: the hold
+ * gesture set it and cleared it again on finger-up, the vertical drag did the same, the reply
+ * field set it from its focus, the viewers sheet set it, and every one of them could undo a
+ * pause another had asked for. That is how a story went on playing while somebody was typing a
+ * reply: the field paused it, the finger that left the screen unpaused it, and no further focus
+ * event ever came to pause it again.
+ *
+ * Naming the reasons makes the rule the whole thing needs explicit: the run is paused while
+ * **any** reason holds, and a reason only ever removes itself. The mapping is plain Kotlin so
+ * the interleavings that broke it can be pinned by a test.
+ */
+internal enum class StatusPauseSource {
+    /** A finger is down on the story (WhatsApp's hold-to-pause). */
+    Hold,
+    /** A vertical drag is in progress — the swipe that dismisses or cancels. */
+    Drag,
+    /** The reply field has the keyboard. */
+    Composer,
+    /** The "who saw this" sheet is open over the story. */
+    Viewers,
+    /** The app or the viewer is in the background; nothing should be burning 24-hour clock. */
+    Background
+}
+
+/** Paused while any reason applies; anything else is playing. */
+internal fun statusPaused(sources: Set<StatusPauseSource>): Boolean = sources.isNotEmpty()
+
+/**
+ * The quiet "Paused" chip belongs to the composer alone.
+ *
+ * Holding to pause is its own feedback (the story stops under the finger) and the viewers sheet
+ * covers the screen, so a chip there would be a second explanation of the same thing.
+ */
+internal fun statusShowsPausedChip(sources: Set<StatusPauseSource>): Boolean =
+    StatusPauseSource.Composer in sources
+
+/** Adds one reason without disturbing the others. */
+internal fun statusPauseWith(
+    sources: Set<StatusPauseSource>,
+    source: StatusPauseSource
+): Set<StatusPauseSource> = if (source in sources) sources else sources + source
+
+/**
+ * Removes exactly one reason — the one its owner asked for.
+ *
+ * A release that arrives while the composer is focused must leave the composer's pause in
+ * place; that asymmetry is the bug this function exists to prevent.
+ */
+internal fun statusPauseWithout(
+    sources: Set<StatusPauseSource>,
+    source: StatusPauseSource
+): Set<StatusPauseSource> = if (source !in sources) sources else sources - source

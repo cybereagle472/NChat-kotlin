@@ -108,6 +108,7 @@ import com.nchat.app.core.util.STATUS_REACTION_CHOICES
 import com.nchat.app.core.util.STATUS_TEXT_RECOVERY_ATTEMPTS
 import com.nchat.app.core.util.STATUS_TEXT_RECOVERY_INTERVAL_MS
 import com.nchat.app.core.util.STATUS_TEXT_KEY_POLL_INTERVAL_MS
+import com.nchat.app.core.util.StatusPauseSource
 import com.nchat.app.core.util.StatusPhotoPhase
 import com.nchat.app.core.util.StatusPlaybackStage
 import com.nchat.app.core.util.StatusStallWatch
@@ -115,8 +116,12 @@ import com.nchat.app.core.util.StatusTextPhase
 import com.nchat.app.core.util.StatusVideoPhase
 import com.nchat.app.core.util.photoPhaseFor
 import com.nchat.app.core.util.photoStartsClock
+import com.nchat.app.core.util.statusPaused
+import com.nchat.app.core.util.statusPauseWith
+import com.nchat.app.core.util.statusPauseWithout
 import com.nchat.app.core.util.statusProgressFraction
 import com.nchat.app.core.util.statusReactionLabel
+import com.nchat.app.core.util.statusShowsPausedChip
 import com.nchat.app.core.util.statusProgressSignature
 import com.nchat.app.core.util.textPhaseFor
 import com.nchat.app.core.util.videoAdvancesProgress
@@ -220,10 +225,40 @@ fun StatusViewer(
     // through these holders, which always read the index that is showing now.
     val indexState = rememberUpdatedState(index)
     val progress = remember { Animatable(0f) }
-    var paused by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val dismissThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.toPx() }
     val current = statuses.getOrNull(index) ?: return
+    /*
+     * Everything that stops the clock, named — see [StatusPauseSource].
+     *
+     * One flag used to serve the hold gesture, the vertical drag, the reply field and the
+     * viewers sheet, and each of them cleared it on its way out; a finger lifted after typing
+     * began therefore un-paused a story that was being answered. The sources are kept apart and
+     * keyed on the update on screen, so moving to the next segment never inherits a pause.
+     */
+    var pauseSources by remember(current.id) { mutableStateOf(emptySet<StatusPauseSource>()) }
+    val paused = statusPaused(pauseSources)
+    fun pauseFor(source: StatusPauseSource) {
+        pauseSources = statusPauseWith(pauseSources, source)
+    }
+    fun resumeFrom(vararg sources: StatusPauseSource) {
+        pauseSources = sources.fold(pauseSources) { held, source -> statusPauseWithout(held, source) }
+    }
+
+    // A story is 24 hours of somebody's day, not a foreground-only widget: leaving the screen
+    // (or the app) stops the clock instead of spending the segment unseen.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> pauseFor(StatusPauseSource.Background)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> resumeFrom(StatusPauseSource.Background)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     /** Video segments take their progress from the player, not from the timer. */
     var videoProgress by remember(current.id) { mutableFloatStateOf(0f) }
     /** A photo's clock starts when the photo is on screen, not while it is still arriving. */
@@ -281,7 +316,9 @@ fun StatusViewer(
         val body = replyText.trim()
         if (body.isEmpty()) return
         replyText = ""
-        paused = false
+        // Sending is the end of composing: the pause the field asked for goes with it, and so
+        // does any hold that was still down when the send was tapped.
+        resumeFrom(StatusPauseSource.Composer, StatusPauseSource.Hold, StatusPauseSource.Drag)
         hintVisible = false
         focusManager.clearFocus()
         sentNote = "Reply sent"
@@ -514,10 +551,15 @@ fun StatusViewer(
             .pointerInput(index, isVideo) {
                 detectTapGestures(
                     onPress = {
-                        // Hold anywhere pauses — WhatsApp behavior
-                        paused = true
-                        tryAwaitRelease()
-                        paused = false
+                        // Hold anywhere pauses — WhatsApp behavior. The reason is added and
+                        // removed by this gesture alone: a release must never take away the
+                        // pause the reply field is holding.
+                        pauseFor(StatusPauseSource.Hold)
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            resumeFrom(StatusPauseSource.Hold)
+                        }
                     },
                             onTap = { offset ->
                                 val width = size.width.toFloat()
@@ -533,16 +575,16 @@ fun StatusViewer(
             }
             .pointerInput(index) {
                 detectVerticalDragGestures(
-                    onDragStart = { paused = true },
+                    onDragStart = { pauseFor(StatusPauseSource.Drag) },
                     onDragEnd = {
                         if (dragOffset > dismissThreshold) onClose() else {
                             dragOffset = 0f
-                            paused = false
+                            resumeFrom(StatusPauseSource.Drag)
                         }
                     },
                     onDragCancel = {
                         dragOffset = 0f
-                        paused = false
+                        resumeFrom(StatusPauseSource.Drag)
                     }
                 ) { change, dragAmount ->
                     if (dragAmount > 0f || dragOffset > 0f) {
@@ -667,7 +709,7 @@ fun StatusViewer(
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color(0x33FFFFFF))
                     .clickable {
-                        paused = true
+                        pauseFor(StatusPauseSource.Viewers)
                         viewersFor = current
                     }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -785,7 +827,9 @@ fun StatusViewer(
                             // A story that keeps running while a reply is typed is a story
                             // talking over itself: focus pauses it, sending resumes it.
                             .onFocusChanged {
-                                paused = it.isFocused
+                                // Focus is the composer's own reason and nobody else's.
+                                if (it.isFocused) pauseFor(StatusPauseSource.Composer)
+                                else resumeFrom(StatusPauseSource.Composer)
                                 replyFocused = it.isFocused
                                 // Typing is its own answer to the hint's question.
                                 if (it.isFocused) hintVisible = false
@@ -993,7 +1037,7 @@ fun StatusViewer(
             // A quiet word in the corner while the reply field holds the clock: the story is
             // not running, and it stopped because somebody is typing, not because it broke.
             AnimatedVisibility(
-                visible = replyFocused,
+                visible = statusShowsPausedChip(pauseSources),
                 enter = fadeIn(tween(160)),
                 exit = fadeOut(tween(140))
             ) {
@@ -1052,7 +1096,7 @@ fun StatusViewer(
             loading = viewersLoading,
             onDismiss = {
                 viewersFor = null
-                paused = false
+                resumeFrom(StatusPauseSource.Viewers)
             }
         )
     }
