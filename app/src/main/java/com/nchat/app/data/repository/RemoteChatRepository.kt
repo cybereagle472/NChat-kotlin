@@ -2640,7 +2640,7 @@ class RemoteChatRepository(
         val kept = if (owner.isBlank()) {
             emptyMap()
         } else {
-            runCatching { readMarksStore?.load(owner) }.getOrDefault(emptyMap())
+            runCatching { readMarksStore?.load(owner) }.getOrNull().orEmpty()
         }
         readMarks.clear()
         readMarks.putAll(kept)

@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.nestedScroll
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
@@ -366,16 +366,20 @@ fun ChatsScreen(
 }
 
 /** All / Unread — the two filters the Chats tab can honestly offer (groups live in their own tab). */
-private enum class ChatFilter(val label: String) {
+enum class ChatFilter(val label: String) {
     All("All"),
     Unread("Unread")
 }
 
 @Composable
-private fun ChatFilterRow(filter: ChatFilter, onFilter: (ChatFilter) -> Unit) {
+private fun ChatFilterRow(
+    filter: ChatFilter,
+    onFilter: (ChatFilter) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val extra = NcTheme.extra
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             // The row used to sit flush against the header's shadow, which made the pills read as
             // part of the header rather than as a control of their own.

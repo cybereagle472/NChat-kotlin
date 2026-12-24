@@ -92,7 +92,6 @@ import com.nchat.app.core.designsystem.NcSpace
 import com.nchat.app.core.designsystem.NcTheme
 import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.designsystem.NcExtraColors
-import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.util.MediaPreparer
 import com.nchat.app.core.util.TimeFormat
 import com.nchat.app.data.model.Friend

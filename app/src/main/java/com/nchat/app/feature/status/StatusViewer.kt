@@ -247,7 +247,7 @@ fun StatusViewer(
 
     // A story is 24 hours of somebody's day, not a foreground-only widget: leaving the screen
     // (or the app) stops the clock instead of spending the segment unseen.
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
