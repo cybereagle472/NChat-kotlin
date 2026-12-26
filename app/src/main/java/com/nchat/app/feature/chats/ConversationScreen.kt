@@ -88,6 +88,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,10 +112,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -155,6 +158,7 @@ import com.nchat.app.core.util.PickedFile
 import com.nchat.app.core.util.readPickedFile
 import com.nchat.app.core.designsystem.NcTypingDots
 import com.nchat.app.core.util.TimeFormat
+import com.nchat.app.core.util.scrollToLatestVisible
 import com.nchat.app.core.util.chatFormatted
 import com.nchat.app.core.media.ChatSounds
 import com.nchat.app.data.ServiceLocator
@@ -602,6 +606,24 @@ fun ConversationScreen(
     // themselves; otherwise new traffic must never yank the viewport away.
     val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
     var didInitialScroll by remember { mutableStateOf(false) }
+    /*
+     * The composer's own height, keyboard inset included, so the jump button can sit above it
+     * instead of at a guessed 96 dp that lands on the reply strip's cancel control.
+     */
+    var composerHeightPx by remember { mutableIntStateOf(0) }
+    val composerLift = with(LocalDensity.current) { composerHeightPx.toDp() }
+    // Half a screen away is far enough to be worth a shortcut; one nudged row is not.
+    val showJumpToLatest by remember {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            scrollToLatestVisible(
+                totalItems = layout.totalItemsCount,
+                lastVisibleIndex = layout.visibleItemsInfo.lastOrNull()?.index ?: -1,
+                atBottom = atBottom,
+                arrived = didInitialScroll
+            )
+        }
+    }
     var previousNewestId by remember(chatId) { mutableStateOf<String?>(null) }
     var previousMessageIds by remember(chatId) { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -945,6 +967,9 @@ fun ConversationScreen(
                 )
             } else {
             ComposerBar(
+                // Its measured height includes the keyboard padding it applies itself, which is
+                // exactly the distance the jump button has to clear.
+                modifier = Modifier.onSizeChanged { composerHeightPx = it.height },
                 textFlow = viewModel.composerText,
                 replyTo = replyTo,
                 statusQuote = pendingStatusQuote,
@@ -1013,10 +1038,10 @@ fun ConversationScreen(
         }
 
         AnimatedVisibility(
-            visible = !atBottom && timeline.isNotEmpty(),
+            visible = showJumpToLatest,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = NcSpace.lg, bottom = 96.dp),
+                .padding(end = NcSpace.lg, bottom = composerLift + 12.dp),
             enter = fadeIn(tween(140)) + scaleIn(tween(180), initialScale = 0.85f),
             exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f)
         ) {
@@ -1317,7 +1342,43 @@ fun ConversationScreen(
                     disappearingOpen = true
                 }
             },
-            disappearingLabel = disappearingTimer.label
+            disappearingLabel = disappearingTimer.label,
+            /*
+             * Unfriend and Block live here now, not behind the three-dot menu of a profile
+             * screen: this is where the chat is, and this is where somebody decides about it.
+             * The calls, their order and their toasts are the ones the profile screen made —
+             * nothing about blocking, unblocking or unfriending changed but the address, and
+             * the profile screen no longer offers a second copy of them.
+             */
+            isFriend = !isGroupChat && friendGraph.any {
+                it.id == chatId && it.relation == FriendRelation.Friend
+            },
+            blocked = isBlocked,
+            onUnfriend = if (isGroupChat) null else {
+                {
+                    optionsOpen = false
+                    ServiceLocator.friendRepository.unfriend(chatId)
+                    NcToaster.show("$chatTitle unfriended")
+                }
+            },
+            onBlock = if (isGroupChat || peerDeleted || isBlocked) null else {
+                {
+                    optionsOpen = false
+                    ServiceLocator.friendRepository.block(
+                        id = chatId,
+                        name = chatTitle,
+                        avatarUrl = chat?.avatarUrl
+                    )
+                    NcToaster.show("$chatTitle blocked")
+                }
+            },
+            onUnblock = if (isGroupChat || !isBlocked) null else {
+                {
+                    optionsOpen = false
+                    ServiceLocator.friendRepository.unblock(chatId)
+                    NcToaster.show("$chatTitle unblocked — your chat is back")
+                }
+            }
         )
     }
 
@@ -2603,7 +2664,9 @@ private fun ComposerBar(
     /** Resolves a position and sends it as a `location` message. */
     onShareLocation: () -> Unit = {},
     /** Opens the Create Poll modal. */
-    onCreatePoll: () -> Unit = {}
+    onCreatePoll: () -> Unit = {},
+    /** Where the caller measures it: the jump-to-latest button sits above this height. */
+    modifier: Modifier = Modifier
 ) {
     // Collected here, not in the screen: typing then only recomposes the composer.
     val text by textFlow.collectAsStateWithLifecycle()
@@ -2726,7 +2789,7 @@ private fun ComposerBar(
     val hasText = text.isNotBlank()
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
             .padding(horizontal = NcSpace.md, vertical = NcSpace.md),
@@ -2798,6 +2861,18 @@ private fun ComposerBar(
             }
         }
 
+        // What the caret and the placeholder share. The two used to be styled separately: the
+        // field was bodyMedium (14sp / 20sp line height) while the placeholder fell back to
+        // LocalTextStyle — bodyLarge, whose 21sp line height survives copy(fontSize = 14.sp) —
+        // and carried 8dp of its own vertical padding. Two line boxes, one caret: the capital T
+        // of "Type a message..." sat ~9dp below the caret before anything was typed. One style,
+        // used by both, is the fix; nothing is nudged into place.
+        val composerTextStyle = MaterialTheme.typography.bodyMedium.copy(
+            color = Color.White,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            platformStyle = PlatformTextStyle(includeFontPadding = false)
+        )
         Box(modifier = Modifier.fillMaxWidth()) {
         // The input row stays composed even while recording: the mic button owns the
         // drag gesture, and a node that leaves composition would drop the pointer.
@@ -2841,28 +2916,27 @@ private fun ComposerBar(
                     )
                 }
 
-                Box(modifier = Modifier.weight(1f)) {
-                    if (text.isEmpty()) {
-                        Text(
-                            text = "Type a message...",
-                            color = Color(0x99FFFFFF),
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
+                BasicTextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    modifier = Modifier.weight(1f),
+                    textStyle = composerTextStyle,
+                    cursorBrush = SolidColor(Color.White),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    maxLines = 4,
+                    // The placeholder is drawn by the field itself, in the field's own line
+                    // box: it moves with the caret when the field grows to a second line, and
+                    // it cannot drift because there is only one text style left to drift from.
+                    decorationBox = { innerTextField ->
+                        if (text.isEmpty()) {
+                            Text(
+                                text = "Type a message...",
+                                style = composerTextStyle.copy(color = Color(0x99FFFFFF))
+                            )
+                        }
+                        innerTextField()
                     }
-                    BasicTextField(
-                        value = text,
-                        onValueChange = onTextChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = Color.White,
-                            fontSize = 14.sp
-                        ),
-                        cursorBrush = SolidColor(Color.White),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        maxLines = 4
-                    )
-                }
+                )
 
                 Box(
                     modifier = Modifier

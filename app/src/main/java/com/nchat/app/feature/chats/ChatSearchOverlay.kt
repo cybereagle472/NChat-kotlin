@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -26,7 +27,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -466,7 +469,17 @@ fun ChatOptionsSheet(
     onEncryption: (() -> Unit)? = null,
     /** Opens the disappearing-messages picker (1:1 chats). */
     onDisappearing: (() -> Unit)? = null,
-    disappearingLabel: String? = null
+    disappearingLabel: String? = null,
+    /**
+     * Who this chat is with, so the actions that end a relationship live where the chat is
+     * decided about rather than on a separate profile screen nobody visits to block anybody.
+     * Null hides the row: a group has no 1:1 block, and a deleted account has nobody to block.
+     */
+    isFriend: Boolean = false,
+    blocked: Boolean = false,
+    onUnfriend: (() -> Unit)? = null,
+    onBlock: (() -> Unit)? = null,
+    onUnblock: (() -> Unit)? = null
 ) {
     val extra = NcTheme.extra
     Dialog(
@@ -506,6 +519,43 @@ fun ChatOptionsSheet(
                 if (onEncryption != null) {
                     OptionRow("Encryption", Icons.Rounded.Lock) { onEncryption() }
                 }
+                /*
+                 * The two actions that change the relationship, at the end where destructive
+                 * things belong — and only one of Unfriend / Block-Unblock as the state allows.
+                 * They call exactly the repositories the profile screen called, with the same
+                 * toasts: nothing about blocking or unfriending changed but the address.
+                 */
+                if (onUnfriend != null || onBlock != null || onUnblock != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .height(1.dp)
+                            .background(extra.divider)
+                    )
+                }
+                if (isFriend && onUnfriend != null) {
+                    OptionRow(
+                        label = "Unfriend",
+                        icon = Icons.Rounded.PersonRemove,
+                        tint = Color(0xFFDC2626)
+                    ) { onUnfriend() }
+                }
+                if (blocked) {
+                    if (onUnblock != null) {
+                        OptionRow(
+                            label = "Unblock user",
+                            icon = Icons.Rounded.Block,
+                            tint = Color(0xFF16A34A)
+                        ) { onUnblock() }
+                    }
+                } else if (onBlock != null) {
+                    OptionRow(
+                        label = "Block user",
+                        icon = Icons.Rounded.Block,
+                        tint = Color(0xFFDC2626)
+                    ) { onBlock() }
+                }
             }
         }
     }
@@ -515,11 +565,16 @@ fun ChatOptionsSheet(
 private fun OptionRow(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color? = null,
     onClick: () -> Unit
 ) {
+    val extra = NcTheme.extra
     Row(
         modifier = Modifier
+            .fillMaxWidth()
             .clickable(onClick = onClick)
+            // 44 dp: these two end a relationship, so they are as easy to hit as they are rare.
+            .heightIn(min = 44.dp)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -527,9 +582,15 @@ private fun OptionRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = NcTheme.extra.textTertiary,
+            tint = tint ?: extra.textTertiary,
             modifier = Modifier.size(16.dp)
         )
-        Text(text = label, color = NcTheme.extra.textPrimary, fontSize = 14.sp)
+        Text(
+            text = label,
+            color = tint ?: extra.textPrimary,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

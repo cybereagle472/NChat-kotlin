@@ -1,12 +1,26 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+// The reaction button needs combinedClickable (tap = default, long press = the set).
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.nchat.app.feature.status
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +28,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,9 +40,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Reply
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -44,6 +61,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -79,9 +104,11 @@ import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
 import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.designsystem.NcSpace
+import com.nchat.app.core.util.STATUS_REACTION_CHOICES
 import com.nchat.app.core.util.STATUS_TEXT_RECOVERY_ATTEMPTS
 import com.nchat.app.core.util.STATUS_TEXT_RECOVERY_INTERVAL_MS
 import com.nchat.app.core.util.STATUS_TEXT_KEY_POLL_INTERVAL_MS
+import com.nchat.app.core.util.StatusPauseSource
 import com.nchat.app.core.util.StatusPhotoPhase
 import com.nchat.app.core.util.StatusPlaybackStage
 import com.nchat.app.core.util.StatusStallWatch
@@ -89,7 +116,12 @@ import com.nchat.app.core.util.StatusTextPhase
 import com.nchat.app.core.util.StatusVideoPhase
 import com.nchat.app.core.util.photoPhaseFor
 import com.nchat.app.core.util.photoStartsClock
+import com.nchat.app.core.util.statusPaused
+import com.nchat.app.core.util.statusPauseWith
+import com.nchat.app.core.util.statusPauseWithout
 import com.nchat.app.core.util.statusProgressFraction
+import com.nchat.app.core.util.statusReactionLabel
+import com.nchat.app.core.util.statusShowsPausedChip
 import com.nchat.app.core.util.statusProgressSignature
 import com.nchat.app.core.util.textPhaseFor
 import com.nchat.app.core.util.videoAdvancesProgress
@@ -105,6 +137,45 @@ import java.io.File
 
 /** How long a text or photo status stays before it advances, as WhatsApp does. */
 private const val STATUS_DURATION_MS = 5_000
+
+/** How long the celebration runs after a reaction: the emoji rises, glows, and is gone. */
+private const val REACTION_BURST_MS = 780
+
+/**
+ * Two reactions closer together than this are the same tap. The button is under a thumb and the
+ * message it sends is real, so a bounce must not post twice.
+ */
+private const val REACTION_SEND_GUARD_MS = 600L
+
+/** How long "Reply sent" / "Reaction sent" stays on screen: long enough to read, short enough. */
+private const val SENT_NOTE_MS = 1_600L
+
+/** How long the first-use hint explains the long press before it fades for good. */
+private const val REACTION_HINT_MS = 4_000L
+
+/** One celebration: [emoji] rises from the button, keyed by [token] so a repeat still plays. */
+private data class EmojiBurst(val emoji: String, val token: Long)
+
+/**
+ * Whether the "hold the heart" hint has already been shown on this phone.
+ *
+ * One boolean in device-local SharedPreferences — the same shape as the wallpaper and the
+ * ringtone choice: nothing about the account, nothing about any status, and nothing to sync.
+ */
+private object StatusReactionHint {
+    private const val PREFS = "nchat_status_hint"
+    private const val KEY_REACTIONS = "reaction_long_press_seen"
+
+    fun seen(context: android.content.Context): Boolean =
+        prefs(context).getBoolean(KEY_REACTIONS, false)
+
+    fun markSeen(context: android.content.Context) {
+        prefs(context).edit().putBoolean(KEY_REACTIONS, true).apply()
+    }
+
+    private fun prefs(context: android.content.Context) = context.applicationContext
+        .getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+}
 
 /**
  * Full-screen story viewer.
@@ -131,8 +202,17 @@ fun StatusViewer(
     onViewed: (String) -> Unit,
     onClose: () -> Unit,
     onDelete: (StatusUpdate) -> Unit = {},
-    /** Replying to somebody's status opens your chat with them — the message is a normal one. */
-    onReply: (StatusUpdate) -> Unit = {},
+    /**
+     * Sends the words typed at the bottom of the viewer to the author, as an ordinary direct
+     * message that quotes this update (`status_ref`). The viewer stays open.
+     */
+    onSendReply: (StatusUpdate, String) -> Unit = { _, _ -> },
+    /**
+     * Sends an emoji reaction to the author — the same direct message, with the emoji as its
+     * body, because there is no separate status-reaction backend and this screen will not
+     * pretend there is one.
+     */
+    onSendReaction: (StatusUpdate, String) -> Unit = { _, _ -> },
     /** Who watched one of my updates, by its own id (`GET /status/:id/views`). */
     loadViewers: suspend (String) -> List<com.nchat.app.data.model.StatusViewer> = { emptyList() },
     /** Re-fetches statuses/keys while waiting for an E2EE text status key to arrive. */
@@ -145,10 +225,40 @@ fun StatusViewer(
     // through these holders, which always read the index that is showing now.
     val indexState = rememberUpdatedState(index)
     val progress = remember { Animatable(0f) }
-    var paused by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val dismissThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.toPx() }
     val current = statuses.getOrNull(index) ?: return
+    /*
+     * Everything that stops the clock, named — see [StatusPauseSource].
+     *
+     * One flag used to serve the hold gesture, the vertical drag, the reply field and the
+     * viewers sheet, and each of them cleared it on its way out; a finger lifted after typing
+     * began therefore un-paused a story that was being answered. The sources are kept apart and
+     * keyed on the update on screen, so moving to the next segment never inherits a pause.
+     */
+    var pauseSources by remember(current.id) { mutableStateOf(emptySet<StatusPauseSource>()) }
+    val paused = statusPaused(pauseSources)
+    fun pauseFor(source: StatusPauseSource) {
+        pauseSources = statusPauseWith(pauseSources, source)
+    }
+    fun resumeFrom(vararg sources: StatusPauseSource) {
+        pauseSources = sources.fold(pauseSources) { held, source -> statusPauseWithout(held, source) }
+    }
+
+    // A story is 24 hours of somebody's day, not a foreground-only widget: leaving the screen
+    // (or the app) stops the clock instead of spending the segment unseen.
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> pauseFor(StatusPauseSource.Background)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> resumeFrom(StatusPauseSource.Background)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     /** Video segments take their progress from the player, not from the timer. */
     var videoProgress by remember(current.id) { mutableFloatStateOf(0f) }
     /** A photo's clock starts when the photo is on screen, not while it is still arriving. */
@@ -157,6 +267,102 @@ fun StatusViewer(
     // from the segment opening (owner decision 6A).
     var photoSeen by remember(current.id) { mutableStateOf(false) }
     var videoSeen by remember(current.id) { mutableStateOf(false) }
+
+    // ------------------------------------------------------------- the reply composer
+    // A status is not a thread, so the honest reply is a direct message to its author: it leaves
+    // through the same encrypted chat pipeline as every other message, carrying only a
+    // reference to the update, and this screen stays exactly where it is. The reaction takes
+    // the same road with an emoji for a body.
+    var replyText by remember(current.id) { mutableStateOf("") }
+    var pickerOpen by remember(current.id) { mutableStateOf(false) }
+    var burst by remember { mutableStateOf<EmojiBurst?>(null) }
+    var lastReactionAt by remember { mutableStateOf(0L) }
+    val burstProgress = remember { Animatable(0f) }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val context = LocalContext.current
+    /** The field has the keyboard: the story is stopped, and the header says so quietly. */
+    var replyFocused by remember(current.id) { mutableStateOf(false) }
+    /** "Reply sent" / "Reaction sent" — the sentence, or empty when there is nothing to say. */
+    var sentNote by remember { mutableStateOf("") }
+    var sentToken by remember { mutableIntStateOf(0) }
+    /**
+     * The heart's long press is invisible until somebody tries it, so it is taught once per
+     * phone, on the first status that offers a heart at all.
+     */
+    var hintVisible by remember { mutableStateOf(!StatusReactionHint.seen(context)) }
+    val composerTextStyle = TextStyle(
+        color = Color.White,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)
+    )
+
+    fun react(emoji: String) {
+        val now = android.os.SystemClock.uptimeMillis()
+        // One message per tap: a second tap inside the celebration window is the same
+        // reaction, not another one.
+        if (now - lastReactionAt < REACTION_SEND_GUARD_MS) return
+        lastReactionAt = now
+        pickerOpen = false
+        hintVisible = false
+        burst = EmojiBurst(emoji = emoji, token = now)
+        // The celebration is pretty and easy to miss; the sentence is what says it arrived.
+        sentNote = "Reaction sent"
+        sentToken++
+        onSendReaction(current, emoji)
+    }
+
+    fun sendReply() {
+        val body = replyText.trim()
+        if (body.isEmpty()) return
+        replyText = ""
+        // Sending is the end of composing: the pause the field asked for goes with it, and so
+        // does any hold that was still down when the send was tapped.
+        resumeFrom(StatusPauseSource.Composer, StatusPauseSource.Hold, StatusPauseSource.Drag)
+        hintVisible = false
+        focusManager.clearFocus()
+        sentNote = "Reply sent"
+        sentToken++
+        onSendReply(current, body)
+    }
+
+    LaunchedEffect(sentToken) {
+        if (sentToken == 0) return@LaunchedEffect
+        delay(SENT_NOTE_MS)
+        sentNote = ""
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hintVisible) return@LaunchedEffect
+        // Marked the moment it is shown: leaving the viewer early must not make it nag again.
+        StatusReactionHint.markSeen(context)
+        delay(REACTION_HINT_MS)
+        hintVisible = false
+    }
+
+    // A photo or video caption sits just above the composer. While the strip is open it steps
+    // up out of the way, so a control never covers a word the author wrote.
+    val composerStripOpen = pickerOpen || hintVisible || sentNote.isNotEmpty()
+    val captionLift by animateDpAsState(
+        targetValue = when {
+            pickerOpen -> 84.dp
+            composerStripOpen -> 40.dp
+            else -> 0.dp
+        },
+        animationSpec = tween(180),
+        label = "statusCaptionLift"
+    )
+
+    LaunchedEffect(burst?.token) {
+        val started = burst ?: return@LaunchedEffect
+        burstProgress.snapTo(0f)
+        burstProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(REACTION_BURST_MS, easing = LinearOutSlowInEasing)
+        )
+        // Only clear what this animation started: a tap that arrived mid-flight has its own run.
+        if (burst?.token == started.token) burst = null
+    }
 
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var viewers by remember { mutableStateOf<List<com.nchat.app.data.model.StatusViewer>>(emptyList()) }
@@ -345,10 +551,15 @@ fun StatusViewer(
             .pointerInput(index, isVideo) {
                 detectTapGestures(
                     onPress = {
-                        // Hold anywhere pauses — WhatsApp behavior
-                        paused = true
-                        tryAwaitRelease()
-                        paused = false
+                        // Hold anywhere pauses — WhatsApp behavior. The reason is added and
+                        // removed by this gesture alone: a release must never take away the
+                        // pause the reply field is holding.
+                        pauseFor(StatusPauseSource.Hold)
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            resumeFrom(StatusPauseSource.Hold)
+                        }
                     },
                             onTap = { offset ->
                                 val width = size.width.toFloat()
@@ -364,16 +575,16 @@ fun StatusViewer(
             }
             .pointerInput(index) {
                 detectVerticalDragGestures(
-                    onDragStart = { paused = true },
+                    onDragStart = { pauseFor(StatusPauseSource.Drag) },
                     onDragEnd = {
                         if (dragOffset > dismissThreshold) onClose() else {
                             dragOffset = 0f
-                            paused = false
+                            resumeFrom(StatusPauseSource.Drag)
                         }
                     },
                     onDragCancel = {
                         dragOffset = 0f
-                        paused = false
+                        resumeFrom(StatusPauseSource.Drag)
                     }
                 ) { change, dragAmount ->
                     if (dragAmount > 0f || dragOffset > 0f) {
@@ -474,8 +685,12 @@ fun StatusViewer(
                 modifier = Modifier
                     .align(if (isPhoto || isVideo) Alignment.BottomCenter else Alignment.Center)
                     .padding(
-                        horizontal = NcSpace.xxxl,
-                        vertical = if (isPhoto || isVideo) 84.dp else 0.dp
+                        start = NcSpace.xxxl,
+                        end = NcSpace.xxxl,
+                        top = if (isPhoto || isVideo) 84.dp else 0.dp,
+                        // The strip opens above the composer, so the caption steps up over it:
+                        // no control is ever drawn across the author's words.
+                        bottom = if (isPhoto || isVideo) 84.dp + captionLift else 0.dp
                     )
             )
         }
@@ -494,7 +709,7 @@ fun StatusViewer(
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color(0x33FFFFFF))
                     .clickable {
-                        paused = true
+                        pauseFor(StatusPauseSource.Viewers)
                         viewersFor = current
                     }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -518,35 +733,215 @@ fun StatusViewer(
             // adding happens from the list, where the composer entry points live.)
         }
 
-        // Reply: the same thing WhatsApp's bottom text field does, minus the field. A status is
-        // not a message thread, so the honest reply is a direct message to that person.
+        // ------------------------------------------------ reply composer
+        // The bottom of the screen is a field, not a button: type here, send here, keep watching.
+        // The pill it replaces had to open the chat to say anything at all, which threw the
+        // viewer away mid-story.
         if (!current.isMine) {
-            Row(
+            // Everything that appears above the field lives in this one column, on the same
+            // keyboard-aware surface: the strip can never cover the field, and when the keyboard
+            // opens the whole stack rides up with it instead of being left behind.
+            Column(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = NcSpace.md, bottom = 32.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0x33FFFFFF))
-                    .clickable {
-                        paused = true
-                        onReply(current)
-                    }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .imePadding()
+                    .padding(start = NcSpace.md, end = NcSpace.md, bottom = NcSpace.lg),
+                horizontalAlignment = Alignment.End
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Reply,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "Reply",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                AnimatedVisibility(
+                    visible = pickerOpen,
+                    enter = fadeIn(tween(120)) + slideInVertically(tween(180)) { it / 2 },
+                    exit = fadeOut(tween(100))
+                ) {
+                    // As wide as the composer the strip belongs to, with six equal shares:
+                    // a fixed 6 x 48 dp row fits a 360 dp phone but would be cut on a 320 dp
+                    // one, and a menu that loses its last emoji is not a menu. Each share is
+                    // 48 dp tall everywhere, and 54 dp wide on the phones most people hold.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(Color(0xE61E293B))
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        STATUS_REACTION_CHOICES.forEach { emoji ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable { react(emoji) }
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = statusReactionLabel(emoji)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = emoji, fontSize = 22.sp)
+                            }
+                        }
+                    }
+                }
+
+                // One line at a time, and never both: the hint teaches the long press, the
+                // confirmation reports what just left.
+                if (!pickerOpen) {
+                    AnimatedVisibility(
+                        visible = hintVisible,
+                        enter = fadeIn(tween(160)),
+                        exit = fadeOut(tween(140))
+                    ) {
+                        ComposerNote(text = "Hold \u2764\uFE0F for more reactions")
+                    }
+                    AnimatedVisibility(
+                        visible = sentNote.isNotEmpty() && !hintVisible,
+                        enter = fadeIn(tween(140)) + slideInVertically(tween(160)) { it / 4 },
+                        exit = fadeOut(tween(200))
+                    ) {
+                        ComposerNote(text = sentNote, icon = Icons.Rounded.Check)
+                    }
+                }
+
+                if (pickerOpen || hintVisible || sentNote.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        // Painted rather than clipped: the celebration rises out of the
+                        // reaction button and has to be allowed to leave the pill.
+                        .background(Color(0x40FFFFFF), RoundedCornerShape(26.dp))
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    BasicTextField(
+                        value = replyText,
+                        onValueChange = { replyText = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 8.dp)
+                            // A story that keeps running while a reply is typed is a story
+                            // talking over itself: focus pauses it, sending resumes it.
+                            .onFocusChanged {
+                                // Focus is the composer's own reason and nobody else's.
+                                if (it.isFocused) pauseFor(StatusPauseSource.Composer)
+                                else resumeFrom(StatusPauseSource.Composer)
+                                replyFocused = it.isFocused
+                                // Typing is its own answer to the hint's question.
+                                if (it.isFocused) hintVisible = false
+                            },
+                        textStyle = composerTextStyle,
+                        cursorBrush = SolidColor(Color.White),
+                        maxLines = 3,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendReply() }),
+                        decorationBox = { innerTextField ->
+                            if (replyText.isEmpty()) {
+                                Text(
+                                    text = "Reply to ${current.authorName}",
+                                    style = composerTextStyle.copy(color = Color(0x99FFFFFF)),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            innerTextField()
+                        }
+                    )
+
+                    // The reaction: a tap sends the default, a long press opens the strip.
+                    // A fixed 48 dp box — the thumb's target — with 44 dp of paint inside it,
+                    // and the celebration drawn outside both so a burst never grows the pill.
+                    Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        val celebrating = burst
+                        if (celebrating != null) {
+                            val progress = burstProgress.value
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clearAndSetSemantics { }
+                                    .graphicsLayer {
+                                        // Rises out of the button and fades as it goes, inside
+                                        // the glow, so the eye follows it up and away instead
+                                        // of watching it blink out.
+                                        translationY = -64.dp.toPx() * progress
+                                        val fade = (1f - progress).coerceIn(0f, 1f)
+                                        alpha = fade
+                                        scaleX = 0.8f + 0.45f * progress
+                                        scaleY = 0.8f + 0.45f * progress
+                                    }
+                                    .border(
+                                        width = 1.dp,
+                                        color = Color(0xFFC4B5FD).copy(alpha = 0.55f * (1f - progress)),
+                                        shape = CircleShape
+                                    )
+                                    .background(
+                                        brush = Brush.radialGradient(
+                                            listOf(Color(0xFF8B5CF6).copy(alpha = 0.55f), Color.Transparent)
+                                        ),
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = celebrating.emoji, fontSize = 22.sp)
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x33FFFFFF))
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "React with " +
+                                        statusReactionLabel(STATUS_REACTION_CHOICES.first())
+                                }
+                                .combinedClickable(
+                                    onLongClickLabel = "Choose a reaction",
+                                    onClick = {
+                                        // Tapping again closes an open strip rather than
+                                        // sending behind it.
+                                        if (pickerOpen) pickerOpen = false
+                                        else react(STATUS_REACTION_CHOICES.first())
+                                    },
+                                    onLongClick = {
+                                        pickerOpen = !pickerOpen
+                                        hintVisible = false
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = STATUS_REACTION_CHOICES.first(), fontSize = 20.sp)
+                        }
+                    }
+
+                    val canSend = replyText.isNotBlank()
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) Color.White else Color(0x1FFFFFFF))
+                            .clickable(enabled = canSend) { sendReply() }
+                            .semantics {
+                                contentDescription = if (canSend) {
+                                    "Send reply"
+                                } else {
+                                    "Send reply, nothing typed yet"
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Send,
+                            contentDescription = null,
+                            tint = if (canSend) Color(0xFF111827) else Color(0x80FFFFFF),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -584,7 +979,9 @@ fun StatusViewer(
                         modifier = Modifier
                             .fillMaxWidth(fill)
                             .fillMaxHeight()
-                            .background(Color.White)
+                            // Dimmed while the keyboard owns the screen: the clock is stopped,
+                            // and the bar should not look like it is still running.
+                            .background(Color.White.copy(alpha = if (replyFocused) 0.55f else 1f))
                     )
                 }
             }
@@ -637,6 +1034,37 @@ fun StatusViewer(
                 )
             }
 
+            // A quiet word in the corner while the reply field holds the clock: the story is
+            // not running, and it stopped because somebody is typing, not because it broke.
+            AnimatedVisibility(
+                visible = statusShowsPausedChip(pauseSources),
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(140))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black.copy(alpha = 0.32f))
+                        .semantics(mergeDescendants = true) { contentDescription = "Status paused" }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = "Paused",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
             if (current.isMine) {
                 Box(
                     modifier = Modifier
@@ -668,8 +1096,46 @@ fun StatusViewer(
             loading = viewersLoading,
             onDismiss = {
                 viewersFor = null
-                paused = false
+                resumeFrom(StatusPauseSource.Viewers)
             }
+        )
+    }
+}
+
+/**
+ * A one-line note in the composer's strip: the first-use hint for the heart, or what just left.
+ *
+ * Deliberately small and dark, sitting in the viewer's own chip language (the eye, the "who saw
+ * this" pill) rather than inventing a fourth surface. Merged into one node so TalkBack reads the
+ * sentence once instead of spelling out an icon and two words.
+ */
+@Composable
+private fun ComposerNote(
+    text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xCC1E293B))
+            .semantics(mergeDescendants = true) { contentDescription = text }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color(0xFFC4B5FD),
+                modifier = Modifier.size(12.dp)
+            )
+        }
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
         )
     }
 }

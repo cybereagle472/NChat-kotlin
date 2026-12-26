@@ -206,11 +206,15 @@ object ServiceLocator {
      * now requires (see [MediaImages]).
      */
     val images: ImageLoader by lazy {
+        // The sealed avatar store is what makes display pictures survive a restart, and what
+        // makes them belong to one account — see AvatarCache and AvatarStore.
+        AvatarCache.install(avatars, { tokens.userId }, appScope)
         MediaImages.loader(
             context = requireContext(),
             rootUrl = serverUrl,
             accessToken = { tokens.accessToken },
-            renewSession = { apiClient.renewAccessToken() }
+            renewSession = { apiClient.renewAccessToken() },
+            keptAvatar = { url -> AvatarCache.read(url) }
         )
     }
 
@@ -356,6 +360,54 @@ object ServiceLocator {
 
     /** One pinned message per conversation, shown as the banner under the header. */
     val pinned: PinnedMessageStore by lazy { PinnedMessageStore(requireContext(), localSeal) }
+
+    /**
+     * What this phone keeps of the statuses messages answer: the words, or a bounded thumbnail.
+     *
+     * Sealed for the account, and gone with it — the quote card is the only reader, and it reads
+     * this only when the live update is no longer there to read.
+     */
+    val statusPreviews: com.nchat.app.data.local.StatusPreviewStore by lazy {
+        com.nchat.app.data.local.StatusPreviewStore(requireContext(), localSeal)
+    }
+
+    /**
+     * Which chats this phone has read, so a badge does not come back after a restart.
+     *
+     * Sealed for the account and erased with it; it can only take attention away, never add it.
+     */
+    val readMarks: com.nchat.app.data.local.ReadMarkStore by lazy {
+        com.nchat.app.data.local.ReadMarkStore(requireContext(), localSeal)
+    }
+
+    /**
+     * The account's own profile as this phone last saw it confirmed, so Edit profile has an
+     * "About" and a live @handle cooldown before the network answers.
+     */
+    val ownProfile: com.nchat.app.data.local.ProfileStore by lazy {
+        com.nchat.app.data.local.ProfileStore(requireContext(), localSeal)
+    }
+
+    /**
+     * Display pictures, sealed for the account and kept across restarts — see
+     * [com.nchat.app.data.local.AvatarStore] and [AvatarCache].
+     */
+    val avatars: com.nchat.app.data.local.AvatarStore by lazy {
+        com.nchat.app.data.local.AvatarStore(requireContext(), localSeal)
+    }
+
+    /** The call list as this phone last saw it, so Calls is not empty on every launch. */
+    val callHistory: com.nchat.app.data.local.CallHistoryStore by lazy {
+        com.nchat.app.data.local.CallHistoryStore(requireContext(), localSeal)
+    }
+
+    /**
+     * Per-chat settings the server confirmed — today the disappearing-messages timer — so a chat
+     * is not drawn as "Off" while the answer is on its way, or after a restart offline.
+     */
+    val chatSettings: com.nchat.app.data.local.ChatSettingsStore by lazy {
+        com.nchat.app.data.local.ChatSettingsStore(requireContext(), localSeal)
+    }
 
     /** System notifications: per-chat channels, MessagingStyle, inline reply. */
     val notifications: NcNotifications by lazy {
@@ -662,6 +714,12 @@ object ServiceLocator {
                 runCatching {
                     val currentOwner = tokens.userId
                     if (!currentOwner.isNullOrBlank()) {
+                        runCatching { statusPreviews.clear(currentOwner) }
+                        runCatching { readMarks.clear(currentOwner) }
+                        runCatching { ownProfile.clear(currentOwner) }
+                        runCatching { avatars.clear(currentOwner) }
+                        runCatching { callHistory.clear(currentOwner) }
+                        runCatching { chatSettings.clear(currentOwner) }
                         runCatching { mediaDatabase.clearOwner(currentOwner) }
                         runCatching { cacheIndex.clearOwner(currentOwner) }
                         // Fire-and-forget file purge (runs on IO via mediaCleanup.scope if needed)
@@ -858,7 +916,7 @@ object ServiceLocator {
     fun appContextForMedia(): android.content.Context? = appContext
 
     val profileRepository: ProfileRepository by lazy {
-        RemoteProfileRepository(api, tokens, appScope)
+        RemoteProfileRepository(api, tokens, appScope, store = ownProfile)
     }
     val chatRepository: ChatRepository by lazy {
         RemoteChatRepository(
@@ -870,6 +928,8 @@ object ServiceLocator {
             blockedIds = { friendRepository.blockedIds.value },
             outbox = outboxStore,
             messages = messageStore,
+            readMarksStore = readMarks,
+            settingsStore = chatSettings,
             online = { networkMonitor.online.value },
             groupCache = groupCache,
             voiceClips = voiceClips,
@@ -920,7 +980,7 @@ object ServiceLocator {
         // The context is only for the media engine (audio routing, camera enumeration) — the
         // signalling half is exactly what it was in 1.0.40. `notifications` is for the ongoing-call
         // line in the shade, which is a plain notification: no service, no platform contract.
-        RemoteCallRepository(api, tokens, socket, appScope, requireContext(), notifications)
+        RemoteCallRepository(api, tokens, socket, appScope, requireContext(), notifications, store = callHistory)
     }
     val preferencesRepository: PreferencesRepository by lazy {
         RemotePreferencesRepository(requireContext(), api, appScope)

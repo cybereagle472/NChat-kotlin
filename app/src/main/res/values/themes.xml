@@ -11,4 +11,24 @@
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
     </style>
 
+    <!--
+     * The launch theme, used by MainActivity alone (see AndroidManifest.xml).
+     *
+     * From the official SplashScreen API (androidx.core:core-splashscreen). On Android 12+ the
+     * system draws this before the app has drawn anything; on Android 11 and older the library
+     * draws it itself, so one configuration covers minSdk 24 to the current release.
+     *
+     * The logo is the owner's original artwork, converted without a single changed pixel from the
+     * first frame of the animated original — transparency included, so it sits on the background
+     * instead of arriving inside a coloured box.
+     *
+     * `postSplashScreenTheme` hands the window straight back to Theme.NChat, so the splash is the
+     * only screen that ever uses this style and nothing about the running app changes.
+     -->
+    <style name="Theme.NChat.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/nc_window_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/nc_splash_logo</item>
+        <item name="postSplashScreenTheme">@style/Theme.NChat</item>
+    </style>
+
 </resources>

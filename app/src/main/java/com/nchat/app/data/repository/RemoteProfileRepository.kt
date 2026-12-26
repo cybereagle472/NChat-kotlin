@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import com.nchat.app.data.model.UserProfile
+import com.nchat.app.data.local.toSnapshot
+import com.nchat.app.data.local.toUserProfile
 import com.nchat.app.network.NChatApi
 import com.nchat.app.network.TokenStore
 import com.nchat.app.network.UserDto
@@ -31,11 +33,26 @@ import java.io.ByteArrayOutputStream
 class RemoteProfileRepository(
     private val api: NChatApi,
     private val tokens: TokenStore,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    /**
+     * What this phone last knew of the account's own profile — see
+     * [com.nchat.app.data.local.ProfileStore].
+     *
+     * Without it, every launch started the profile from the token identity alone: name, @handle
+     * and photo were there, the "About" text and the @handle cooldown were not, so the screen
+     * showed an empty bio and offered a name change the server refused with 429.
+     */
+    private val store: com.nchat.app.data.local.ProfileStore? = null
 ) : ProfileRepository {
 
-    private val _profile = MutableStateFlow(
-        UserProfile(
+    private val _profile = MutableStateFlow(keptProfile())
+
+    /**
+     * The best profile available before the server has said anything: the identity the token
+     * store kept, with the last confirmed snapshot filling in what the token does not hold.
+     */
+    private fun keptProfile(): UserProfile {
+        val fromToken = UserProfile(
             fullName = tokens.fullName.orEmpty(),
             handle = tokens.username?.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty(),
             about = "",
@@ -46,7 +63,17 @@ class RemoteProfileRepository(
             // on the very first frame after a cold start instead of waiting for the network.
             avatarUrl = tokens.avatarUrl
         )
-    )
+        val owner = tokens.userId?.takeIf { it.isNotBlank() } ?: return fromToken
+        val kept = runCatching { store?.load(owner) }.getOrNull() ?: return fromToken
+        val snapshot = kept.toUserProfile()
+        return snapshot.copy(
+            // The token identity is written by every sign-in and every confirmed profile, so it
+            // is the fresher of the two where it has an answer at all.
+            fullName = fromToken.fullName.ifBlank { snapshot.fullName },
+            handle = fromToken.handle.ifBlank { snapshot.handle },
+            avatarUrl = fromToken.avatarUrl ?: snapshot.avatarUrl
+        )
+    }
     override val profile: StateFlow<UserProfile> = _profile.asStateFlow()
 
     private val _avatar = MutableStateFlow<ImageBitmap?>(null)
@@ -239,5 +266,9 @@ class RemoteProfileRepository(
             username = remote.username,
             avatarUrl = remote.avatarUrl
         )
+        // Only the server's confirmed answer is kept: an optimistic edit that may still be
+        // refused must not come back at the next launch pretending to have worked.
+        val confirmed = _profile.value.toSnapshot()
+        scope.launch(Dispatchers.IO) { runCatching { store?.save(remote.id, confirmed) } }
     }
 }

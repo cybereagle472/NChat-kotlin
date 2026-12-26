@@ -18,16 +18,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -79,7 +74,6 @@ fun ProfileViewScreen(
     modifier: Modifier = Modifier
 ) {
     val extra = NcTheme.extra
-    var menuOpen by remember { mutableStateOf(false) }
     // Same device block list Settings ▸ Blocked Users shows. Keyed by id, so two contacts with
     // the same display name can never be confused — and blocking never deletes the friendship
     // or the conversation.
@@ -132,82 +126,9 @@ fun ProfileViewScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f)
                 )
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .clickable { menuOpen = true },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "More options",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false }
-                ) {
-                    // Unfriend sits beside Block: before 2026-11-23 no screen offered
-                    // it at all (the Friends list had no button and the confirm
-                    // dialog existed but nothing opened it).
-                    if (isFriend) DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "Unfriend",
-                                fontSize = 14.sp,
-                                color = extra.textPrimary
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.PersonRemove,
-                                contentDescription = null,
-                                tint = extra.textTertiary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            ServiceLocator.friendRepository.unfriend(id)
-                            NcToaster.show("$name unfriended")
-                            menuOpen = false
-                        }
-                    )
-                    // Groups have no 1:1 block; only real people do.
-                    if (id.isNotBlank()) DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (blocked) "Unblock user" else "Block user",
-                                fontSize = 14.sp,
-                                color = if (blocked) Color(0xFF22C55E) else extra.textPrimary
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Block,
-                                contentDescription = null,
-                                tint = if (blocked) Color(0xFF16A34A) else extra.textTertiary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            if (blocked) {
-                                ServiceLocator.friendRepository.unblock(id)
-                                NcToaster.show("$name unblocked — your chat is back")
-                            } else {
-                                ServiceLocator.friendRepository.block(
-                                    id = id,
-                                    name = name,
-                                    avatarUrl = imageUrl
-                                )
-                                NcToaster.show("$name blocked")
-                            }
-                            menuOpen = false
-                        }
-                    )
-                }
+                // The three-dot menu that used to sit here held Unfriend and Block. Both have
+                // moved to the chat's own menu, where the decision is actually made, so this
+                // screen keeps its back arrow, its title and nothing dead beside them.
             }
         }
 

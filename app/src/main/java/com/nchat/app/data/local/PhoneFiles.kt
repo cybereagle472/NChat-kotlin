@@ -15,7 +15,10 @@ import java.io.File
  *  - `voice-out`: voice messages recorded here and not sent yet;
  *  - `blocked`: who the account has blocked, by name;
  *  - `cache`: conversations and lists. They are sealed, and noise once the
- *    key is gone; they go all the same.
+ *    key is gone; they go all the same;
+ *  - `sync-state`: where each collection had got to. Sealed per account as
+ *    well, and listed here so a new account can never inherit an old one's
+ *    place in the stream.
  *
  * Not touched: a downloaded update, how the app is set up (sounds, the
  * wallpaper), and anything the user saved outside the app — a photo in the
@@ -24,7 +27,30 @@ import java.io.File
 internal object PhoneFiles {
 
     /** In the app's files directory. */
-    private val ACCOUNT_DIRECTORIES = listOf("voice-out", "blocked", "cache", "e2ee_resource_keys")
+    private val ACCOUNT_DIRECTORIES = listOf(
+        "voice-out",
+        "blocked",
+        "cache",
+        "e2ee_resource_keys",
+        // The previews kept of statuses messages answer: private pictures of somebody's day.
+        "status-previews",
+        // When each chat was read on this phone; going with the account means a new account
+        // never inherits badges somebody else had already attended to.
+        "read-marks",
+        // The last confirmed copy of the account's own profile: a name, an "About", a photo URL.
+        "own-profile",
+        // The faces of the people in the chats: sealed, per account, and no longer in the cache
+        // directory the system is free to empty.
+        "avatars",
+        // The call list: who called, when, for how long.
+        "call-history",
+        // Per-chat settings the server confirmed (the disappearing-messages timer per chat).
+        "chat-settings",
+        // Where each collection had got to, and how far a failing sync had climbed. Sealed per
+        // account, and meaningless — or worse, misleading — once the account is gone: a new
+        // account must never inherit a place in somebody else's stream.
+        "sync-state"
+    )
 
     /**
      * Removes all of it, as far as the phone lets it. True when nothing of

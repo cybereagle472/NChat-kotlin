@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+     * The window behind everything, in dark mode.
+     *
+     * There was no `values-night` at all, so the window was `#F5F3FF` — lavender — on a dark phone.
+     * That is the flash seen while the app starts and in any gap between the window edge and the
+     * first Compose frame. It is also what the splash screen paints on: on Android 12+ the system
+     * drawable and the splash background come from the same theme, so a dark phone now shows the
+     * same Obsidian black the app itself uses (NcPalette.Obsidian950) rather than a bright band.
+     *
+     * Kept in step with `NcPalette.Obsidian950` by SplashScreenContractTest.
+     -->
+    <color name="nc_window_background">#070514</color>
+</resources>

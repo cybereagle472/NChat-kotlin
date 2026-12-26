@@ -133,6 +133,12 @@ android {
 
 dependencies {
     implementation 'androidx.core:core-ktx:1.12.0'
+    /*
+     * Android's own SplashScreen API. On API 31+ this is the platform's; below that the library
+     * draws the identical thing, which is what lets one configuration serve minSdk 24 upwards
+     * instead of a hand-rolled launch activity.
+     */
+    implementation 'androidx.core:core-splashscreen:1.0.1'
     implementation 'androidx.activity:activity-compose:1.8.2'
 
     implementation platform('androidx.compose:compose-bom:2024.02.00')

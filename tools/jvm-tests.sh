@@ -41,7 +41,9 @@ ALL_TESTS=(E2eeProtocolTest SecurityCodeTest E2eeAttachmentTest SealedMediaTest 
 # Paths below com/nchat/app, main and test.
 APP_MAIN=(
   data/model/Models.kt data/model/MessageDelivery.kt
-  data/local/LocalFiles.kt data/local/MessageStore.kt data/local/OutboxStore.kt
+  data/local/LocalFiles.kt data/local/MessageStore.kt data/local/OutboxStore.kt data/local/StatusPreviewStore.kt
+  data/local/ReadMarkStore.kt data/local/ProfileStore.kt data/local/AvatarStore.kt
+  data/local/CallHistoryStore.kt data/local/ChatSettingsStore.kt
   data/local/ChatListCache.kt data/local/GroupListCache.kt data/local/FriendGraphCache.kt
   data/local/DraftStore.kt data/local/StarredStore.kt data/local/PinnedMessageStore.kt data/local/ArchivedStore.kt
   data/local/PhoneFiles.kt data/local/LocalState.kt data/repository/RestoreOffer.kt
@@ -50,10 +52,16 @@ APP_MAIN=(
   feature/chats/ConversationTimeline.kt feature/chats/RestoreText.kt
   feature/settings/BackupText.kt feature/settings/LogOutText.kt
   core/util/CacheBudget.kt core/util/StatusMediaSeed.kt core/util/StatusHandoffPolicy.kt core/util/KeySyncCoordinator.kt
-  core/util/StatusViewerState.kt
+  core/util/StatusViewerState.kt core/util/GestureTuning.kt core/util/StatusReplyPreview.kt
+  core/util/StatusReactions.kt core/util/FilterBarVisibility.kt core/util/ScrollToLatest.kt
+  core/util/ReadMarks.kt core/util/CallHistoryPolicy.kt
+  core/util/SyncPolicy.kt core/util/SyncMerge.kt data/local/SyncStateStore.kt
 )
 APP_TESTS=(
   data/local/LocalStoresTest data/local/MessageStoreTest data/local/OutboxStoreTest
+  data/local/ReadMarkStoreTest data/local/ProfileStoreTest data/local/AvatarStoreTest
+  data/local/CallHistoryStoreTest data/local/ChatSettingsStoreTest
+  data/local/StatusPreviewStoreTest
   data/local/PhoneFilesTest data/repository/RestoreOfferTest data/repository/AccountOnPhoneTest
   feature/chats/EncryptionMarksTest feature/chats/ChatPreviewTest core/util/VideoPlanTest
   feature/chats/ConversationTimelineTest
@@ -63,9 +71,14 @@ APP_TESTS=(
   contract/StorageWipeContractTest contract/StatusScaleContractTest
   contract/StatusStreamContractTest contract/StatusMasterContractTest
   contract/StatusChunkedContractTest contract/OfflineCacheContractTest
-  contract/StatusFixesContractTest
+  contract/StatusFixesContractTest contract/ProfilePhoneContractTest
+  contract/ChatMenuActionsContractTest contract/SplashScreenContractTest
   core/util/CacheBudgetTest core/util/StatusMediaSeedTest core/util/StatusHandoffPolicyTest core/util/KeySyncCoordinatorTest
   core/util/StatusReliabilityUnitTest
+  core/util/GestureTuningTest core/util/StatusReplyPreviewTest core/util/StatusReactionsTest
+  core/util/StatusPlaybackTest core/util/FilterBarVisibilityTest core/util/ScrollToLatestTest
+  core/util/ReadMarksTest core/util/SyncPolicyTest core/util/SyncMergeTest
+  data/local/SyncStateStoreTest contract/Phase5FoundationContractTest
 )
 
 mkdir -p "$TOOLS"

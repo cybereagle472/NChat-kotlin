@@ -44,6 +44,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nchat.app.core.designsystem.NcBackdrop
 import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.navigation.HomeTab
+import com.nchat.app.core.util.statusMessageTypeFor
 import com.nchat.app.core.navigation.NcNavigator
 import com.nchat.app.core.navigation.NcScreen
 import com.nchat.app.data.ServiceLocator
@@ -88,7 +89,11 @@ private fun ReconnectPill(label: String, modifier: Modifier = Modifier) {
 fun HomeScreen(
     navigator: NcNavigator,
     onOpenChat: (Chat) -> Unit,
-    /** Replying to a status: opens that person's chat with the update quoted. */
+    /**
+     * Opens that person's chat with a status quoted above the composer. The viewer's own
+     * composer now sends in place, so this route no longer carries status replies; it is kept
+     * for a conversation opened with a quote already attached.
+     */
     onReplyToStatus: (Chat, StatusQuote) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -243,6 +248,14 @@ fun HomeScreen(
     var profileTarget by remember { mutableStateOf<ProfileTarget?>(null) }
     BackHandler(enabled = profileTarget != null) { profileTarget = null }
     val chatsListState = rememberLazyListState()
+    // Survives a tab switch, a rotation and a process restart, like the search text does. The
+    // name travels rather than the enum: a String is what a bundle is certain to carry back.
+    var chatFilterName by androidx.compose.runtime.saveable.rememberSaveable {
+        androidx.compose.runtime.mutableStateOf(com.nchat.app.feature.chats.ChatFilter.All.name)
+    }
+    val chatFilter = com.nchat.app.feature.chats.ChatFilter.entries
+        .firstOrNull { it.name == chatFilterName }
+        ?: com.nchat.app.feature.chats.ChatFilter.All
     val statusListState = rememberLazyListState()
     val groupsListState = rememberLazyListState()
     val discoverListState = rememberLazyListState()
@@ -266,7 +279,11 @@ fun HomeScreen(
                         listState = chatsListState,
                         onOpenChat = onOpenChat,
                         onOpenSettings = onOpenSettings,
-                        onNewChat = { navigator.selectTab(HomeTab.Discover) }
+                        onNewChat = { navigator.selectTab(HomeTab.Discover) },
+                        // Kept above the tab switch: leaving Chats for Status and coming back
+                        // must not quietly put the list back on "All".
+                        filter = chatFilter,
+                        onFilterChange = { chatFilterName = it.name }
                     )
 
                     HomeTab.Status -> StatusScreen(
@@ -293,21 +310,35 @@ fun HomeScreen(
                         onMarkViewed = { id -> ServiceLocator.statusRepository.markViewed(id) },
                         onRefresh = { ServiceLocator.statusRepository.refresh() },
                         onViewingChange = { statusViewerOpen = it },
-                        onReplyToAuthor = { status ->
-                            // A status reply is a normal direct message with the update
-                            // quoted above the composer — WhatsApp's status reply.
+                        // A reply written inside the viewer goes out from there: an ordinary
+                        // direct message to the author, quoting the update by id, through the
+                        // same encrypted pipeline as any other message. Nothing here opens a
+                        // screen or builds a second messaging path — the chat row simply gains
+                        // a message, and the viewer never leaves the story.
+                        onSendStatusReply = { status, text ->
                             val chat = ServiceLocator.chatRepository.openChat(
                                 personId = status.authorId,
                                 title = status.authorName,
                                 isOnline = false
                             )
-                            onReplyToStatus(
-                                chat,
-                                StatusQuote(
-                                    statusId = status.id,
-                                    type = status.contentType,
-                                    authorName = status.authorName
-                                )
+                            ServiceLocator.chatRepository.sendMessage(
+                                chatId = chat.id,
+                                text = text,
+                                statusRef = status.id,
+                                statusType = statusMessageTypeFor(status.contentType)
+                            )
+                        },
+                        onReactToStatus = { status, emoji ->
+                            val chat = ServiceLocator.chatRepository.openChat(
+                                personId = status.authorId,
+                                title = status.authorName,
+                                isOnline = false
+                            )
+                            ServiceLocator.chatRepository.sendMessage(
+                                chatId = chat.id,
+                                text = emoji,
+                                statusRef = status.id,
+                                statusType = statusMessageTypeFor(status.contentType)
                             )
                         },
                         pendingStatusId = pendingStatusId,
