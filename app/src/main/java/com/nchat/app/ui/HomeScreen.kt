@@ -240,6 +240,14 @@ fun HomeScreen(
     var profileTarget by remember { mutableStateOf<ProfileTarget?>(null) }
     BackHandler(enabled = profileTarget != null) { profileTarget = null }
     val chatsListState = rememberLazyListState()
+    // Survives a tab switch, a rotation and a process restart, like the search text does. The
+    // name travels rather than the enum: a String is what a bundle is certain to carry back.
+    var chatFilterName by androidx.compose.runtime.saveable.rememberSaveable {
+        androidx.compose.runtime.mutableStateOf(com.nchat.app.feature.chats.ChatFilter.All.name)
+    }
+    val chatFilter = com.nchat.app.feature.chats.ChatFilter.entries
+        .firstOrNull { it.name == chatFilterName }
+        ?: com.nchat.app.feature.chats.ChatFilter.All
     val statusListState = rememberLazyListState()
     val groupsListState = rememberLazyListState()
     val discoverListState = rememberLazyListState()
@@ -263,7 +271,11 @@ fun HomeScreen(
                         listState = chatsListState,
                         onOpenChat = onOpenChat,
                         onOpenSettings = onOpenSettings,
-                        onNewChat = { navigator.selectTab(HomeTab.Discover) }
+                        onNewChat = { navigator.selectTab(HomeTab.Discover) },
+                        // Kept above the tab switch: leaving Chats for Status and coming back
+                        // must not quietly put the list back on "All".
+                        filter = chatFilter,
+                        onFilterChange = { chatFilterName = it.name }
                     )
 
                     HomeTab.Status -> StatusScreen(

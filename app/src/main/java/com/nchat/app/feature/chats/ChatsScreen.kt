@@ -1,9 +1,14 @@
 package com.nchat.app.feature.chats
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -65,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -76,6 +82,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nchat.app.core.util.FilterBarState
+import com.nchat.app.core.util.ScrollAnchor
+import com.nchat.app.core.util.filterBarAfterScroll
+import com.nchat.app.core.util.filterBarGestureEnded
+import com.nchat.app.core.util.filterBarRevealed
+import com.nchat.app.core.util.scrollDeltaPx
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
@@ -104,6 +117,9 @@ fun ChatsScreen(
     onOpenChat: (Chat) -> Unit,
     onOpenSettings: () -> Unit,
     onNewChat: () -> Unit,
+    /** Which filter is showing — hoisted, so switching tabs and coming back keeps it. */
+    filter: ChatFilter = ChatFilter.All,
+    onFilterChange: (ChatFilter) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -119,7 +135,6 @@ fun ChatsScreen(
     val drafts by ServiceLocator.drafts.drafts.collectAsStateWithLifecycle()
     // Archive is device-side (`ArchivedStore`): the worker has no column for it.
     val archivedIds by ServiceLocator.archived.ids.collectAsStateWithLifecycle()
-    var filter by remember { mutableStateOf(ChatFilter.All) }
     var archiveOpen by remember { mutableStateOf(false) }
 
     val archivedChats = remember(state.chats, archivedIds) {
@@ -142,8 +157,74 @@ fun ChatsScreen(
             }
         )
 
-        ChatFilterRow(filter = filter, onFilter = { filter = it })
+        /*
+         * The All / Unread row rides *over* the list instead of pushing it down: the list keeps a
+         * permanent band of top padding, so sliding the row away moves no row and leaves no hole.
+         *
+         * When it goes, and when it comes back, is decided by FilterBarVisibility — hysteresis on
+         * the list's own scroll position, not on a nested-scroll delta whose sign cannot be checked
+         * without a device. Because the position is read here rather than inside the scroll
+         * dispatch, a fling counts, and the state is never a frame behind the list.
+         */
+        var barState by remember { mutableStateOf(FilterBarState()) }
 
+        /*
+         * How tall the row actually is.
+         *
+         * It used to be assumed: 56.dp, hardcoded for the slide distance *and* for the list's top
+         * padding, while the row lays itself out from its own padding and text. At the default font
+         * size that left a gap above the first chat; at an accessibility font size the row is
+         * taller than 56 dp, so "hidden" left a sliver of pill on screen. The row measures itself
+         * (onSizeChanged) and that measurement is the one number used everywhere. Until the first
+         * layout there is a seed close to the real height, so the list does not jump later.
+         */
+        var rowHeightPx by remember { mutableIntStateOf(0) }
+        val density = LocalDensity.current
+        val rowHeight = if (rowHeightPx > 0) with(density) { rowHeightPx.toDp() } else FILTER_ROW_SEED_HEIGHT
+
+        // One animation drives both the slide and the fade: two independent tweens could be
+        // restarted a few frames apart and read as a stutter. A flip re-targets this single value,
+        // which simply turns around from wherever it is.
+        val hiddenProgress by animateFloatAsState(
+            targetValue = if (barState.hidden) 1f else 0f,
+            animationSpec = tween(180),
+            label = "chatFilterBarProgress"
+        )
+
+        /*
+         * Direction comes from the list position, and only while the list is actually moving: a
+         * message arriving at the top shifts every index without anybody scrolling, and that must
+         * not count as travel.
+         */
+        LaunchedEffect(listState) {
+            var anchor = ScrollAnchor(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            snapshotFlow {
+                Triple(
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                    listState.isScrollInProgress
+                )
+            }
+                .distinctUntilChanged()
+                .collect { (index, offset, scrolling) ->
+                    val next = ScrollAnchor(index, offset)
+                    val delta = scrollDeltaPx(anchor, next)
+                    val atTop = index == 0 && offset == 0
+                    val moved = filterBarAfterScroll(barState, delta, atTop)
+                    barState = if (scrolling) moved else filterBarGestureEnded(moved)
+                    anchor = next
+                }
+        }
+
+        // A new filter or a new search brings the row back at once; nothing else restarts this.
+        LaunchedEffect(filter, state.query) { barState = filterBarRevealed(barState) }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                // The row slides up out of sight; clipping keeps it from drawing over the header.
+                .clipToBounds()
+        ) {
         // Keep the archive entry visible even when every conversation is archived.
         // Otherwise the list's empty state hides the only route back to those chats.
         if (visibleChats.isEmpty() && archivedChats.isEmpty()) {
@@ -163,13 +244,22 @@ fun ChatsScreen(
                     filter == ChatFilter.Unread -> "You are all caught up"
                     else -> "Start a conversation with your friends"
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = rowHeight)
             )
         } else {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(NcSpace.md)
+                contentPadding = PaddingValues(
+                    start = NcSpace.md,
+                    end = NcSpace.md,
+                    bottom = NcSpace.md,
+                    // Room for the row above, whether or not it is currently in sight — measured,
+                    // so it is the same band the row itself occupies at any font size.
+                    top = NcSpace.md + rowHeight
+                )
             ) {
                 if (archivedChats.isNotEmpty()) {
                     item(key = "archived", contentType = "archived") {
@@ -225,6 +315,27 @@ fun ChatsScreen(
                 }
             }
         }
+            ChatFilterRow(
+                filter = filter,
+                onFilter = onFilterChange,
+                /*
+                 * While the row is out of sight it must not eat a gesture: pads that are not there
+                 * cannot be tapped, and a drag that begins where they used to be belongs to the
+                 * list underneath.
+                 */
+                enabled = hiddenProgress < 0.5f,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .onSizeChanged { size ->
+                        if (size.height > 0 && size.height != rowHeightPx) rowHeightPx = size.height
+                    }
+                    .graphicsLayer {
+                        // Exactly its own height, so it is gone rather than mostly gone.
+                        translationY = -rowHeight.toPx() * hiddenProgress
+                        alpha = 1f - hiddenProgress
+                    }
+            )
+        }
     }
 
     if (archiveOpen) {
@@ -273,17 +384,31 @@ fun ChatsScreen(
     }
 }
 
+/**
+ * The row's height before it has been measured, close to what its padding and 12 sp text come to.
+ *
+ * Only the first frame can use it: [onSizeChanged] replaces it with the real height, which is what
+ * the slide distance and the list's top padding are taken from.
+ */
+private val FILTER_ROW_SEED_HEIGHT = 52.dp
+
 /** All / Unread — the two filters the Chats tab can honestly offer (groups live in their own tab). */
-private enum class ChatFilter(val label: String) {
+enum class ChatFilter(val label: String) {
     All("All"),
     Unread("Unread")
 }
 
 @Composable
-private fun ChatFilterRow(filter: ChatFilter, onFilter: (ChatFilter) -> Unit) {
+private fun ChatFilterRow(
+    filter: ChatFilter,
+    onFilter: (ChatFilter) -> Unit,
+    /** False while the row is sliding out: a control that is not there must not be tappable. */
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
     val extra = NcTheme.extra
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             // The row used to sit flush against the header's shadow, which made the pills read as
             // part of the header rather than as a control of their own.
@@ -296,18 +421,24 @@ private fun ChatFilterRow(filter: ChatFilter, onFilter: (ChatFilter) -> Unit) {
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
+                    /*
+                     * An unselected pill was hardcoded white, which is right in light mode and a
+                     * bright strip in dark mode — the other half of what "the row flickers" looked
+                     * like. Both states now come from the theme's own surfaces: the brand gradient
+                     * for the choice, the row surface and rim for the alternative.
+                     */
                     .background(
                         if (selected) {
                             Brush.linearGradient(extra.brandGradient)
                         } else {
-                            Brush.linearGradient(listOf(Color.White, Color.White))
+                            Brush.linearGradient(listOf(extra.rowFill, extra.rowFill))
                         }
                     )
                     .then(
                         if (selected) Modifier.shadow(6.dp, RoundedCornerShape(50))
-                        else Modifier.border(1.dp, Color(0x14000000), RoundedCornerShape(50))
+                        else Modifier.border(1.dp, extra.rowBorder, RoundedCornerShape(50))
                     )
-                    .clickable { onFilter(entry) }
+                    .clickable(enabled = enabled) { onFilter(entry) }
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Text(
