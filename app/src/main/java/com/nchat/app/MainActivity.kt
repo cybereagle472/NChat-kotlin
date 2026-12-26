@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +38,18 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        /*
+         * The launch screen, installed before anything else — the API requires it before
+         * super.onCreate(), and on Android 12+ the system has already painted the window by then.
+         *
+         * There is deliberately no setKeepOnScreenCondition: the splash leaves when the app draws
+         * its first frame, so nothing is delayed and no timer exists to leave behind. The theme
+         * handed back at that moment is the application's own Theme.NChat (postSplashScreenTheme),
+         * which is why nothing below this line changes: ServiceLocator, time format, background
+         * sync, the notification permission, the chat target and the composition all run exactly
+         * as they did before, just behind a branded window instead of a blank one.
+         */
+        installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // Composition root: the backend address comes from BuildConfig (see nchat.properties),
