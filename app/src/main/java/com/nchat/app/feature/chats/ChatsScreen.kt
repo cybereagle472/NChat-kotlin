@@ -5,15 +5,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
@@ -52,6 +48,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -61,8 +58,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,11 +70,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.widthIn
@@ -82,18 +84,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.nchat.app.core.util.FilterBarState
-import com.nchat.app.core.util.ScrollAnchor
-import com.nchat.app.core.util.filterBarAfterScroll
-import com.nchat.app.core.util.filterBarGestureEnded
-import com.nchat.app.core.util.filterBarRevealed
-import com.nchat.app.core.util.scrollDeltaPx
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nchat.app.core.designsystem.NcAvatar
+import com.nchat.app.core.util.ChatRowSwipe
+import com.nchat.app.core.util.DragAxis
+import com.nchat.app.core.util.FilterBarState
+import com.nchat.app.core.util.ScrollAnchor
+import com.nchat.app.core.util.filterBarAfterScroll
+import com.nchat.app.core.util.filterBarGestureEnded
+import com.nchat.app.core.util.filterBarRevealed
+import com.nchat.app.core.util.scrollDeltaPx
+import com.nchat.app.core.util.chatRowOffsetFor
+import com.nchat.app.core.util.chatRowSwipeOnRelease
+import com.nchat.app.core.util.dragAxisAfterMove
 import com.nchat.app.core.designsystem.NcGlassEmptyState
 import com.nchat.app.core.designsystem.NcGlassRow
 import com.nchat.app.core.designsystem.NcSize
@@ -493,10 +500,17 @@ private fun ArchivedRow(count: Int, onOpen: () -> Unit) {
 /**
  * A chat row that answers to a swipe.
  *
- * Right reveals **Archive**, left reveals **Mark read** — one axis, claimed only after a
- * horizontal drag, so tapping and scrolling are untouched. The action fires on release past 72 dp
+ * Right reveals **Archive**, left reveals **Mark read**. The action fires on release past 88 dp
  * and the row springs back; the list itself decides what happens next (the archived row simply
  * disappears, which reads exactly like WhatsApp's row flying away).
+ *
+ * The axis is decided once, at the start of the gesture, instead of being claimed by the first
+ * few pixels of sideways movement: `draggable(orientation = Horizontal)` used to take the gesture
+ * away from the list no matter how vertical the flick was, which is how scrolling the chat list
+ * could archive a conversation. Now the swipe has to earn the row — sideways past 18 dp *and*
+ * clearly more sideways than vertical — while anything vertical, or still ambiguous, is handed
+ * untouched to the [LazyColumn]. The decision itself lives in
+ * [com.nchat.app.core.util.dragAxisAfterMove] so it can be tested without a phone.
  */
 @Composable
 private fun SwipeableChatRow(
@@ -512,8 +526,10 @@ private fun SwipeableChatRow(
     val anim = remember(chat.id) { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val threshold = with(density) { 72.dp.toPx() }
+    val threshold = with(density) { 88.dp.toPx() }
     val ceiling = with(density) { 120.dp.toPx() }
+    val horizontalSlop = with(density) { 18.dp.toPx() }
+    val verticalSlop = with(density) { 8.dp.toPx() }
     // Sync anim value to offset when not animating
     val displayOffset = if (anim.isRunning) anim.value else offset
 
@@ -541,25 +557,53 @@ private fun SwipeableChatRow(
         Box(
             modifier = Modifier
                 .offset { IntOffset(displayOffset.roundToInt(), 0) }
-                .draggable(
-                    orientation = Orientation.Horizontal,
-                    state = rememberDraggableState { delta ->
-                        // Direct float update, no coroutine per frame
-                        offset = (offset + delta).coerceIn(-ceiling, ceiling)
-                    },
-                    onDragStopped = {
-                        when {
-                            offset >= threshold -> onArchive()
-                            offset <= -threshold -> onToggleRead()
+                .pointerInput(chat.id) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var axis = DragAxis.Pending
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var released = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                released = true
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (axis == DragAxis.Pending) {
+                                axis = dragAxisAfterMove(
+                                    totalDx, totalDy, horizontalSlop, verticalSlop
+                                )
+                                // The list's scroll wins a vertical or ambiguous drag; stop
+                                // tracking it so the row never moves under the finger.
+                                if (axis == DragAxis.Vertical) break
+                            }
+                            if (axis == DragAxis.Horizontal) {
+                                offset = chatRowOffsetFor(offset, delta.x, ceiling)
+                                change.consume()
+                            }
                         }
-                        // Single smooth spring-back, not per-delta launch
-                        scope.launch {
-                            anim.snapTo(offset)
-                            anim.animateTo(0f, tween(180))
-                            offset = 0f
+                        if (axis == DragAxis.Horizontal) {
+                            if (released) {
+                                when (chatRowSwipeOnRelease(offset, threshold)) {
+                                    ChatRowSwipe.Archive -> onArchive()
+                                    ChatRowSwipe.ToggleRead -> onToggleRead()
+                                    ChatRowSwipe.None -> Unit
+                                }
+                            }
+                            // Single smooth spring-back, not per-delta launch
+                            scope.launch {
+                                anim.snapTo(offset)
+                                anim.animateTo(0f, tween(180))
+                                offset = 0f
+                            }
                         }
                     }
-                )
+                }
         ) {
             content()
         }
@@ -1019,24 +1063,39 @@ private fun DeliveryFailed() {
 @Composable
 private fun DeliveryTick(state: DeliveryState?) {
     if (state == null) return
-    val icon = when (state) {
-        DeliveryState.Sending -> Icons.Rounded.Schedule
-        DeliveryState.Sent -> Icons.Rounded.Check
-        DeliveryState.Delivered -> Icons.Rounded.DoneAll
-        DeliveryState.Read -> Icons.Rounded.DoneAll
+    // The list carries NChat's star mark, same as the bubble: a clock while
+    // sending, one star = sent, two = delivered, two green = seen.
+    val seen = state == DeliveryState.Read
+    val doubleMark = state == DeliveryState.Delivered || seen
+    val tint = if (seen) NcTheme.extra.readTick else NcTheme.extra.textMuted
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+        Icon(
+            imageVector = if (state == DeliveryState.Sending) {
+                Icons.Rounded.Schedule
+            } else {
+                Icons.Rounded.Star
+            },
+            contentDescription = when {
+                seen -> "Read"
+                state == DeliveryState.Sending -> "Sending"
+                doubleMark -> "Delivered"
+                else -> "Sent"
+            },
+            tint = tint,
+            modifier = Modifier.size(14.dp)
+        )
+        if (doubleMark) {
+            Icon(
+                imageVector = Icons.Rounded.Star,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(14.dp)
+            )
+        }
     }
-    val description = when (state) {
-        DeliveryState.Sending -> "Sending"
-        DeliveryState.Sent -> "Sent"
-        DeliveryState.Delivered -> "Delivered"
-        DeliveryState.Read -> "Read"
-    }
-    Icon(
-        imageVector = icon,
-        contentDescription = description,
-        tint = if (state == DeliveryState.Read) NcTheme.extra.readTick else NcTheme.extra.textMuted,
-        modifier = Modifier.size(14.dp)
-    )
 }
 
 @Composable

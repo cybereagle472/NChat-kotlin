@@ -276,12 +276,29 @@ class StatusMasterContractTest {
 
     @Test fun storageAndVersionBumpRule() {
         val v = read("version.json")
-        assertTrue("version 1.0.116 raised on owner's word", v.contains("1.0.116") && v.contains("124"))
+        assertTrue("version 1.0.117 raised on owner's word", v.contains("1.0.117") && v.contains("125"))
         val gradle = read("app/build.gradle")
-        assertTrue("versionCode 124 in build.gradle", gradle.contains("versionCode 124"))
-        assertTrue("versionName 1.0.116 in build.gradle", gradle.contains("versionName \"1.0.116\""))
-        assertTrue("version.json and build.gradle agree", v.contains("124") && gradle.contains("124"))
+        assertTrue("versionCode 125 in build.gradle", gradle.contains("versionCode 125"))
+        assertTrue("versionName 1.0.117 in build.gradle", gradle.contains("versionName \"1.0.117\""))
+        assertTrue("version.json and build.gradle agree", v.contains("125") && gradle.contains("125"))
         val report = read("app/src/main/java/com/nchat/app/data/local/StorageReport.kt")
         assertTrue("storage scan lists files", report.contains("scan(") && report.contains("format("))
+    }
+
+    @Test fun statusKeyDistributionTracksFailuresAndUsesThreadSafeMaps() {
+        val repo = read("app/src/main/java/com/nchat/app/data/repository/StatusRepository.kt")
+        val keys = read("app/src/main/java/com/nchat/app/network/E2eeResourceKeys.kt")
+
+        assertTrue("sealForRecipientsWithFailures records failed peers", keys.contains("sealForRecipientsWithFailures") && keys.contains("failed.add(peerId)"))
+        assertTrue("distributeStatusKey returns undelivered recipients", keys.contains("distributeStatusKey(statusId: String, key: ByteArray, recipientIds: List<String>): Set<String>"))
+        assertTrue("keyRetryPending uses ConcurrentHashMap key set", repo.contains("keyRetryPending = java.util.concurrent.ConcurrentHashMap.newKeySet"))
+        assertTrue("keyRetryCounts uses ConcurrentHashMap", repo.contains("keyRetryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()"))
+        assertTrue("pendingStatusKeys uses ConcurrentHashMap and computeIfAbsent",
+            repo.contains("pendingStatusKeys = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()") &&
+                repo.contains("pendingStatusKeys.computeIfAbsent(cid)"))
+        assertTrue("pendingKeyDistributions retries on reconnect and refresh",
+            repo.contains("retryPendingKeyDistributions(it)") && repo.contains("retryPendingKeyDistributions(accountId)"))
+        assertTrue("pendingKeyDistributions cleared on account switch and delete",
+            repo.contains("pendingKeyDistributions.clear()") && repo.contains("pendingKeyDistributions.remove(deletedId)"))
     }
 }

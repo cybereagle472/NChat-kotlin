@@ -2012,4 +2012,24 @@ class E2eeClientTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun sealDiagIsPeerScopedAndClearedOnReset() {
+        SealDiag.clearAll()
+        SealDiag.record("peer-a", "this phone's own keys are not ready")
+        SealDiag.record("peer-b", "this friend's account has no key bundle on the server")
+
+        assertEquals("this phone's own keys are not ready", SealDiag.take("peer-a"))
+        assertNull(SealDiag.peek("peer-a"))
+        assertEquals("this friend's account has no key bundle on the server", SealDiag.peek("peer-b"))
+
+        SealDiag.clear("peer-b")
+        assertNull(SealDiag.peek("peer-b"))
+
+        SealDiag.record("peer-c", "reason-c")
+        SealDiag.record("peer-d", "reason-d")
+        SealDiag.clearAll()
+        assertNull(SealDiag.peek("peer-c"))
+        assertNull(SealDiag.peek("peer-d"))
+    }
 }

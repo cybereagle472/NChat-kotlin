@@ -326,8 +326,8 @@ class CallStartupSafetyTest {
         assertTrue("history cannot be mistaken for arrivals", screen.contains("CLOCK_GRACE_MS"))
         // The whoosh belongs to the server accepting the message, not to the finger.
         assertTrue(
-            "sent sound follows the delivery state",
-            screen.contains("previous[message.id] == DeliveryState.Sending")
+            "sent sound follows the delivery state, keyed by the id that survives the swap",
+            screen.contains("previous[identity(message)] == DeliveryState.Sending")
         )
         assertFalse(
             "and no longer fires on the tap",

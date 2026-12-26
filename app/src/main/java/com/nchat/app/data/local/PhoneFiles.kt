@@ -24,7 +24,26 @@ import java.io.File
 internal object PhoneFiles {
 
     /** In the app's files directory. */
-    private val ACCOUNT_DIRECTORIES = listOf("voice-out", "blocked", "cache")
+    private val ACCOUNT_DIRECTORIES = listOf(
+        "voice-out",
+        "blocked",
+        "cache",
+        "e2ee_resource_keys",
+        // The previews kept of statuses messages answer: private pictures of somebody's day.
+        "status-previews",
+        // When each chat was read on this phone; going with the account means a new account
+        // never inherits badges somebody else had already attended to.
+        "read-marks",
+        // The last confirmed copy of the account's own profile: a name, an "About", a photo URL.
+        "own-profile",
+        // The faces of the people in the chats: sealed, per account, and no longer in the cache
+        // directory the system is free to empty.
+        "avatars",
+        // The call list: who called, when, for how long.
+        "call-history",
+        // Per-chat settings the server confirmed (the disappearing-messages timer per chat).
+        "chat-settings"
+    )
 
     /**
      * Removes all of it, as far as the phone lets it. True when nothing of

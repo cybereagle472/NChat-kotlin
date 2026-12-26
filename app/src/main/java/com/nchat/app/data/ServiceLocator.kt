@@ -206,11 +206,15 @@ object ServiceLocator {
      * now requires (see [MediaImages]).
      */
     val images: ImageLoader by lazy {
+        // The sealed avatar store is what makes display pictures survive a restart, and what
+        // makes them belong to one account — see AvatarCache and AvatarStore.
+        AvatarCache.install(avatars, { tokens.userId }, appScope)
         MediaImages.loader(
             context = requireContext(),
             rootUrl = serverUrl,
             accessToken = { tokens.accessToken },
-            renewSession = { apiClient.renewAccessToken() }
+            renewSession = { apiClient.renewAccessToken() },
+            keptAvatar = { url -> AvatarCache.read(url) }
         )
     }
 
@@ -356,6 +360,54 @@ object ServiceLocator {
 
     /** One pinned message per conversation, shown as the banner under the header. */
     val pinned: PinnedMessageStore by lazy { PinnedMessageStore(requireContext(), localSeal) }
+
+    /**
+     * What this phone keeps of the statuses messages answer: the words, or a bounded thumbnail.
+     *
+     * Sealed for the account, and gone with it — the quote card is the only reader, and it reads
+     * this only when the live update is no longer there to read.
+     */
+    val statusPreviews: com.nchat.app.data.local.StatusPreviewStore by lazy {
+        com.nchat.app.data.local.StatusPreviewStore(requireContext(), localSeal)
+    }
+
+    /**
+     * Which chats this phone has read, so a badge does not come back after a restart.
+     *
+     * Sealed for the account and erased with it; it can only take attention away, never add it.
+     */
+    val readMarks: com.nchat.app.data.local.ReadMarkStore by lazy {
+        com.nchat.app.data.local.ReadMarkStore(requireContext(), localSeal)
+    }
+
+    /**
+     * The account's own profile as this phone last saw it confirmed, so Edit profile has an
+     * "About" and a live @handle cooldown before the network answers.
+     */
+    val ownProfile: com.nchat.app.data.local.ProfileStore by lazy {
+        com.nchat.app.data.local.ProfileStore(requireContext(), localSeal)
+    }
+
+    /**
+     * Display pictures, sealed for the account and kept across restarts — see
+     * [com.nchat.app.data.local.AvatarStore] and [AvatarCache].
+     */
+    val avatars: com.nchat.app.data.local.AvatarStore by lazy {
+        com.nchat.app.data.local.AvatarStore(requireContext(), localSeal)
+    }
+
+    /** The call list as this phone last saw it, so Calls is not empty on every launch. */
+    val callHistory: com.nchat.app.data.local.CallHistoryStore by lazy {
+        com.nchat.app.data.local.CallHistoryStore(requireContext(), localSeal)
+    }
+
+    /**
+     * Per-chat settings the server confirmed — today the disappearing-messages timer — so a chat
+     * is not drawn as "Off" while the answer is on its way, or after a restart offline.
+     */
+    val chatSettings: com.nchat.app.data.local.ChatSettingsStore by lazy {
+        com.nchat.app.data.local.ChatSettingsStore(requireContext(), localSeal)
+    }
 
     /** System notifications: per-chat channels, MessagingStyle, inline reply. */
     val notifications: NcNotifications by lazy {
@@ -646,18 +698,28 @@ object ServiceLocator {
             // does a message that was still waiting to be sent: it goes out once its account
             // is back.
             reopenLocalState = {
+                resetKeySyncState()
+                com.nchat.app.network.E2eeResourceKeys.clearMemory()
                 local.reopen()
                 notifications.cancelAll()
             },
             // "Log out and erase", and a phone that starts anew for an account: nothing of
             // whoever was here before stays, sealed or in the open — including sealed media indices.
             eraseLocalState = {
+                resetKeySyncState()
+                com.nchat.app.network.E2eeResourceKeys.clearMemory()
                 val gone = runCatching { local.erase() }.getOrDefault(false)
                 if (!gone) CrashLog.note("erase", IllegalStateException("not everything of the account could be removed"))
                 // Phase 6 — per-owner sealed purge: media-index + cache-index + orphan files.
                 runCatching {
                     val currentOwner = tokens.userId
                     if (!currentOwner.isNullOrBlank()) {
+                        runCatching { statusPreviews.clear(currentOwner) }
+                        runCatching { readMarks.clear(currentOwner) }
+                        runCatching { ownProfile.clear(currentOwner) }
+                        runCatching { avatars.clear(currentOwner) }
+                        runCatching { callHistory.clear(currentOwner) }
+                        runCatching { chatSettings.clear(currentOwner) }
                         runCatching { mediaDatabase.clearOwner(currentOwner) }
                         runCatching { cacheIndex.clearOwner(currentOwner) }
                         // Fire-and-forget file purge (runs on IO via mediaCleanup.scope if needed)
@@ -666,7 +728,10 @@ object ServiceLocator {
                 }
                 notifications.cancelAll()
             },
-            restoreOffer = restoreOffer
+            restoreOffer = restoreOffer,
+            eraseReplacedHandoffs = { arrivingUid ->
+                com.nchat.app.data.repository.StatusHandoffCleanup.clearExceptAccount(requireContext(), arrivingUid)
+            }
         )
     }
 
@@ -680,6 +745,9 @@ object ServiceLocator {
             syncKeys = { syncE2eeKeys() },
             wipeStatusCaches = { uid ->
                 com.nchat.app.feature.status.StatusMediaStore.wipe(requireContext(), uid)
+            },
+            eraseStatusHandoffs = { uid ->
+                com.nchat.app.data.repository.StatusHandoffCleanup.clearAccount(requireContext(), uid)
             }
         )
     }
@@ -725,45 +793,86 @@ object ServiceLocator {
         }
     }
 
-    /** When the keys were last confirmed with the server (`elapsedRealtime`), 0 for "not yet". */
-    @Volatile
-    private var keysConfirmedAt = 0L
-
     /** Between two confirmations; also bounds how long a replaced phone can go on unaware. */
     private const val KEY_SYNC_INTERVAL_MS = 6L * 60L * 60L * 1000L
 
+    /** Minimum pause after a failed non-forced sync so polling never spawns a request storm. */
+    private const val KEY_SYNC_FAILURE_COOLDOWN_MS = 30_000L
+
     /** Realtime event the server sends an account's phones when its encryption keys are replaced. */
     private const val KEYS_CHANGED_EVENT = "keys:changed"
+
+    /** Account- and generation-scoped key-sync scheduler with pending follow-up handoff. */
+    private val keySyncCoordinator = com.nchat.app.core.util.KeySyncCoordinator(
+        confirmIntervalMs = KEY_SYNC_INTERVAL_MS,
+        failureCooldownMs = KEY_SYNC_FAILURE_COOLDOWN_MS
+    )
+
+    private fun resetKeySyncState() {
+        keySyncCoordinator.reset()
+    }
 
     /**
      * Registers this phone's public keys, or confirms that they are still the account's, and
      * keeps the server supplied with one-time prekeys.
      *
-     * Called on launch, after a sign-in and whenever realtime connects; between two successful
-     * runs it waits [KEY_SYNC_INTERVAL_MS], since nothing changes that quickly. A failure is not
-     * an error to show anyone: the next call tries again, and a message that needs the keys
-     * before then registers them itself.
+     * Called on launch, after a sign-in, when realtime connects, and when status-key checks
+     * confirm this phone has no registered identity key. Deduplicates overlapping runs for the
+     * active account, queues a single follow-up when another account requests sync while a
+     * departing sync is still in flight, and enforces a short failure cooldown for non-forced callers.
      */
     fun syncE2eeKeys(force: Boolean = true) {
-        if (!tokens.signedIn.value) return
-        val confirmed = keysConfirmedAt
-        if (!force && confirmed != 0L && SystemClock.elapsedRealtime() - confirmed < KEY_SYNC_INTERVAL_MS) return
-        appScope.launch {
-            try {
-                if (endToEnd.sync() != null) keysConfirmedAt = SystemClock.elapsedRealtime()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: IOException) {
-                // No connection, or a server that is busy: expected, and tried again later.
-            } catch (error: ApiException) {
-                // Invalid or expired token — the session is being cleared (401) or forbidden (403).
-                // Not a crash; the sign-in screen handles it via TokenStore.sessionLost.
-                if (error.status != 401 && error.status != 403) {
+        val ticket = keySyncCoordinator.request(
+            signedIn = tokens.signedIn.value,
+            owner = tokens.userId,
+            force = force,
+            nowMs = SystemClock.elapsedRealtime()
+        ) ?: return
+        launchKeySync(ticket)
+    }
+
+    private fun launchKeySync(ticket: com.nchat.app.core.util.KeySyncCoordinator.Ticket) {
+        try {
+            appScope.launch {
+                var succeeded = false
+                var recordOutcome = false
+                try {
+                    if (!keySyncCoordinator.isCurrent(ticket, tokens.signedIn.value, tokens.userId)) {
+                        return@launch
+                    }
+                    val outcome = endToEnd.sync()
+                    succeeded = outcome != null
+                    recordOutcome = true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: IOException) {
+                    // No connection, or a server that is busy: expected, and tried again later.
+                    recordOutcome = true
+                } catch (error: ApiException) {
+                    recordOutcome = true
+                    // Invalid or expired token — the session is being cleared (401) or forbidden (403).
+                    // Not a crash; the sign-in screen handles it via TokenStore.sessionLost.
+                    if (error.status != 401 && error.status != 403) {
+                        CrashLog.note("e2ee key sync", error)
+                    }
+                } catch (error: Throwable) {
+                    recordOutcome = true
                     CrashLog.note("e2ee key sync", error)
+                } finally {
+                    val next = keySyncCoordinator.complete(
+                        ticket = ticket,
+                        succeeded = succeeded,
+                        recordOutcome = recordOutcome,
+                        nowMs = SystemClock.elapsedRealtime(),
+                        currentSignedIn = tokens.signedIn.value,
+                        currentOwner = tokens.userId
+                    )
+                    if (next != null) launchKeySync(next)
                 }
-            } catch (error: Throwable) {
-                CrashLog.note("e2ee key sync", error)
             }
+        } catch (error: Throwable) {
+            keySyncCoordinator.releaseAfterLaunchFailure()
+            throw error
         }
     }
 
@@ -774,7 +883,7 @@ object ServiceLocator {
      */
     private fun movedToAnotherPhone() {
         val refresh = tokens.refreshToken
-        keysConfirmedAt = 0L
+        resetKeySyncState()
         tokens.endForAnotherPhone()
         // Best effort: end this phone's session on the server too. No keys are withdrawn —
         // the ones registered now are the other phone's.
@@ -807,7 +916,7 @@ object ServiceLocator {
     fun appContextForMedia(): android.content.Context? = appContext
 
     val profileRepository: ProfileRepository by lazy {
-        RemoteProfileRepository(api, tokens, appScope)
+        RemoteProfileRepository(api, tokens, appScope, store = ownProfile)
     }
     val chatRepository: ChatRepository by lazy {
         RemoteChatRepository(
@@ -819,6 +928,8 @@ object ServiceLocator {
             blockedIds = { friendRepository.blockedIds.value },
             outbox = outboxStore,
             messages = messageStore,
+            readMarksStore = readMarks,
+            settingsStore = chatSettings,
             online = { networkMonitor.online.value },
             groupCache = groupCache,
             voiceClips = voiceClips,
@@ -869,7 +980,7 @@ object ServiceLocator {
         // The context is only for the media engine (audio routing, camera enumeration) — the
         // signalling half is exactly what it was in 1.0.40. `notifications` is for the ongoing-call
         // line in the shade, which is a plain notification: no service, no platform contract.
-        RemoteCallRepository(api, tokens, socket, appScope, requireContext(), notifications)
+        RemoteCallRepository(api, tokens, socket, appScope, requireContext(), notifications, store = callHistory)
     }
     val preferencesRepository: PreferencesRepository by lazy {
         RemotePreferencesRepository(requireContext(), api, appScope)
@@ -877,6 +988,26 @@ object ServiceLocator {
 
     val profile: UserProfile get() = profileRepository.profile.value
 }
+
+internal fun shouldStartKeySync(
+    signedIn: Boolean,
+    force: Boolean,
+    inFlight: Boolean,
+    nowMs: Long,
+    confirmedAtMs: Long,
+    failedAtMs: Long,
+    confirmIntervalMs: Long,
+    failureCooldownMs: Long
+): Boolean = com.nchat.app.core.util.evaluateKeySyncStart(
+    signedIn = signedIn,
+    force = force,
+    inFlight = inFlight,
+    nowMs = nowMs,
+    confirmedAtMs = confirmedAtMs,
+    failedAtMs = failedAtMs,
+    confirmIntervalMs = confirmIntervalMs,
+    failureCooldownMs = failureCooldownMs
+)
 
 /**
  * What a notification tap asked for: which conversation, and which message inside it.

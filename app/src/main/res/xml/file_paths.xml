@@ -13,4 +13,5 @@
     <!-- Where the system camera writes a photo taken from the composer ("Camera" in the
          attachment sheet). Without this root, `FileProvider.getUriForFile` throws. -->
     <cache-path name="captures" path="captures/" />
+    <cache-path name="status_draft" path="status-draft/" />
 </paths>

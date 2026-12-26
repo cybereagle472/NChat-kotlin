@@ -90,8 +90,8 @@ import com.nchat.app.core.designsystem.NcAvatar
 import com.nchat.app.core.designsystem.NcGlassRow
 import com.nchat.app.core.designsystem.NcSpace
 import com.nchat.app.core.designsystem.NcTheme
-import com.nchat.app.core.designsystem.NcExtraColors
 import com.nchat.app.core.designsystem.NcToaster
+import com.nchat.app.core.designsystem.NcExtraColors
 import com.nchat.app.core.util.MediaPreparer
 import com.nchat.app.core.util.TimeFormat
 import com.nchat.app.data.model.Friend
@@ -101,6 +101,7 @@ import com.nchat.app.data.repository.StatusPost
 import com.nchat.app.ui.components.NcHeaderAction
 import com.nchat.app.ui.components.NcTabHeader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -135,8 +136,13 @@ fun StatusScreen(
     onMuteAuthor: (String) -> Unit = {},
     onUnmuteAuthor: (String) -> Unit = {},
     loadViewers: suspend (String) -> List<StatusViewer> = { emptyList() },
-    /** Opens a chat with the author so the reply is a real message. */
-    onReplyToAuthor: (StatusUpdate) -> Unit = {},
+    /**
+     * Delivers what was typed in the viewer to the author as a real direct message quoting
+     * this update. The viewer stays open: a reply is not a reason to leave the story.
+     */
+    onSendStatusReply: (StatusUpdate, String) -> Unit = { _, _ -> },
+    /** Delivers an emoji reaction to a status, on the same road as a reply. */
+    onReactToStatus: (StatusUpdate, String) -> Unit = { _, _ -> },
     onMarkViewed: (String) -> Unit = {},
     /** Tells home whether a status is being viewed, so the tab bar can get out of the way. */
     onViewingChange: (Boolean) -> Unit = {},
@@ -166,8 +172,15 @@ fun StatusScreen(
     LaunchedEffect(isViewing) {
         onViewingChange(isViewing)
         // Fresh rows fold into the open run through the statuses effect below —
-        // a status whose key or payload arrived late fills in within a second.
-        if (isViewing) onRefresh()
+        // a status whose key or payload arrived late fills in, and deletions are
+        // noticed on tab entry, on viewer close, and every 20s while open.
+        onRefresh()
+        if (isViewing) {
+            while (true) {
+                delay(20_000)
+                onRefresh()
+            }
+        }
     }
     DisposableEffect(Unit) { onDispose { onViewingChange(false) } }
     // The compose speed-dial FAB — the one entry point for posting, now that
@@ -190,23 +203,39 @@ fun StatusScreen(
         viewing = if (fresh.any { it == null }) null else fresh.filterNotNull()
     }
 
-    fun openRun(items: List<StatusUpdate>) {
+    /**
+     * Opens a run of updates, optionally at one of them by id.
+     *
+     * Opening somebody's row starts at the first update this device has not seen, the way
+     * WhatsApp does. A quote tapped in a chat is a different promise: it names **one** update,
+     * and landing on a newer one of the same author is a different status than the one that was
+     * answered. So [startAtId] wins when it is in the run, and when it is not the run is not
+     * opened at all — the caller says the update is not available.
+     */
+    fun openRun(items: List<StatusUpdate>, startAtId: String? = null) {
         val ordered = items.sortedBy { it.timestamp }
         if (ordered.isEmpty()) return
         fabOpen = false
-        // Always start at the first update this device has not seen, the way WhatsApp does.
-        startIndex = ordered.indexOfFirst { !it.viewed }.takeIf { it >= 0 } ?: 0
+        val exact = startAtId?.let { id -> ordered.indexOfFirst { it.id == id } } ?: -1
+        if (startAtId != null && exact < 0) return
+        startIndex = if (exact >= 0) exact else ordered.indexOfFirst { !it.viewed }.takeIf { it >= 0 } ?: 0
         viewing = ordered
     }
 
-    // A quote tapped in a chat opens that exact update: find its run and start it.
+    // A quote tapped in a chat opens that exact update: find its run and start at it.
     // While the list is still empty (first load) the request waits for the next pass
-    // instead of being spent on an empty feed.
+    // instead of being spent on an empty feed; once the feed is here and the update is not
+    // in it, the answer is that it is gone — never somebody else's newer update.
     LaunchedEffect(pendingStatusId, statuses) {
         val target = pendingStatusId ?: return@LaunchedEffect
         val run = runs.firstOrNull { candidate -> candidate.items.any { it.id == target } }
-        if (run != null) openRun(run.items)
-        if (run != null || statuses.isNotEmpty()) onPendingStatusOpened()
+        if (run != null) {
+            openRun(run.items, startAtId = target)
+            onPendingStatusOpened()
+        } else if (statuses.isNotEmpty()) {
+            onPendingStatusOpened()
+            NcToaster.show("Status not available")
+        }
     }
 
     /** The separate text editor: its draft lives in the session, not in this screen. */
@@ -429,13 +458,12 @@ fun StatusScreen(
                     pendingDelete = status
                 },
                 onClose = { viewing = null },
-                onReply = { status ->
-                    viewing = null
-                    onReplyToAuthor(status)
-                },
+                onSendReply = onSendStatusReply,
+                onSendReaction = onReactToStatus,
                 // The viewer's eye button asks this per update — text, photo and video each
                 // get their own list, straight from `GET /status/:id/views`.
-                loadViewers = loadViewers
+                loadViewers = loadViewers,
+                onRefresh = onRefresh
             )
         }
     }

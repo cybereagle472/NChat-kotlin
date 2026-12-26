@@ -140,43 +140,95 @@ object VideoCompressor {
 }
 
 /**
+ * Prepares a picked video directly into [output] without ever loading the full
+ * clip into JVM heap. Returns true when [output] holds a video within [maxBytes];
+ * false when the clip is unreadable or over [maxBytes] (caller checks duration
+ * or shows a size error). Throws [IllegalStateException] when too long.
+ */
+suspend fun prepareVideoToFile(
+    context: Context,
+    uri: Uri,
+    output: File,
+    maxBytes: Long = PickedFile.MAX_BYTES.toLong()
+): Boolean = withContext(Dispatchers.IO) {
+    val source = VideoCompressor.describe(context, uri)
+
+    fun copyOriginal(): Boolean {
+        if (source.sizeBytes > maxBytes) return false
+        output.parentFile?.mkdirs()
+        val copied = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                output.outputStream().use { out -> copyStreamCapped(input, out, maxBytes) }
+            } ?: -1L
+        }.getOrDefault(-1L)
+        if (copied <= 0L) {
+            output.delete()
+            return false
+        }
+        return true
+    }
+
+    var allowed = maxBytes
+    repeat(2) {
+        when (val plan = VideoPlan.decide(source.width, source.height, source.rotation, source.durationMs, source.sizeBytes, allowed)) {
+            VideoPlan.Decision.Keep -> return@withContext copyOriginal()
+            VideoPlan.Decision.TooLong -> throw IllegalStateException("this video is too long to send")
+            is VideoPlan.Decision.Compress -> {
+                val compressed = File(context.cacheDir, "video-out-${System.nanoTime()}.mp4")
+                try {
+                    // This phone could not re-encode it: the original goes, when it is small enough.
+                    if (!VideoCompressor.compress(context, uri, plan, compressed)) return@withContext copyOriginal()
+                    if (compressed.length() in 1..maxBytes) {
+                        // Prefer the original if re-encoding didn't actually save bytes and original fits.
+                        if (source.sizeBytes in 1..maxBytes && compressed.length() >= source.sizeBytes) {
+                            return@withContext copyOriginal()
+                        }
+                        output.parentFile?.mkdirs()
+                        if (output.exists()) output.delete()
+                        if (!compressed.renameTo(output)) {
+                            compressed.inputStream().use { input ->
+                                output.outputStream().use { out -> copyStreamCapped(input, out, maxBytes) }
+                            }
+                        }
+                        return@withContext output.isFile && output.length() in 1..maxBytes
+                    }
+                } finally {
+                    if (compressed.exists()) compressed.delete()
+                }
+                // The encoder wrote more than it was asked for: once more, planned for less.
+                allowed = maxBytes * 4 / 5
+            }
+        }
+    }
+    if (copyOriginal()) return@withContext true
+    throw IllegalStateException("this video is too long to send")
+}
+
+/**
  * A picked video, ready to send: re-encoded when [VideoPlan] says so, as it is when it is small
  * already. Takes as long as the encoding takes — call it off the main thread's critical path.
  *
  * Throws [IllegalStateException] with a reason short enough to show when the video cannot be
  * sent at all.
  */
-suspend fun prepareVideo(context: Context, uri: Uri): PickedFile = withContext(Dispatchers.IO) {
-    val limit = PickedFile.MAX_BYTES.toLong()
-    val source = VideoCompressor.describe(context, uri)
+suspend fun prepareVideo(
+    context: Context,
+    uri: Uri,
+    maxBytes: Long = PickedFile.MAX_BYTES.toLong()
+): PickedFile = withContext(Dispatchers.IO) {
     val poster = MediaPreparer.videoPoster(context, uri)
-
-    fun asItIs(): PickedFile = readPickedFile(context, uri)?.copy(thumbnail = poster)
-        ?: throw IllegalStateException("this video is too large to send")
-
-    var allowed = limit
-    repeat(2) {
-        when (val plan = VideoPlan.decide(source.width, source.height, source.rotation, source.durationMs, source.sizeBytes, allowed)) {
-            VideoPlan.Decision.Keep -> return@withContext asItIs()
-            VideoPlan.Decision.TooLong -> throw IllegalStateException("this video is too long to send")
-            is VideoPlan.Decision.Compress -> {
-                val output = File(context.cacheDir, "video-out-${System.nanoTime()}.mp4")
-                try {
-                    // This phone could not re-encode it: the original goes, when it is small enough.
-                    if (!VideoCompressor.compress(context, uri, plan, output)) return@withContext asItIs()
-                    if (output.length() in 1..limit) {
-                        val name = (displayName(context, uri) ?: "video").substringBeforeLast('.')
-                        return@withContext PickedFile("$name.mp4", "video/mp4", output.readBytes(), poster)
-                    }
-                } finally {
-                    output.delete()
-                }
-                // The encoder wrote more than it was asked for: once more, planned for less.
-                allowed = limit * 4 / 5
-            }
+    val output = File(context.cacheDir, "video-prep-${System.nanoTime()}.mp4")
+    try {
+        if (!prepareVideoToFile(context, uri, output, maxBytes)) {
+            throw IllegalStateException("this video is too large to send")
         }
+        val name = (displayName(context, uri) ?: "video").substringBeforeLast('.')
+        val bytes = output.inputStream().use { readBytesCapped(it, maxBytes.toInt()) }
+            ?: throw IllegalStateException("this video is too large to send")
+        PickedFile("$name.mp4", "video/mp4", bytes, poster)
+    } finally {
+        output.delete()
     }
-    throw IllegalStateException("this video is too long to send")
 }
 
 /** The name the provider shows for [uri], or null. */

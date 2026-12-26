@@ -62,12 +62,31 @@ object ExitReasons {
             .format(java.util.Date(latest.timestamp))
         val detail = runCatching { latest.description }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: latest.status.toString()
-        val steps = com.nchat.app.core.diagnostics.CallTrace.lastSteps()
+        val pssMb = runCatching { latest.pss / 1024L }.getOrNull()
+        val rssMb = runCatching { latest.rss / 1024L }.getOrNull()
+        val importance = runCatching { latest.importance }.getOrNull()
+        val pid = runCatching { latest.pid }.getOrNull()
+        val callRunning = CallTrace.wasCallRunning()
+        val lastCallEndedAt = CallTrace.lastCallEndedAt()
+        val callGapSec = lastCallEndedAt?.let { ended ->
+            if (latest.timestamp >= ended) (latest.timestamp - ended) / 1000L else null
+        }
+        val steps = CallTrace.lastSteps()
+        val header = if (latest.reason == ApplicationExitInfo.REASON_SIGNALED && latest.status == 9) {
+            "NChat was terminated by OS/external SIGKILL (signal 9) — not proven to be an app crash."
+        } else {
+            "NChat was closed by Android — not by a mistake in the app's own code."
+        }
         val text = buildString {
-            appendLine("NChat was closed by Android — not by a mistake in the app's own code.")
+            appendLine(header)
             appendLine("when:    $when_")
-            appendLine("why:     ${reasonName(latest.reason)}")
+            appendLine("why:     ${formatExitReason(latest.reason, latest.status)}")
+            appendLine("status:  ${latest.status}")
             appendLine("detail:  $detail")
+            if (pid != null) appendLine("pid:     $pid")
+            if (importance != null) appendLine("state:   ${importanceName(importance)} ($importance)")
+            if (pssMb != null || rssMb != null) appendLine("mem:     pss=${pssMb ?: -1}MB rss=${rssMb ?: -1}MB")
+            appendLine("call:    running=$callRunning${callGapSec?.let { " last_ended=${it}s_before_exit" } ?: ""}")
             appendLine("android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("app:     ${com.nchat.app.BuildConfig.VERSION_NAME} (build ${com.nchat.app.BuildConfig.VERSION_CODE})")
             if (steps != null) {
@@ -93,16 +112,29 @@ object ExitReasons {
         ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE
     )
 
-    private fun reasonName(reason: Int): String = when (reason) {
-        ApplicationExitInfo.REASON_CRASH -> "crash in app code"
-        ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash (libwebrtc or another native library)"
-        ApplicationExitInfo.REASON_ANR -> "the app stopped responding (ANR)"
-        ApplicationExitInfo.REASON_LOW_MEMORY -> "the system was low on memory and closed it"
-        ApplicationExitInfo.REASON_SIGNALED -> "killed by a signal"
-        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "the app failed to start"
-        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "closed for using too many resources"
-        ApplicationExitInfo.REASON_USER_REQUESTED -> "closed on request"
-        ApplicationExitInfo.REASON_EXIT_SELF -> "the app exited itself"
+    internal fun formatExitReason(reason: Int, status: Int): String = when {
+        reason == ApplicationExitInfo.REASON_SIGNALED && status == 9 ->
+            "killed by OS / external SIGKILL (signal 9; may be LMK, freezer, resource policy, or external kill)"
+        reason == ApplicationExitInfo.REASON_CRASH -> "crash in app code"
+        reason == ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash (libwebrtc or another native library)"
+        reason == ApplicationExitInfo.REASON_ANR -> "the app stopped responding (ANR)"
+        reason == ApplicationExitInfo.REASON_LOW_MEMORY -> "the system was low on memory and closed it"
+        reason == ApplicationExitInfo.REASON_SIGNALED -> "killed by signal $status"
+        reason == ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "the app failed to start"
+        reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "closed for using too many resources"
+        reason == ApplicationExitInfo.REASON_USER_REQUESTED -> "closed on request"
+        reason == ApplicationExitInfo.REASON_EXIT_SELF -> "the app exited itself"
         else -> "reason $reason"
+    }
+
+    internal fun importanceName(importance: Int): String = when (importance) {
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND -> "foreground"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE -> "foreground_service"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE -> "visible"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE -> "perceptible"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE -> "service"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED -> "cached"
+        ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE -> "gone"
+        else -> "unknown"
     }
 }

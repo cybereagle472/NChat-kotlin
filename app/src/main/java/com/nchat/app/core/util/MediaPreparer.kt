@@ -208,6 +208,26 @@ object MediaPreparer {
         return Bitmap.createScaledBitmap(bitmap, width, height, true)
     }
 
+    /**
+     * Generates a bounded JPEG thumbnail from already-encoded image bytes
+     * (e.g. photos under [SKIP_COMPRESSION_BYTES] where full re-encode is
+     * skipped). Uses bounds-first sampling to stay gentle on low-RAM phones.
+     */
+    fun thumbnailFromBytes(bytes: ByteArray): ByteArray? {
+        if (bytes.isEmpty()) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, THUMB_DIMENSION)
+            }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                ?: return@runCatching null
+            encode(scaleDown(decoded, THUMB_DIMENSION), THUMB_QUALITY)
+        }.getOrNull()
+    }
+
     /** Re-encode already-decoded bytes (e.g. collage/layout edit) without re-reading a Uri. */
     fun prepareFromBytes(context: Context, bytes: ByteArray, fileName: String, hd: Boolean = false): Prepared? {
         val maxDim = if (hd) MAX_DIMENSION_HD else MAX_DIMENSION

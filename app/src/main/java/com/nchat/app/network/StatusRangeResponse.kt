@@ -11,6 +11,19 @@ import java.io.IOException
  */
 internal object StatusRangeResponse {
 
+    /**
+     * `DataSource.open` returns bytes remaining from [position] for this request,
+     * clamped to [requestedLength] when set (`>= 0`). Rejects positions outside
+     * `[0, totalBytes]` before the caller marks the source opened.
+     */
+    fun requestLength(totalBytes: Long, position: Long, requestedLength: Long): Long {
+        if (totalBytes < 0 || position < 0 || position > totalBytes) {
+            throw IOException("video position outside file")
+        }
+        val remaining = totalBytes - position
+        return if (requestedLength < 0) remaining else minOf(remaining, requestedLength)
+    }
+
     private val contentRangePattern = Regex("^bytes (\\d+)-(\\d+)/(\\d+)$", RegexOption.IGNORE_CASE)
 
     /** Returns the requested ciphertext bytes and the complete object size. */

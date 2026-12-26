@@ -544,6 +544,12 @@ data class StatusKeysEnvelope(val keys: List<StatusKeyDto> = emptyList())
 @Serializable
 data class StatusKeyDto(@SerialName("status_id") val statusId: String = "", val envelope: String = "")
 @Serializable
+data class StatusKeyDistributeResponse(
+    val success: Boolean = true,
+    val skipped: Int = 0,
+    @SerialName("identity_changed") val identityChanged: List<String> = emptyList(),
+)
+@Serializable
 data class CallKeysEnvelope(val keys: List<CallKeyDto> = emptyList())
 @Serializable
 data class CallKeyDto(@SerialName("sender_id") val senderId: String = "", val envelope: String = "")

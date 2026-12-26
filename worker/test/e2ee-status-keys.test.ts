@@ -108,4 +108,36 @@ describe('status key-envelope visibility', () => {
     const expiredBatch = await request('POST', '/e2ee/status-keys/fetch', carol.token, { status_ids: [statusId] });
     expect((await expiredBatch.json() as { keys: unknown[] }).keys).toHaveLength(0);
   }, 30000);
+
+  it('reports identity_changed only for visible recipients whose registered key rotated', async () => {
+    const [owner, bob, carol] = await Promise.all([signup('owner'), signup('bob'), signup('carol')]);
+    await Promise.all([makeFriends(owner, bob), makeFriends(owner, carol)]);
+    const oldBobIdentity = b64(new Uint8Array(91).fill(8));
+    await registerIdentity(bob.id, 9);
+    const oldCarolIdentity = b64(new Uint8Array(91).fill(10));
+    await registerIdentity(carol.id, 11);
+
+    const created = await request('POST', '/status', owner.token, {
+      content_type: 'text',
+      e2ee_payload: 'opaque-status-payload',
+      privacy: 'only_share_with',
+      audience_ids: [bob.id],
+    });
+    expect(created.status).toBe(201);
+    const statusId = String(((await created.json()) as { status: { id: string } }).status.id);
+
+    const distributed = await request('POST', '/e2ee/status-keys', owner.token, {
+      status_id: statusId,
+      keys: [
+        { recipient_id: bob.id, recipient_identity_key: oldBobIdentity, envelope },
+        { recipient_id: carol.id, recipient_identity_key: oldCarolIdentity, envelope },
+      ],
+    });
+    expect(distributed.status).toBe(200);
+    const body = await distributed.json() as { success: boolean; skipped: number; identity_changed: string[] };
+    expect(body.success).toBe(true);
+    expect(body.skipped).toBe(2);
+    // Carol is not in the status audience, so only Bob is surfaced for re-seal.
+    expect(body.identity_changed).toEqual([bob.id]);
+  }, 30000);
 });

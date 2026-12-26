@@ -71,7 +71,7 @@ class ChunkedUploadTest {
                     }.toString()
                 }
 
-                path.startsWith("/media/chunked/") && !path.contains("/part/") -> {
+                path.startsWith("/media/chunked/") && path.endsWith("/complete") -> {
                     completeCount += 1
                     "{\"id\":\"media-1\",\"url\":\"https://example.test/media/file/m\",\"media_type\":\"image/jpeg\",\"file_name\":\"x.jpg\",\"file_size\":1234}"
                         .also { completedBody = it }
@@ -213,5 +213,30 @@ class ChunkedUploadTest {
         assertEquals("session-b", MediaFiles.chunkedSession("k2"))
         // A missing key, and no key at all, are simply null.
         assertNull(MediaFiles.chunkedSession("never"))
+    }
+
+    @Test
+    fun fileBackedUploadMatchesBytesSessionKeyAndCallsComplete() = runBlocking {
+        val server = FakeServer()
+        val payload = bytes(2 * CHUNKED_UPLOAD_THRESHOLD_BYTES + 137)
+        val file = File(dir, "video.bin").apply { writeBytes(payload) }
+        val fields = mapOf("purpose" to "status")
+
+        assertEquals(
+            ChunkedUploader.sessionKey(payload, fields),
+            ChunkedUploader.sessionKey(file, fields),
+        )
+
+        val progress = mutableListOf<Float>()
+        val result = ChunkedUploader(server).uploadFile(
+            file, "video.bin", "application/octet-stream", fields
+        ) { progress += it }
+
+        assertEquals(1, server.initCount)
+        assertEquals(1, server.completeCount)
+        assertEquals(3, server.parts.size)
+        assertTrue(server.parts.values.fold(ByteArray(0)) { acc, part -> acc + part }.contentEquals(payload))
+        assertEquals(1f, progress.last(), 0.001f)
+        assertTrue(result != null && result.contains("media-1"))
     }
 }

@@ -86,8 +86,11 @@ class StatusChunkedContractTest {
             viewer.contains("MediaFiles.ephemeralFile")
         )
         assertTrue("viewer does not open sealed media", viewer.contains("StatusMediaStore"))
-        // The bar follows the player, not the wall clock.
-        assertTrue("video progress is not player-position based", viewer.contains("view.currentPosition.toFloat() / duration.toFloat()"))
+        // The bar follows the player, not the wall clock — and only while it is playing.
+        assertTrue("video progress is not player-position based",
+            viewer.contains("statusProgressFraction(view.currentPosition, duration)"))
+        assertTrue("video progress must follow actual playback, not a timer",
+            viewer.contains("videoAdvancesProgress(phaseNow, playingNow && view.isPlaying)"))
     }
 
     @Test
@@ -106,7 +109,7 @@ class StatusChunkedContractTest {
         assertTrue("client missing init", upload.contains("\"/media/chunked/init\""))
         assertTrue("client missing part path", upload.contains("/media/chunked/\$sessionId/part/\$part"))
         assertTrue("client missing resume GET", upload.contains("client.get(\"/media/chunked/\$sessionId\")"))
-        assertTrue("client missing complete", upload.contains("client.post(\"/media/chunked/\$session\""))
+        assertTrue("client missing complete", upload.contains("client.post(\"/media/chunked/\$session/complete\""))
 
         // The raw part PUT and the server's own part size must agree with the server constant.
         assertTrue("ApiClient has no raw PUT", apiClient.contains("suspend fun putBytes(path: String, bytes: ByteArray)"))

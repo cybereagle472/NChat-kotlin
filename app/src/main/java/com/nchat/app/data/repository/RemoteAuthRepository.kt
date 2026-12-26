@@ -40,7 +40,13 @@ class RemoteAuthRepository(
      * copy (Phase B): 24-hour content never outlives its session, whichever
      * way the account signs out.
      */
-    private val wipeStatusCaches: suspend (String?) -> Unit = {}
+    private val wipeStatusCaches: suspend (String?) -> Unit = {},
+    /**
+     * Removes the account's persisted status-handoff audience records on
+     * explicit account deletion or [LogOut.Erase], where [tokens] has already
+     * been cleared before local state erasure runs.
+     */
+    private val eraseStatusHandoffs: (String?) -> Unit = {}
 ) : AuthRepository {
 
     // No session without its tokens: an e-mail address that outlived them (a session that expired
@@ -186,8 +192,9 @@ class RemoteAuthRepository(
             // Account and all sessions are gone server-side: wipe local credentials, keys, and caches.
             val uid = tokens.userId
             tokens.clear()
-            // The status caches go with the account itself (Phase B).
-            scope.launch { runCatching { wipeStatusCaches(uid) } }
+            // The status caches and handoff audience entries go with the account itself.
+            runCatching { wipeStatusCaches(uid) }
+            runCatching { eraseStatusHandoffs(uid) }
             onPhone?.left(LogOut.Erase)
             cache?.clear()
             _session.value = null
@@ -209,6 +216,9 @@ class RemoteAuthRepository(
         // Status media and the status list copy are 24-hour content — they go
         // with the session itself, before any of the "keep" decisions below.
         scope.launch { runCatching { wipeStatusCaches(uid) } }
+        if (how == LogOut.Erase) {
+            runCatching { eraseStatusHandoffs(uid) }
+        }
         // Here and now nothing of the account is shown, opened or sealed any more. Erasing
         // removes its keys and every message they opened as well; keeping leaves them for the
         // same account to find. What comes back names the public key the server should stop
@@ -227,6 +237,12 @@ class RemoteAuthRepository(
     private fun adopt(response: AuthResponse, profileCompleteByDefault: Boolean) {
         val user = response.user
         val email = user?.email
+        val previousUserId = tokens.userId?.takeIf { it.isNotBlank() }
+        val arrivingUserId = user?.id?.takeIf { it.isNotBlank() }
+        if (previousUserId != null && previousUserId != arrivingUserId) {
+            // Departing account identity is captured before saveIdentity overwrites tokens.userId.
+            runCatching { eraseStatusHandoffs(previousUserId) }
+        }
         tokens.saveTokens(response.accessToken, response.refreshToken)
         tokens.saveIdentity(
             id = user?.id,

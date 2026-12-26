@@ -2,6 +2,7 @@
 
 package com.nchat.app.feature.chats
 
+import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import com.nchat.app.core.audio.VoiceWaveform
@@ -9,9 +10,7 @@ import java.util.Locale
 import androidx.compose.foundation.background
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -37,7 +36,6 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LocationOn
@@ -68,13 +66,21 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.layout.ContentScale
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -87,8 +93,21 @@ import com.nchat.app.core.designsystem.BubbleShapeTheirs
 import com.nchat.app.core.designsystem.NcTheme
 import com.nchat.app.core.designsystem.NcToaster
 import com.nchat.app.core.designsystem.NcAvatar
+import com.nchat.app.core.util.DragAxis
+import com.nchat.app.core.util.ReactionCapsule
+import com.nchat.app.core.util.reactionCapsuleFor
+import com.nchat.app.core.util.reactionCapsuleLabel
+import com.nchat.app.core.util.StatusReplyPreview
+import com.nchat.app.core.util.StatusSnapshot
+import com.nchat.app.core.util.statusSnapshotOf
+import com.nchat.app.core.util.statusReplyPreviewFor
 import com.nchat.app.core.util.chatFormatted
+import com.nchat.app.core.util.dragAxisAfterMove
+import com.nchat.app.core.util.replySwipeOffset
+import com.nchat.app.core.util.shouldQuoteOnRelease
 import com.nchat.app.core.util.TimeFormat
+import com.nchat.app.data.ServiceLocator
+import com.nchat.app.feature.status.StatusMediaStore
 import com.nchat.app.network.MediaFiles
 import com.nchat.app.data.model.DeliveryState
 import com.nchat.app.data.model.Message
@@ -197,24 +216,75 @@ fun MessageBubble(
     /*
      * Swipe to reply.
      *
-     * A right drag moves the whole bubble and uncovers a reply arrow behind it; past 56 dp the
-     * release quotes the message. Only the horizontal axis is claimed (`draggable` with
-     * `Orientation.Horizontal`), so the conversation still scrolls normally when the finger moves
-     * up or down — the same split WhatsApp makes.
+     * The gesture belongs to the row, not to the bubble: a drag anywhere on this line — on the
+     * bubble, or on the empty space beside it — quotes the message, which is how WhatsApp
+     * behaves and what a short bubble in a wide row demands. The detector used to sit on the
+     * bubble itself, so most of the row was dead to the gesture.
+     *
+     * It travels away from the side the bubble is anchored to: an incoming message slides right
+     * into the empty space after it, an outgoing one slides left. A drag the other way does
+     * nothing. The axis is decided once, at the start, by [dragAxisAfterMove]: anything vertical,
+     * or still ambiguous, stays with the list's scroll.
+     *
+     * The reply arrow rides on the bubble's leading side, because a bubble that hugs the right
+     * edge of the row has no room to its trailing side.
      */
-    // Swipe-to-reply with direction discrimination: vertical scroll owns the gesture until
-    // deliberate horizontal intent is clear (ratio + touchSlop). Fixes accidental replies on fast flicks.
     val swipeOffset = remember(message.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val swipeScope = rememberCoroutineScope()
     val density = LocalDensity.current
     val swipeTrigger = with(density) { 72.dp.toPx() }
     val swipeCeiling = with(density) { 96.dp.toPx() }
-    val reveal = (swipeOffset.floatValue / swipeCeiling).coerceIn(0f, 1f)
+    val horizontalSlop = with(density) { 20.dp.toPx() }
+    val verticalSlop = with(density) { 8.dp.toPx() }
+    val reveal = (kotlin.math.abs(swipeOffset.floatValue) / swipeCeiling).coerceIn(0f, 1f)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .padding(vertical = 2.dp)
+            .pointerInput(message.id, mine) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var axis = DragAxis.Pending
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var released = false
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ch.pressed) {
+                            released = true
+                            break
+                        }
+                        val delta = ch.positionChange()
+                        totalDx += delta.x
+                        totalDy += delta.y
+                        if (axis == DragAxis.Pending) {
+                            axis = dragAxisAfterMove(totalDx, totalDy, horizontalSlop, verticalSlop)
+                            // The list's gesture: stop tracking, leave every change unconsumed,
+                            // and the conversation scrolls exactly as if the row were inert.
+                            if (axis == DragAxis.Vertical) break
+                        }
+                        if (axis == DragAxis.Horizontal) {
+                            swipeOffset.floatValue = replySwipeOffset(totalDx, mine, swipeCeiling)
+                            ch.consume()
+                        }
+                    }
+                    if (axis != DragAxis.Horizontal) return@awaitEachGesture
+                    if (released && shouldQuoteOnRelease(totalDx, totalDy, mine, swipeTrigger)) {
+                        onSwipeReply()
+                    }
+                    val start = swipeOffset.floatValue
+                    if (start != 0f) {
+                        swipeScope.launch {
+                            val anim = Animatable(start)
+                            anim.animateTo(0f, tween(220)) {
+                                swipeOffset.floatValue = value
+                            }
+                        }
+                    }
+                }
+            },
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
     ) {
@@ -231,51 +301,6 @@ fun MessageBubble(
     Box(
         modifier = Modifier
             .offset { IntOffset(swipeOffset.floatValue.roundToInt(), 0) }
-            .pointerInput(message.id) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var pastSlop = false
-                    var horizontalClaimed = false
-                    var dragH = 0f
-                    var dragV = 0f
-                    val slop = viewConfiguration.touchSlop
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!ch.pressed) break
-                        val dx = ch.position.x - down.position.x
-                        val dy = ch.position.y - down.position.y
-                        dragH = dx
-                        dragV = dy
-                        val adx = kotlin.math.abs(dx)
-                        val ady = kotlin.math.abs(dy)
-                        if (!pastSlop) {
-                            if (adx < slop && ady < slop) continue
-                            pastSlop = true
-                            if (ady > adx * 1.4f || ady > slop && adx < slop * 1.2f) break
-                            if (adx < with(density) { 12.dp.toPx() } || adx < ady * 1.5f) break
-                            if (dx < 0) break
-                            horizontalClaimed = true
-                            ch.consume()
-                        } else if (horizontalClaimed) {
-                            swipeOffset.floatValue = dx.coerceIn(0f, swipeCeiling)
-                            ch.consume()
-                        }
-                    }
-                    val quoted = horizontalClaimed && dragH >= swipeTrigger && kotlin.math.abs(dragV) < dragH * 0.7f
-                    if (quoted) onSwipeReply()
-                    val shouldAnimate = horizontalClaimed || swipeOffset.floatValue > 0f
-                    if (shouldAnimate) {
-                        val start = swipeOffset.floatValue
-                        swipeScope.launch {
-                            val anim = Animatable(start)
-                            anim.animateTo(0f, tween(220)) {
-                                swipeOffset.floatValue = value
-                            }
-                        }
-                    }
-                }
-            }
     ) {
         if (reveal > 0.01f) {
             Box(
@@ -357,7 +382,8 @@ fun MessageBubble(
             // not a message quote. It wins over a plain reply: only one can be attached.
             if (message.statusRef != null) {
                 StatusReplyQuote(
-                    type = message.statusType ?: "text",
+                    statusRef = message.statusRef,
+                    type = message.statusType,
                     mine = mine,
                     onClick = { onOpenStatus(message.statusRef) }
                 )
@@ -558,35 +584,52 @@ fun MessageBubble(
                             .clickable(onClick = onRetrySend)
                     )
                 } else if (mine) {
-                    Icon(
-                        imageVector = when (message.state) {
-                            DeliveryState.Sending -> Icons.Rounded.Schedule
-                            DeliveryState.Sent -> Icons.Rounded.Check
-                            DeliveryState.Delivered -> Icons.Rounded.DoneAll
-                            DeliveryState.Read -> Icons.Rounded.DoneAll
-                        },
-                        contentDescription = when (message.state) {
-                            DeliveryState.Sending -> "Sending"
-                            DeliveryState.Sent -> "Sent"
-                            DeliveryState.Delivered -> "Delivered"
-                            DeliveryState.Read -> "Read"
-                        },
-                        tint = if (message.state == DeliveryState.Read) {
-                            Color(0xFFE0F2FE)
-                        } else {
-                            extra.bubbleMetaOnGradient
-                        },
-                        modifier = Modifier.size(13.dp)
-                    )
+                    // NChat's star delivery mark: clock while sending, one star once
+                    // accepted by the server, two delivered, two green when seen.
+                    val seen = message.state == DeliveryState.Read
+                    val doubleMark = message.state == DeliveryState.Delivered || seen
+                    val markTint = if (seen) Color(0xFF22C55E) else extra.bubbleMetaOnGradient
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (message.state == DeliveryState.Sending) {
+                                Icons.Rounded.Schedule
+                            } else {
+                                Icons.Rounded.Star
+                            },
+                            contentDescription = when {
+                                seen -> "Seen"
+                                message.state == DeliveryState.Sending -> "Sending"
+                                doubleMark -> "Delivered"
+                                else -> "Sent"
+                            },
+                            tint = markTint,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        if (doubleMark) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = markTint,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        if (message.reactions.isNotEmpty()) {
-            ReactionsRow(
-                reactions = message.reactions,
-                mine = mine,
-                modifier = Modifier.padding(top = 2.dp)
+        reactionCapsuleFor(message.reactions)?.let { capsule ->
+            ReactionCapsuleRow(
+                capsule = capsule,
+                // Floating: the capsule rides up over the bubble's own bottom padding, so it
+                // reads as something stuck to the message rather than stacked beneath it. The
+                // inset keeps it inside the bubble's leading edge instead of hanging off it.
+                modifier = Modifier
+                    .offset(y = (-8).dp)
+                    .padding(start = if (mine) 0.dp else 10.dp, end = if (mine) 10.dp else 0.dp)
             )
         }
     }
@@ -728,17 +771,122 @@ private fun ReplyQuote(author: String, text: String, mine: Boolean) {
 }
 
 /**
- * The quote card for a reply to somebody's status: it names the kind of update
- * ("Photo status") and carries its id, so a tap opens that exact update again —
- * WhatsApp's status reply, with only the reference travelling through the message.
+ * The quote card for a reply to somebody's status.
+ *
+ * The message carries only a reference: a status is never copied into a message row, and the
+ * media behind it is sealed. So the card *resolves* that reference against the statuses this
+ * phone still holds — the words that were answered, or a poster for a photo or video — instead
+ * of announcing the kind of update and nothing else. When the update has expired, been deleted,
+ * or was never on this phone, it falls back to the plain "Photo status" label it always showed,
+ * and a tap still asks the Status tab to open that exact update.
+ *
+ * Sealed posters are opened through [StatusMediaStore], which decrypts in memory and keeps the
+ * plaintext only in its own 24-hour cache: no status content is written into the message, the
+ * database, or any file this card owns.
  */
 @Composable
-private fun StatusReplyQuote(type: String, mine: Boolean, onClick: () -> Unit) {
-    val label = when (type) {
-        "image", "photo" -> "Photo status"
-        "video" -> "Video status"
-        else -> "Text status"
+private fun StatusReplyQuote(
+    statusRef: String,
+    type: String?,
+    mine: Boolean,
+    onClick: () -> Unit
+) {
+    val statuses by ServiceLocator.statusRepository.statuses.collectAsStateWithLifecycle()
+    val status = remember(statuses, statusRef) { statuses.firstOrNull { it.id == statusRef } }
+    val context = LocalContext.current
+    val ownerId = ServiceLocator.tokens.userId.orEmpty()
+    /*
+     * What this phone kept of the update while it was still here.
+     *
+     * The card used to resolve the update from the live feed alone, so the day the update was
+     * deleted — or simply aged out of its 24 hours — the words and the picture went with it and
+     * the bubble fell back to a bare label, although the message quoting it had not changed.
+     * The snapshot is written the first time this phone sees the update, sealed, and read from
+     * disk before the feed is consulted, so it survives a restart and works offline.
+     */
+    var kept by remember(statusRef) { mutableStateOf<StatusSnapshot?>(null) }
+    var keptPoster by remember(statusRef) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(statusRef, ownerId) {
+        if (ownerId.isBlank() || statusRef.isBlank()) return@LaunchedEffect
+        val read = withContext(Dispatchers.IO) {
+            ServiceLocator.statusPreviews.read(ownerId, statusRef)
+        }
+        if (read == null) return@LaunchedEffect
+        kept = read.snapshot
+        keptPoster = read.poster?.let { bytes ->
+            withContext(Dispatchers.Default) {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }
+        }
     }
+
+    val preview = remember(status, type, kept) {
+        statusReplyPreviewFor(status, type, System.currentTimeMillis(), kept)
+    }
+    // A sealed poster cannot go through Coil: the bytes are ciphertext until the store opens
+    // them with the per-status key. Decoded once per status, in memory only.
+    var poster by remember(statusRef) { mutableStateOf<ImageBitmap?>(null) }
+    val posterUrl = preview.posterUrl
+    LaunchedEffect(statusRef, posterUrl, preview.sealed, preview.ownerId) {
+        poster = null
+        if (posterUrl == null || !preview.sealed) return@LaunchedEffect
+        val bytes = StatusMediaStore.bytesOrNull(context, posterUrl, statusRef, preview.ownerId)
+        poster = withContext(Dispatchers.Default) {
+            bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+        }
+    }
+
+    /*
+     * Keep the preview, once, while it can still be seen: the words of a text status, and a
+     * thumbnail small enough to be a preview rather than a copy. Nothing is sent anywhere and
+     * the store is sealed for this account; it is read back only when the update is gone.
+     */
+    LaunchedEffect(statusRef, ownerId, status?.id, preview.available, posterUrl) {
+        if (ownerId.isBlank() || statusRef.isBlank()) return@LaunchedEffect
+        val live = status ?: return@LaunchedEffect
+        if (!preview.available || kept != null) return@LaunchedEffect
+        val bytes = posterUrl?.let { url ->
+            withContext(Dispatchers.IO) {
+                StatusMediaStore.bytesOrNull(context, url, statusRef, preview.ownerId)
+            }
+        }
+        val snapshot = statusSnapshotOf(
+            status = live,
+            nowMs = System.currentTimeMillis(),
+            hasPoster = bytes != null && bytes.isNotEmpty()
+        ) ?: return@LaunchedEffect
+        val saved = withContext(Dispatchers.IO) {
+            ServiceLocator.statusPreviews.save(ownerId, snapshot, bytes)
+        }
+        if (!saved) return@LaunchedEffect
+        kept = snapshot
+        if (bytes != null) {
+            keptPoster = withContext(Dispatchers.Default) {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }
+        }
+    }
+
+    val accent = if (mine) Color.White else MaterialTheme.colorScheme.primary
+    val secondary = if (mine) Color(0xCCFFFFFF) else NcTheme.extra.textTertiary
+    val line = when {
+        preview.text.isNotBlank() -> preview.text
+        preview.kind == StatusReplyPreview.Kind.Photo -> "Photo status"
+        preview.kind == StatusReplyPreview.Kind.Video -> "Video status"
+        preview.kind == StatusReplyPreview.Kind.Text -> "Text status"
+        else -> "Status unavailable"
+    }
+    // The update that was answered is gone (deleted, aged out, or never on this phone). The
+    // preview stays; the claim that it can be opened does not.
+    val unavailable = !preview.available
+    val decoded = poster ?: keptPoster
+    val hasPoster = posterUrl != null || preview.posterInStore
+    val barHeight = when {
+        hasPoster -> 52.dp
+        preview.text.isNotBlank() || unavailable -> 30.dp
+        else -> 28.dp
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -747,72 +895,143 @@ private fun StatusReplyQuote(type: String, mine: Boolean, onClick: () -> Unit) {
             .background(
                 if (mine) Color(0x33FFFFFF) else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
             )
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp)
+            // Only a live update is opened. A quote whose update is gone says so instead of
+            // handing the feed a reference it can only answer with something else.
+            .clickable {
+                if (preview.available) onClick() else NcToaster.show("Status not available")
+            }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .width(3.dp)
-                .height(28.dp)
+                .height(barHeight)
                 .clip(RoundedCornerShape(2.dp))
-                .background(if (mine) Color.White else MaterialTheme.colorScheme.primary)
+                .background(accent)
         )
-        Column(modifier = Modifier.padding(start = 8.dp)) {
+        // Labels first, then the thumbnail against the trailing edge: the same reading order
+        // WhatsApp's status quote uses — what kind of update this was, then what it looked like.
+        // At 52 dp the picture is recognisable at a glance instead of being a coloured dot.
+        Column(
+            modifier = Modifier
+                .padding(start = 8.dp)
+                .weight(1f)
+        ) {
             Text(
                 text = "Status",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (mine) Color.White else MaterialTheme.colorScheme.primary
+                color = accent
             )
             Text(
-                text = label,
+                text = line,
                 fontSize = 12.sp,
-                color = if (mine) Color(0xCCFFFFFF) else NcTheme.extra.textTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = secondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 1.dp)
             )
+            if (unavailable) {
+                Text(
+                    text = "Status not available",
+                    fontSize = 10.sp,
+                    color = if (mine) Color(0x99FFFFFF) else NcTheme.extra.textMuted,
+                    modifier = Modifier.padding(top = 1.dp)
+                )
+            }
+        }
+
+        if (hasPoster) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0x33FFFFFF)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (decoded != null) {
+                    // Fully qualified: `Image` is also the name of the placeholder icon above.
+                    androidx.compose.foundation.Image(
+                        bitmap = decoded,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (posterUrl != null && !preview.sealed) {
+                    val stable = remember(posterUrl) {
+                        com.nchat.app.network.MediaCacheKeys.stableKey(posterUrl)
+                    }
+                    val request = remember(posterUrl, stable) {
+                        coil.request.ImageRequest.Builder(context)
+                            .data(posterUrl)
+                            .memoryCacheKey(stable)
+                            .diskCacheKey(stable)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = request,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (preview.kind == StatusReplyPreview.Kind.Video) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Video status",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
         }
     }
 }
 
+/**
+ * The bubble's reactions, in the shape WhatsApp gives them and the colours NChat gives them.
+ *
+ * One capsule rather than one chip per emoji: everything a message has collected gathers into a
+ * pill that straddles the bubble's bottom edge, so it reads as a mark left *on* the message and
+ * not as another line *of* it. NChat's own palette stays — white with a hairline shadow for
+ * somebody else's reaction, lavender with a violet border when one of them is this phone's.
+ *
+ * Only three emoji are drawn (the arithmetic lives in [reactionCapsuleFor]); the number at the
+ * end is the honest total, and TalkBack hears the whole sentence rather than a code point.
+ */
 @Composable
-private fun ReactionsRow(reactions: List<Reaction>, mine: Boolean, modifier: Modifier = Modifier) {
+private fun ReactionCapsuleRow(capsule: ReactionCapsule, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(50)
     Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        reactions.forEach { reaction ->
-            val mineReaction = reaction.reactedByMe
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (mineReaction) Color(0xFFEDE9FE) else Color.White)
-                    .then(
-                        if (mineReaction) {
-                            Modifier.border(1.dp, Color(0xFFC4B5FD), CircleShape)
-                        } else {
-                            Modifier.shadow(1.dp, CircleShape)
-                        }
-                    )
-                    .padding(horizontal = 7.dp, vertical = 2.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = reaction.emoji, fontSize = 11.sp)
-                    if (reaction.count > 1) {
-                        Text(
-                            text = reaction.count.toString(),
-                            fontSize = 10.sp,
-                            color = if (mineReaction) {
-                                NcTheme.extra.typing
-                            } else {
-                                NcTheme.extra.textTertiary
-                            },
-                            fontWeight = if (mineReaction) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier.padding(start = 3.dp)
-                        )
-                    }
-                }
+        modifier = modifier
+            .shadow(2.dp, shape)
+            .clip(shape)
+            .background(if (capsule.mineReaction) Color(0xFFEDE9FE) else Color.White)
+            .then(
+                if (capsule.mineReaction) Modifier.border(1.dp, Color(0xFFC4B5FD), shape)
+                else Modifier
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = reactionCapsuleLabel(capsule)
             }
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        capsule.emoji.forEach { emoji ->
+            Text(text = emoji, fontSize = 14.sp)
+        }
+        if (capsule.total > 1) {
+            Text(
+                text = capsule.total.toString(),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (capsule.mineReaction) NcTheme.extra.typing else NcTheme.extra.textTertiary,
+                modifier = Modifier.padding(start = 3.dp)
+            )
         }
     }
 }
@@ -1139,10 +1358,10 @@ private fun VoiceContent(
         )
     }
 
-    // A player per bubble, bound to the local file. Media is served with byte ranges, so a seek
-    // on a downloaded clip is immediate.
-    val player = remember(filePath, generation) {
-        filePath?.let {
+    // Allocate only after playback demand, not when an idle row scrolls into view.
+    var playerRequested by remember(mediaUrl) { mutableStateOf(false) }
+    val player = remember(filePath, generation, playerRequested) {
+        filePath?.takeIf { playerRequested }?.let {
             runCatching {
                 MediaPlayer().apply {
                     setAudioAttributes(
@@ -1188,6 +1407,7 @@ private fun VoiceContent(
 
     /** Gives up on this player and says why; the next tap builds a new one. */
     fun failPlayback(message: String) {
+        playerRequested = false
         playing = false
         playWhenReady = false
         preparing = false
@@ -1251,6 +1471,7 @@ private fun VoiceContent(
      * moment the file lands.
      */
     fun start(from: Int = positionMs) {
+        playerRequested = true
         val current = player
         val path = filePath
         if (current == null || path == null) {
@@ -1354,8 +1575,8 @@ private fun VoiceContent(
     }
 
     // The file arrived while the user was waiting on it: honour the tap that asked for it.
-    LaunchedEffect(filePath) {
-        if (filePath != null && playWhenReady && !prepared && !preparing) {
+    LaunchedEffect(filePath, player) {
+        if (filePath != null && player != null && playWhenReady && !prepared && !preparing) {
             val from = pendingStartAt ?: positionMs
             pendingStartAt = null
             start(from)

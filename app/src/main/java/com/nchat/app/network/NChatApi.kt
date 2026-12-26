@@ -873,6 +873,28 @@ class NChatApi(private val client: ApiClient) {
     }
 
     /**
+     * File-backed counterpart of [uploadMedia]: streams each chunk (or the
+     * single-shot fallback) directly from [file] without buffering the entire
+     * file in JVM heap.
+     */
+    suspend fun uploadMediaFile(
+        fileName: String,
+        mimeType: String,
+        file: java.io.File,
+        purpose: String? = null,
+        onProgress: ((Float) -> Unit)? = null
+    ): MediaDto {
+        val fields = purpose?.let { mapOf("purpose" to it) } ?: emptyMap()
+        val size = file.length()
+        require(size <= MAX_MEDIA_UPLOAD_BYTES) { "The file is too large to send" }
+        if (size > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+            val raw = ChunkedUploader(client).uploadFile(file, fileName, mimeType, fields, onProgress)
+            if (raw != null) return decode(raw)
+        }
+        return decode(client.uploadFile("/media/upload", file, fileName, mimeType, onProgress, fields))
+    }
+
+    /**
      * Uploads a file that was sealed on this phone ([E2eeAttachment]) for one person
      * ([forUser]) or one group ([forGroup]) — the only ones the server will hand it to.
      *
@@ -974,10 +996,13 @@ class NChatApi(private val client: ApiClient) {
     }
     suspend fun fetchProfileKey(ownerId: String): EnvelopeDto? = try { decode(client.get("/e2ee/profile-keys/$ownerId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
 
-    suspend fun distributeStatusKeys(statusId: String, keys: List<GroupKey>) {
-        client.post("/e2ee/status-keys", body { put("status_id", statusId); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+    suspend fun distributeStatusKeys(statusId: String, keys: List<GroupKey>): StatusKeyDistributeResponse {
+        val raw = client.post("/e2ee/status-keys", body { put("status_id", statusId); putJsonArray("keys") { keys.forEach { add(buildJsonObject { put("recipient_id", it.recipientId); put("recipient_identity_key", it.recipientIdentity); put("envelope", it.envelope) }) } } })
+        return runCatching { decode<StatusKeyDistributeResponse>(raw) }.getOrDefault(StatusKeyDistributeResponse())
     }
     suspend fun fetchStatusKey(statusId: String): EnvelopeDto? = try { decode(client.get("/e2ee/status-keys/$statusId")) } catch (e: ApiException) { if (e.status == 404) null else throw e }
+    /** Fetches a status key without collapsing HTTP 404 to null so diagnostics can surface the server message. */
+    suspend fun fetchStatusKeyOrThrow(statusId: String): EnvelopeDto = decode(client.get("/e2ee/status-keys/$statusId"))
     suspend fun fetchStatusKeys(statusIds: List<String>): StatusKeysEnvelope = decode(client.post("/e2ee/status-keys/fetch", body { putJsonArray("status_ids") { statusIds.forEach { add(it) } } }))
 
     suspend fun distributePollKeys(pollId: String, keys: List<GroupKey>) {

@@ -354,4 +354,72 @@ class AccountOnPhoneTest {
         phone.offer.cannotShow()
         assertFalse(phone.offer.asking.value)
     }
+
+    @Test
+    fun coldReplacementClearsPreviousAccountHandoffsWithoutDroppingArrivingAccount() {
+        val server = Server()
+        val phone = Phone(server)
+        val handoffs = linkedMapOf(
+            "alice:s1" to "friends\nf1",
+            "alice:s2" to "only\nf2",
+            "bob:s3" to "friends\nf9",
+            "legacy-no-colon" to "friends\nf0"
+        )
+        val onPhone = AccountOnPhone(
+            endToEnd = phone.endToEnd,
+            reopenLocalState = { },
+            eraseLocalState = { phone.erased = true },
+            restoreOffer = phone.offer,
+            eraseReplacedHandoffs = { arrivingUid ->
+                val keepPrefix = "$arrivingUid:"
+                handoffs.keys.removeAll { !it.startsWith(keepPrefix) }
+            }
+        )
+        phone.account = "alice"
+        onPhone.arrived("alice", existingAccount = true)
+        assertEquals(setOf("alice:s1", "alice:s2"), handoffs.keys)
+
+        // Reset phone with both accounts seeded before alice leaves via LogOut.Keep.
+        handoffs["bob:s3"] = "friends\nf9"
+        handoffs["legacy-no-colon"] = "friends\nf0"
+        onPhone.left(LogOut.Keep)
+        assertEquals(setOf("alice:s1", "alice:s2", "bob:s3", "legacy-no-colon"), handoffs.keys)
+
+        // Bob signs in on a phone that previously held alice -> startedAnew == true.
+        phone.account = "bob"
+        onPhone.arrived("bob", existingAccount = true)
+        assertEquals(true, phone.erased)
+        assertEquals(setOf("bob:s3"), handoffs.keys)
+    }
+
+    @Test
+    fun sameAccountLogOutKeepAndReturnPreservesHandoffs() {
+        val server = Server()
+        val phone = Phone(server)
+        val handoffs = linkedMapOf(
+            "alice:s1" to "friends\nf1",
+            "bob:s9" to "friends\nf9"
+        )
+        var replacedCalls = 0
+        val onPhone = AccountOnPhone(
+            endToEnd = phone.endToEnd,
+            reopenLocalState = { },
+            eraseLocalState = { phone.erased = true },
+            restoreOffer = phone.offer,
+            eraseReplacedHandoffs = { replacedCalls++ }
+        )
+        phone.account = "alice"
+        onPhone.arrived("alice", existingAccount = true)
+        // First arrival for alice clears only prior non-alice entries, so reset fixture for keep/return.
+        replacedCalls = 0
+        handoffs["alice:s1"] = "friends\nf1"
+        handoffs["bob:s9"] = "friends\nf9"
+        phone.erased = null
+
+        onPhone.left(LogOut.Keep)
+        onPhone.arrived("alice", existingAccount = true)
+        assertNull(phone.erased)
+        assertEquals(0, replacedCalls)
+        assertEquals(setOf("alice:s1", "bob:s9"), handoffs.keys)
+    }
 }

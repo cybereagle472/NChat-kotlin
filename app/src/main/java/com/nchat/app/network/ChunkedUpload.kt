@@ -9,6 +9,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.File
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 
 /**
@@ -76,16 +78,60 @@ internal class ChunkedUploader(private val client: ChunkedUploadClient) {
         null
     }
 
+    suspend fun uploadFile(
+        file: File,
+        fileName: String,
+        mimeType: String,
+        fields: Map<String, String>,
+        onProgress: ((Float) -> Unit)? = null,
+    ): String? = try {
+        val total = file.length()
+        if (!file.isFile || total <= 0L) null
+        else sendInternal(
+            total = total,
+            key = sessionKey(file, fields),
+            fileName = fileName,
+            mimeType = mimeType,
+            fields = fields,
+            onProgress = onProgress,
+        ) { from, to ->
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(from)
+                val slice = ByteArray((to - from).toInt())
+                raf.readFully(slice)
+                slice
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
+    }
+
     private suspend fun send(
         bytes: ByteArray,
         fileName: String,
         mimeType: String,
         fields: Map<String, String>,
         onProgress: ((Float) -> Unit)? = null,
-    ): String? {
-        val total = bytes.size.toLong()
-        val key = sessionKey(bytes, fields)
+    ): String? = sendInternal(
+        total = bytes.size.toLong(),
+        key = sessionKey(bytes, fields),
+        fileName = fileName,
+        mimeType = mimeType,
+        fields = fields,
+        onProgress = onProgress,
+    ) { from, to -> bytes.copyOfRange(from.toInt(), to.toInt()) }
 
+    private suspend fun sendInternal(
+        total: Long,
+        key: String,
+        fileName: String,
+        mimeType: String,
+        fields: Map<String, String>,
+        onProgress: ((Float) -> Unit)? = null,
+        readSlice: (from: Long, to: Long) -> ByteArray,
+    ): String? {
         var sessionId = MediaFiles.chunkedSession(key)
         var received: Set<Int> = emptySet()
         var chunkSize = DEFAULT_CHUNK_BYTES
@@ -113,7 +159,7 @@ internal class ChunkedUploader(private val client: ChunkedUploadClient) {
                 buildJsonObject {
                     put("file_name", fileName)
                     put("mime_type", mimeType)
-                    put("file_size", bytes.size)
+                    put("file_size", total)
                     fields.forEach { (name, value) -> put(name, value) }
                 },
             )
@@ -136,15 +182,15 @@ internal class ChunkedUploader(private val client: ChunkedUploadClient) {
         if (total > 0) onProgress?.invoke(sent.toFloat() / total)
 
         for (part in (1..partCount).filterNot { it in received }) {
-            val from = ((part - 1) * chunkSize).toInt()
-            val to = minOf(from + chunkSize, bytes.size)
-            val slice = bytes.copyOfRange(from, to)
+            val from = (part - 1) * chunkSize.toLong()
+            val to = minOf(from + chunkSize.toLong(), total)
+            val slice = readSlice(from, to)
             putPartWithRetry(session, part, slice)
             sent += slice.size
             if (total > 0) onProgress?.invoke(sent.toFloat() / total)
         }
 
-        val completed = client.post("/media/chunked/$session")
+        val completed = client.post("/media/chunked/$session/complete")
         MediaFiles.forgetChunkedSession(key)
         return completed
     }
@@ -183,6 +229,24 @@ internal class ChunkedUploader(private val client: ChunkedUploadClient) {
                 val end = minOf(offset + DEFAULT_CHUNK_BYTES, bytes.size)
                 digest.update(bytes, offset, end - offset)
                 offset = end
+            }
+            return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        }
+
+        /** Streaming equivalent of [sessionKey] for file-backed uploads. */
+        internal fun sessionKey(file: File, fields: Map<String, String>): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(
+                fields.entries.sortedBy { it.key }.joinToString("|") { "${it.key}=${it.value}" }
+                    .toByteArray(Charsets.UTF_8),
+            )
+            val buffer = ByteArray(DEFAULT_CHUNK_BYTES)
+            file.inputStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read > 0) digest.update(buffer, 0, read)
+                }
             }
             return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         }

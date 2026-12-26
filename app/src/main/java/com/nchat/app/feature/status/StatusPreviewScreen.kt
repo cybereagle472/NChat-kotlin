@@ -107,7 +107,8 @@ fun StatusPreviewScreen(
                     durationMs = media.durationMs,
                     thumbnailBytes = media.thumbnailBytes,
                     clientId = session.mediaClientIds.getOrElse(index) { "" },
-                    muted = media.muted
+                    muted = media.muted,
+                    localFile = media.localFile
                 )
             }
             repo.createMediaBatch(items, session.privacy, session.audienceIds.toList())

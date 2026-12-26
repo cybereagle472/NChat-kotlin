@@ -106,3 +106,30 @@ internal fun List<TimelineItem>.indexOfMessage(messageId: String): Int = indexOf
         else -> false
     }
 }
+
+/** History prepends and typing changes are not outgoing sends. */
+internal fun shouldFollowConversation(
+    previousNewestId: String?,
+    newestId: String?,
+    newestIsMine: Boolean,
+    wasAtBottom: Boolean,
+    newestAlreadyPresent: Boolean = false,
+): Boolean = wasAtBottom || (
+    previousNewestId != null && newestId != null &&
+        previousNewestId != newestId && newestIsMine && !newestAlreadyPresent
+    )
+
+/** Per-build cache, keyed by local calendar day (not fixed 24-hour UTC buckets). */
+internal fun cachedDayLabels(label: (Long) -> String): (Long) -> String {
+    val calendar = java.util.Calendar.getInstance()
+    val labels = HashMap<Triple<Int, Int, Int>, String>()
+    return { timestamp ->
+        calendar.timeInMillis = timestamp
+        val key = Triple(
+            calendar.get(java.util.Calendar.ERA),
+            calendar.get(java.util.Calendar.YEAR),
+            calendar.get(java.util.Calendar.DAY_OF_YEAR)
+        )
+        labels.getOrPut(key) { label(timestamp) }
+    }
+}

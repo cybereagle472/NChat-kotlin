@@ -6,6 +6,8 @@ import com.nchat.app.data.local.ChatListCache
 import com.nchat.app.data.local.GroupListCache
 import com.nchat.app.data.local.MessageStore
 import com.nchat.app.data.local.OutboxStore
+import com.nchat.app.data.local.ChatSettingsStore
+import com.nchat.app.data.local.ReadMarkStore
 import com.nchat.app.data.local.VoiceClipStore
 import com.nchat.app.data.model.OutboxEntry
 import com.nchat.app.data.model.Chat
@@ -25,6 +27,7 @@ import com.nchat.app.network.ApiException
 import com.nchat.app.network.ChatDto
 import com.nchat.app.network.PollDto
 import com.nchat.app.core.util.MediaPreparer
+import com.nchat.app.core.util.unreadAfterLocalRead
 import com.nchat.app.network.E2eeAttachment
 import com.nchat.app.network.E2eeClient
 import com.nchat.app.network.E2eePayload
@@ -50,13 +53,17 @@ import com.nchat.app.network.SealedMessaging
 import com.nchat.app.network.TokenStore
 import com.nchat.app.network.UserDto
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
@@ -107,6 +114,22 @@ class RemoteChatRepository(
      * the server's answer is merged on top, exactly like the chat list and the friend graph.
      */
     private val messages: MessageStore? = null,
+    /**
+     * When each chat was last read **here** — see [com.nchat.app.data.local.ReadMarkStore].
+     *
+     * The in-memory marks alone did not survive a restart, so a chat read offline came back
+     * unread after the app was killed. The store makes the local read last as long as the
+     * account does, and it can only shrink a badge, never invent one.
+     */
+    private val readMarksStore: ReadMarkStore? = null,
+    /**
+     * The per-chat settings the server last confirmed — today the disappearing-messages timer.
+     *
+     * Without it a chat opened as if it had no timer until `GET /disappearing-timer` answered,
+     * and offline it never showed one: a chat that deletes messages after seven days could sit
+     * there claiming "Off". See [ChatSettingsStore].
+     */
+    private val settingsStore: ChatSettingsStore? = null,
     /**
      * Whether the device has a usable connection right now (`NetworkMonitor`).
      *
@@ -159,8 +182,11 @@ class RemoteChatRepository(
      * phone has no key for it. Called for every such message, from whichever thread maps it; the
      * platform layer decides whether that is worth a question (see [RestoreOffer]).
      */
-    private val onCannotShow: () -> Unit = {}
+    private val onCannotShow: () -> Unit = {},
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ChatRepository {
+
+    private val outboxRunner = SerialOutboxRunner(scope, ioDispatcher)
 
 
     /** How long a received "typing" indicator survives without a refresh (WhatsApp-like). */
@@ -181,6 +207,43 @@ class RemoteChatRepository(
 
     private val _disappearingTimers = MutableStateFlow<Map<String, DisappearingTimer>>(emptyMap())
     override val disappearingTimers: StateFlow<Map<String, DisappearingTimer>> = _disappearingTimers.asStateFlow()
+
+    /** Whose kept timers [_disappearingTimers] started from; a new account starts from its own. */
+    @Volatile private var settingsOwner: String? = null
+    @Volatile private var settingsWrite: kotlinx.coroutines.Job? = null
+
+    /**
+     * Paints the timers this phone already knew, so a chat is not drawn as "Off" while the
+     * server is being asked.
+     */
+    private fun refreshKeptTimers() {
+        val owner = tokens.userId.orEmpty()
+        if (owner == settingsOwner) return
+        val kept = if (owner.isBlank()) {
+            emptyMap()
+        } else {
+            runCatching { settingsStore?.timers(owner) }.getOrNull().orEmpty()
+        }
+        if (kept.isNotEmpty()) {
+            // A live answer already in memory always wins over the file.
+            _disappearingTimers.update { live -> kept + live }
+        }
+        settingsOwner = owner
+    }
+
+    /** Writes what the server just confirmed, behind a short delay so a burst is one write. */
+    private fun persistTimers() {
+        settingsWrite?.cancel()
+        settingsWrite = scope.launch(Dispatchers.IO) {
+            delay(SETTINGS_WRITE_DELAY_MS)
+            val owner = tokens.userId.orEmpty()
+            val store = settingsStore ?: return@launch
+            if (owner.isBlank() || owner != settingsOwner) return@launch
+            runCatching {
+                store.save(owner, _disappearingTimers.value.mapValues { (_, timer) -> timer.seconds })
+            }
+        }
+    }
 
     private val _polls = MutableStateFlow<Map<String, Poll>>(emptyMap())
     override val polls: StateFlow<Map<String, Poll>> = _polls.asStateFlow()
@@ -269,6 +332,11 @@ class RemoteChatRepository(
     init {
         // Disk first (instant list), then the server's copy replaces it.
         _chats.value = cache?.load().orEmpty()
+        // The reads this phone already performed, so a restart does not put the badges back.
+        scope.launch(Dispatchers.IO) { runCatching { refreshReadMarks() } }
+        // The timers this phone already knew, so a chat is not drawn as "Off" until the network
+        // answers — or, offline, for good.
+        scope.launch(Dispatchers.IO) { runCatching { refreshKeptTimers() } }
         /*
          * Group ids from the cached list, before `/groups` has answered.
          *
@@ -451,6 +519,9 @@ class RemoteChatRepository(
     }
 
     private suspend fun reload() {
+        // Signed in as somebody else since the last load: their marks, not the previous account's.
+        runCatching { refreshReadMarks() }
+        runCatching { refreshKeptTimers() }
         val directResult = runCatching { api.chats().chats }
         val groupResult = runCatching { api.groups().groups }
         val direct = directResult.getOrDefault(emptyList())
@@ -898,6 +969,7 @@ class RemoteChatRepository(
     ) {
         val body = text.trim()
         if (body.isEmpty()) return
+        val ownerId = OutboxOwnerGuard.captureOwner { myId } ?: return
         val localId = newClientId()
         val local = baseMessage(chatId, localId, body).copy(
             replyToId = replyToId,
@@ -908,53 +980,68 @@ class RemoteChatRepository(
         )
         appendLocal(chatId, local)
         preview(chatId, local, DeliveryState.Sending)
-        if (!enqueue(
-            OutboxEntry(
-                clientId = localId,
-                chatId = chatId,
-                isGroup = isGroup(chatId),
-                ownerId = myId,
-                text = body,
-                replyTo = replyToId,
-                statusRef = statusRef,
-                statusType = statusType
-            )
-        )) return
-        dispatch(chatId, localId) { clientId ->
-            if (isGroup(chatId)) {
-                sendGroup(chatId, clientId, type = "text", content = body, replyTo = replyToId)
-            } else {
-                sendDirect(
-                    chatId, clientId, type = "text", content = body, replyTo = replyToId,
-                    statusRef = statusRef, statusType = statusType
+        // Queue write is sealed file I/O: run serially on IO after painting the bubble.
+        val accepted = outboxRunner.submit {
+            if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@submit
+            if (!enqueue(
+                OutboxEntry(
+                    clientId = localId,
+                    chatId = chatId,
+                    isGroup = isGroup(chatId),
+                    ownerId = ownerId,
+                    text = body,
+                    replyTo = replyToId,
+                    statusRef = statusRef,
+                    statusType = statusType
                 )
+            )) return@submit
+            dispatch(chatId, localId, ownerId) { clientId ->
+                if (isGroup(chatId)) {
+                    sendGroup(chatId, clientId, type = "text", content = body, replyTo = replyToId)
+                } else {
+                    sendDirect(
+                        chatId, clientId, type = "text", content = body, replyTo = replyToId,
+                        statusRef = statusRef, statusType = statusType
+                    )
+                }
             }
+        }
+        if (!accepted && OutboxOwnerGuard.isStillOwner(ownerId) { myId }) {
+            markFailed(chatId, localId, "Couldn't queue the message on this device")
         }
     }
 
     override fun sendLocation(chatId: String, latitude: Double, longitude: Double) {
+        val ownerId = OutboxOwnerGuard.captureOwner { myId } ?: return
         val coords = String.format(java.util.Locale.US, "%.6f,%.6f", latitude, longitude)
         val localId = newClientId()
         val local = baseMessage(chatId, localId, coords).copy(kind = MessageKind.Location)
         appendLocal(chatId, local)
         preview(chatId, local, DeliveryState.Sending)
         // Queued like any other message: sharing a position in a tunnel must not be lost.
-        if (!enqueue(
-            OutboxEntry(
-                clientId = localId,
-                chatId = chatId,
-                isGroup = isGroup(chatId),
-                ownerId = myId,
-                text = coords,
-                type = "location"
-            )
-        )) return
-        dispatch(chatId, localId) { clientId ->
-            if (isGroup(chatId)) {
-                sendGroup(chatId, clientId, type = "location", content = coords, replyTo = null)
-            } else {
-                sendDirect(chatId, clientId, type = "location", content = coords, replyTo = null)
+        // Queue write is sealed file I/O: run serially on IO after painting the bubble.
+        val accepted = outboxRunner.submit {
+            if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@submit
+            if (!enqueue(
+                OutboxEntry(
+                    clientId = localId,
+                    chatId = chatId,
+                    isGroup = isGroup(chatId),
+                    ownerId = ownerId,
+                    text = coords,
+                    type = "location"
+                )
+            )) return@submit
+            dispatch(chatId, localId, ownerId) { clientId ->
+                if (isGroup(chatId)) {
+                    sendGroup(chatId, clientId, type = "location", content = coords, replyTo = null)
+                } else {
+                    sendDirect(chatId, clientId, type = "location", content = coords, replyTo = null)
+                }
             }
+        }
+        if (!accepted && OutboxOwnerGuard.isStillOwner(ownerId) { myId }) {
+            markFailed(chatId, localId, "Couldn't queue the message on this device")
         }
     }
 
@@ -1177,6 +1264,7 @@ class RemoteChatRepository(
         replyToId: String?
     ) {
         if (bytes.isEmpty()) return
+        val ownerId = OutboxOwnerGuard.captureOwner { myId } ?: return
         val localId = newClientId()
         val localFile = voiceClips?.save(localId, bytes, extensionFor(mimeType, fileName))
         // A pending clip is playable by its own author straight away (`MediaPlayer` reads a
@@ -1201,7 +1289,7 @@ class RemoteChatRepository(
             clientId = localId,
             chatId = chatId,
             isGroup = isGroup(chatId),
-            ownerId = myId,
+            ownerId = ownerId,
             text = "Voice message",
             // `voice`, not `audio`: the web client only recognises `message.type === 'voice'`
             // (`ChatView.tsx:130`, `:2207`), so an `audio` row arrives there as a text bubble
@@ -1218,11 +1306,18 @@ class RemoteChatRepository(
             markFailed(chatId, localId, "Couldn't save the recording on this device")
             return
         }
-        if (!enqueue(entry)) return
-        // Offline is not a failure — the entry above *is* the send, and `flushOutbox()` (on the
-        // way back up) finishes it. The bubble keeps its clock, exactly like a queued text.
-        if (!online()) return
-        scope.launch { deliver(entry) }
+        // Queue write is file I/O: run serially on IO without stalling the next enqueue.
+        val accepted = outboxRunner.submit {
+            if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@submit
+            if (!enqueue(entry)) return@submit
+            // Offline is not a failure — the entry above *is* the send, and `flushOutbox()` (on the
+            // way back up) finishes it. The bubble keeps its clock, exactly like a queued text.
+            if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId } || !online()) return@submit
+            scope.launch(ioDispatcher) { deliver(entry, ownerId) }
+        }
+        if (!accepted && OutboxOwnerGuard.isStillOwner(ownerId) { myId }) {
+            markFailed(chatId, localId, "Couldn't queue the message on this device")
+        }
     }
 
     override fun sendMedia(
@@ -1265,6 +1360,7 @@ class RemoteChatRepository(
         viewOnce: Boolean = false,
         prepare: suspend () -> com.nchat.app.core.util.PickedFile
     ) {
+        val ownerId = OutboxOwnerGuard.captureOwner { myId } ?: return
         val localId = newClientId()
         val body = caption?.trim().orEmpty()
         val effectiveViewOnce = viewOnce && !isGroup(chatId) && (kind == MessageKind.Photo || kind == MessageKind.Video)
@@ -1280,6 +1376,7 @@ class RemoteChatRepository(
         preview(chatId, local, DeliveryState.Sending)
 
         scope.launch {
+            if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
             if (!deliveryGate.tryAcquire(localId)) return@launch
             try {
                 val file = try {
@@ -1287,6 +1384,7 @@ class RemoteChatRepository(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (problem: Exception) {
+                    if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                     setUploadProgress(chatId, localId, null)
                     markFailed(chatId, localId, problem.message?.takeIf { it.isNotBlank() } ?: "couldn't prepare the file")
                     return@launch
@@ -1296,6 +1394,7 @@ class RemoteChatRepository(
                 val bytes = file.bytes
                 val thumbnail = file.thumbnail
                 if (effectiveViewOnce && !online()) {
+                    if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                     setUploadProgress(chatId, localId, null)
                     markFailed(chatId, localId, "View-once media needs a connection and cannot be queued")
                     return@launch
@@ -1308,17 +1407,19 @@ class RemoteChatRepository(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
+                    if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                     setUploadProgress(chatId, localId, null)
                     markFailed(chatId, localId, error.describeSend())
                     return@launch
                 }
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                 if (seals) {
                     sendSealedMedia(
                         OutboxEntry(
                             clientId = localId,
                             chatId = chatId,
                             isGroup = isGroup(chatId),
-                            ownerId = myId,
+                            ownerId = ownerId,
                             text = body,
                             type = kind.wireType(),
                             fileName = fileName,
@@ -1330,18 +1431,23 @@ class RemoteChatRepository(
                     )
                     return@launch
                 }
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                 // 1) upload the file (and its preview), 2) send a message that points at both.
                 val media = runCatching {
                     api.uploadMedia(fileName, mimeType, bytes) { fraction ->
-                        setUploadProgress(chatId, localId, fraction)
+                        if (OutboxOwnerGuard.isStillOwner(ownerId) { myId }) {
+                            setUploadProgress(chatId, localId, fraction)
+                        }
                     }
                 }.getOrElse { error ->
                     if (error is CancellationException) throw error
+                    if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                     setUploadProgress(chatId, localId, null)
                     markFailed(chatId, localId)
                     NcToaster.show("Upload failed — ${error.describeSend()}")
                     return@launch
                 }
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                 val uploadedUrl = media.url.shareableMediaUrl()
                 if (uploadedUrl == null) {
                     setUploadProgress(chatId, localId, null)
@@ -1355,16 +1461,17 @@ class RemoteChatRepository(
                         context = ctx,
                         db = com.nchat.app.data.ServiceLocator.mediaDatabase,
                         store = com.nchat.app.data.ServiceLocator.mediaStore,
-                        ownerId = myId,
+                        ownerId = ownerId,
                         messageId = localId,
                         chatId = chatId,
                         remoteUrl = uploadedUrl,
                         bytes = bytes,
                         fileName = fileName,
                         mimeType = mimeType,
-                        senderId = myId
+                        senderId = ownerId
                     )
                 }
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                 // The file is on the server; what is left is a small JSON post, not worth a ring.
                 //
                 // The bubble switches to the uploaded file immediately instead of waiting for the
@@ -1377,6 +1484,7 @@ class RemoteChatRepository(
                     }
                 }
                 val thumb = thumbnail?.let { preview ->
+                    if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                     // `thumb-clip.mp4` would be served back as `image/jpeg` bytes behind an .mp4
                     // name, which confuses players and image loaders alike; give it a .jpg.
                     val stem = fileName.substringBeforeLast('.', fileName)
@@ -1389,7 +1497,7 @@ class RemoteChatRepository(
                     clientId = localId,
                     chatId = chatId,
                     isGroup = isGroup(chatId),
-                    ownerId = myId,
+                    ownerId = ownerId,
                     text = body,
                     type = kind.wireType(),
                     mediaUrl = uploadedUrl,
@@ -1397,11 +1505,13 @@ class RemoteChatRepository(
                     fileName = fileName,
                     fileSize = media.fileSize?.toString()
                 )
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                 // A view-once file is never put in the durable outbox; retrying it from disk
                 // would turn one-time media into persistent local storage.
                 if (!effectiveViewOnce && !enqueue(queuedEntry)) return@launch
                 var failure: Throwable? = null
                 val created = sendWithRetry(onFailure = { failure = it }) {
+                    if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) throw CancellationException("account changed")
                     // Same as voice: the URL goes in `content` too, so a client that only reads
                     // `content` (the reference web app) still finds the file.
                     val wireBody = uploadedUrl
@@ -1430,13 +1540,19 @@ class RemoteChatRepository(
                     }
                 }
                 if (created == null) {
-                    val transient = isTransientSendFailure(failure)
-                    if (effectiveViewOnce && !transient) runCatching { api.deleteMedia(uploadedUrl) }
-                    if (transient && outbox != null && !effectiveViewOnce) return@launch
-                    if (effectiveViewOnce || transient) markFailed(chatId, localId, failure?.describeSend())
-                    else failAndDequeue(chatId, localId, failure)
+                    OutboxOwnerGuard.handleMediaSendFailure(
+                        ownerId = ownerId,
+                        currentUserId = { myId },
+                        viewOnce = effectiveViewOnce,
+                        transient = isTransientSendFailure(failure),
+                        hasOutbox = outbox != null,
+                        deleteOrphan = { api.deleteMedia(uploadedUrl) },
+                        onMarkFailed = { markFailed(chatId, localId, failure?.describeSend()) },
+                        onFailAndDequeue = { failAndDequeue(chatId, localId, failure) }
+                    )
                     return@launch
                 }
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                 outbox?.remove(localId)
                 replaceLocal(chatId, localId, created.toModel(chatId).copy(state = DeliveryState.Sent))
                 previewFromLast(chatId)
@@ -1468,6 +1584,7 @@ class RemoteChatRepository(
             NcToaster.show("Send the attachment before forwarding it")
             return
         }
+        val ownerId = OutboxOwnerGuard.captureOwner { myId } ?: return
         val voice = source.kind == MessageKind.Voice
         val localId = newClientId()
         val local = baseMessage(targetChatId, localId, source.text).copy(
@@ -1485,7 +1602,7 @@ class RemoteChatRepository(
             clientId = localId,
             chatId = targetChatId,
             isGroup = isGroup(targetChatId),
-            ownerId = myId,
+            ownerId = ownerId,
             text = source.text,
             type = source.kind.wireType(),
             mediaUrl = media,
@@ -1496,19 +1613,29 @@ class RemoteChatRepository(
             fileName = source.fileName
         )
         if (sealedSource == null) {
-            if (!enqueue(entry)) return
-            if (!online()) return
-            scope.launch { deliver(entry) }
+            val accepted = outboxRunner.submit {
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@submit
+                if (!enqueue(entry)) return@submit
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId } || !online()) return@submit
+                scope.launch(ioDispatcher) { deliver(entry, ownerId) }
+            }
+            if (!accepted && OutboxOwnerGuard.isStillOwner(ownerId) { myId }) {
+                markFailed(targetChatId, localId, "Couldn't queue the message on this device")
+            }
             return
         }
         // Opened here, the file becomes a file of this phone's like one just picked: it is
         // queued with its content, and delivery seals it anew for the conversation it goes to
         // (or uploads it readable, where that conversation is not encrypted).
         scope.launch {
+            if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
             val content = MediaFiles.bytes(source.mediaUrl.orEmpty()).getOrNull()
+            if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
             val saved = content?.let { voiceClips?.save(localId, it, sealedSource.extension) }
             if (saved == null) {
-                markFailed(targetChatId, localId, "couldn't open the attachment to forward it")
+                if (OutboxOwnerGuard.isStillOwner(ownerId) { myId }) {
+                    markFailed(targetChatId, localId, "couldn't open the attachment to forward it")
+                }
                 return@launch
             }
             val picture = source.thumbnailUrl?.takeIf { !voice && it.startsWith("file://") }
@@ -1519,9 +1646,15 @@ class RemoteChatRepository(
                 mimeType = mimeFor(source.kind, sealedSource.extension),
                 thumbnailUrl = if (voice) entry.thumbnailUrl else MediaPreparer.inlinePreview(picture)?.let { SealedMedia.inlineImage(it) }
             )
-            if (!enqueue(ready)) return@launch
-            if (!online()) return@launch
-            deliver(ready)
+            val accepted = outboxRunner.submit {
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@submit
+                if (!enqueue(ready)) return@submit
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId } || !online()) return@submit
+                scope.launch(ioDispatcher) { deliver(ready, ownerId) }
+            }
+            if (!accepted && OutboxOwnerGuard.isStillOwner(ownerId) { myId }) {
+                markFailed(targetChatId, localId, "Couldn't queue the message on this device")
+            }
         }
     }
 
@@ -1550,23 +1683,35 @@ class RemoteChatRepository(
      * address with the key in the fragment ([SealedMedia]), so a retry — in a moment or after a
      * restart — sends the same file again instead of sealing and uploading another.
      */
-    private suspend fun uploadSealedFile(row: OutboxEntry, content: ByteArray, cacheOnDevice: Boolean = true): OutboxEntry {
+    private suspend fun uploadSealedFile(
+        row: OutboxEntry,
+        content: ByteArray,
+        cacheOnDevice: Boolean = true,
+        expectedOwnerId: String = row.ownerId
+    ): OutboxEntry {
+        val owner = expectedOwnerId.ifBlank { row.ownerId }
         check(content.isNotEmpty()) { "the attachment is empty" }
         check(content.size <= E2eeAttachment.MAX_BYTES) { "this file is too large to send encrypted (the limit is 44 MB)" }
         val key = E2eeAttachment.newKey()
         val sealedBytes = withContext(Dispatchers.Default) { E2eeAttachment.seal(key, content) }
+        if (!OutboxOwnerGuard.canDeliver(owner, row.ownerId) { myId }) throw CancellationException("account changed")
         val uploaded = try {
             api.uploadSealed(
                 sealedBytes,
                 forUser = row.chatId.takeIf { !row.isGroup },
                 forGroup = row.chatId.takeIf { row.isGroup }
-            ) { fraction -> setUploadProgress(row.chatId, row.clientId, fraction) }
+            ) { fraction ->
+                if (OutboxOwnerGuard.isStillOwner(owner) { myId }) {
+                    setUploadProgress(row.chatId, row.clientId, fraction)
+                }
+            }
         } catch (refusal: ApiException) {
             // A server that cannot keep sealed files yet (its database is one step behind the
             // code). Waiting will not change that, and the file does not go out readable instead.
             if (refusal.status == NChatApi.KEYS_NOT_SET_UP) error("the server can't store encrypted files yet")
             throw refusal
         }
+        if (!OutboxOwnerGuard.canDeliver(owner, row.ownerId) { myId }) throw CancellationException("account changed")
         val url = uploaded.url.shareableMediaUrl()?.takeIf { SealedMedia.isOn(mediaRoot, it) }
             ?: throw IOException("The upload did not return a usable address")
         val address = SealedMedia.address(url, key, content.size.toLong(), SealedMedia.extensionFor(row.mimeType, row.fileName))
@@ -1628,33 +1773,46 @@ class RemoteChatRepository(
     private suspend fun sendSealedMedia(entry: OutboxEntry, content: ByteArray, viewOnce: Boolean = false) {
         val chatId = entry.chatId
         val localId = entry.clientId
+        if (!OutboxOwnerGuard.isStillOwner(entry.ownerId) { myId }) return
         val row = try {
-            uploadSealedFile(entry, content, cacheOnDevice = !viewOnce)
+            uploadSealedFile(entry, content, cacheOnDevice = !viewOnce, expectedOwnerId = entry.ownerId)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
+            if (!OutboxOwnerGuard.isStillOwner(entry.ownerId) { myId }) return
             setUploadProgress(chatId, localId, null)
             markFailed(chatId, localId, error.describeSend())
             return
         }
+        if (!OutboxOwnerGuard.isStillOwner(entry.ownerId) { myId }) return
         setUploadProgress(chatId, localId, null)
         updateMessages(chatId) { messages ->
             messages.map { if (it.id == localId) it.copy(mediaUrl = row.mediaUrl, thumbnailUrl = row.thumbnailUrl) else it }
         }
+        if (!OutboxOwnerGuard.isStillOwner(entry.ownerId) { myId }) return
         if (!viewOnce && !enqueue(row)) return
         var failure: Throwable? = null
-        val created = sendWithRetry(onFailure = { failure = it }) { sendSealedFile(row, viewOnce) }
+        val created = sendWithRetry(onFailure = { failure = it }) {
+            if (!OutboxOwnerGuard.isStillOwner(entry.ownerId) { myId }) throw CancellationException("account changed")
+            sendSealedFile(row, viewOnce)
+        }
         if (created == null) {
-            val transient = isTransientSendFailure(failure)
-            // If the message could not be created, the uploaded one-time blob has no recipient:
-            // remove it immediately rather than leaving an orphan on the server.
-            if (viewOnce && !transient) runCatching { api.deleteMedia(row.mediaUrl.orEmpty()) }
-            // Ordinary media is safely queued; view-once media is deliberately memory-only and fails visibly instead.
-            if (transient && outbox != null && !viewOnce) return
-            if (viewOnce || transient) markFailed(chatId, localId, failure?.describeSend())
-            else failAndDequeue(chatId, localId, failure)
+            OutboxOwnerGuard.handleMediaSendFailure(
+                ownerId = entry.ownerId,
+                currentUserId = { myId },
+                viewOnce = viewOnce,
+                transient = isTransientSendFailure(failure),
+                hasOutbox = outbox != null,
+                // If the message could not be created, the uploaded one-time blob has no recipient:
+                // remove it immediately rather than leaving an orphan on the server.
+                deleteOrphan = { api.deleteMedia(row.mediaUrl.orEmpty()) },
+                // Ordinary media is safely queued; view-once media is deliberately memory-only and fails visibly instead.
+                onMarkFailed = { markFailed(chatId, localId, failure?.describeSend()) },
+                onFailAndDequeue = { failAndDequeue(chatId, localId, failure) }
+            )
             return
         }
+        if (!OutboxOwnerGuard.isStillOwner(entry.ownerId) { myId }) return
         outbox?.remove(localId)
         replaceLocal(chatId, localId, created.toModel(chatId).copy(state = DeliveryState.Sent))
         previewFromLast(chatId)
@@ -1673,13 +1831,17 @@ class RemoteChatRepository(
     private fun dispatch(
         chatId: String,
         localId: String,
+        ownerId: String,
         send: suspend (clientId: String) -> com.nchat.app.network.MessageEnvelope
     ) {
-        scope.launch {
+        if (ownerId.isBlank()) return
+        scope.launch(ioDispatcher) {
+            if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
             if (!deliveryGate.tryAcquire(localId)) return@launch
             try {
                 // A reconnect flush or deletion may have removed this entry already.
                 if (outbox != null && outbox.find(localId) == null) return@launch
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                 /*
                  * Offline is not a failure.
                  *
@@ -1694,7 +1856,11 @@ class RemoteChatRepository(
                 if (!online()) return@launch
 
                 var failure: Throwable? = null
-                val created = sendWithRetry(onFailure = { error -> failure = error }) { send(localId) }
+                val created = sendWithRetry(onFailure = { error -> failure = error }) {
+                    if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) throw CancellationException("account changed")
+                    send(localId)
+                }
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@launch
                 if (created == null) {
                     val transient = isTransientSendFailure(failure)
                     if (transient && outbox != null) return@launch
@@ -1749,10 +1915,13 @@ class RemoteChatRepository(
      */
     fun flushOutbox() {
         val store = outbox ?: return
-        val me = myId
-        if (me.isEmpty()) return
+        val me = OutboxOwnerGuard.captureOwner { myId } ?: return
         scope.launch {
-            store.all().filter { it.ownerId == me || it.ownerId.isEmpty() }.forEach { entry -> deliver(entry) }
+            if (!OutboxOwnerGuard.isStillOwner(me) { myId }) return@launch
+            store.all().filter { it.ownerId == me || it.ownerId.isEmpty() }.forEach { entry ->
+                if (!OutboxOwnerGuard.isStillOwner(me) { myId }) return@launch
+                deliver(entry, expectedOwnerId = me)
+            }
         }
     }
 
@@ -1761,20 +1930,33 @@ class RemoteChatRepository(
      *
      * A permanent refusal is surfaced immediately; transient failures stay queued.
      */
-    private suspend fun deliver(entry: OutboxEntry) {
+    private suspend fun deliver(entry: OutboxEntry, expectedOwnerId: String? = null) = withContext(ioDispatcher) {
+        deliverOnIo(entry, expectedOwnerId)
+    }
+
+    private suspend fun deliverOnIo(entry: OutboxEntry, expectedOwnerId: String? = null) {
+        val activeOwner = expectedOwnerId?.takeIf { it.isNotBlank() } ?: entry.ownerId
+        if (!OutboxOwnerGuard.canDeliver(activeOwner, entry.ownerId) { myId }) return
         if (!deliveryGate.tryAcquire(entry.clientId)) return
         try {
             val store = outbox
             // The flush snapshot can be stale after a successful send or deletion.
             val saved = if (store != null) store.find(entry.clientId) ?: return else entry
-            if (saved.ownerId.isNotEmpty() && saved.ownerId != myId) return
+            if (!OutboxOwnerGuard.canDeliver(activeOwner, saved.ownerId) { myId }) return
             var row = saved.prepareMediaForDelivery() ?: run {
-                onDeliveryFailure(saved, IllegalStateException("The attachment is not available to send"))
+                if (OutboxOwnerGuard.isStillOwner(activeOwner) { myId }) {
+                    onDeliveryFailure(saved, IllegalStateException("The attachment is not available to send"))
+                }
                 return
             }
-            if (row != saved && store != null && !store.replaceIfPresent(row)) {
-                NcToaster.show("Couldn't update the message queue; check device storage")
-                return
+            if (row != saved && store != null) {
+                if (!OutboxOwnerGuard.canDeliver(activeOwner, row.ownerId) { myId }) return
+                if (!store.replaceIfPresent(row)) {
+                    if (OutboxOwnerGuard.isStillOwner(activeOwner) { myId }) {
+                        NcToaster.show("Couldn't update the message queue; check device storage")
+                    }
+                    return
+                }
             }
             /*
              * A file for one person. In an encrypted conversation it is sealed before it is
@@ -1785,27 +1967,30 @@ class RemoteChatRepository(
             val hasFile = !row.mediaUrl.isNullOrBlank() || !row.localFile.isNullOrBlank()
             var sealedFile = SealedMedia.isSealed(row.mediaUrl)
             if (hasFile && !sealedFile) {
+                if (!OutboxOwnerGuard.canDeliver(activeOwner, row.ownerId) { myId }) return
                 val prepared = try {
                     if (sealsFilesFor(row.chatId)) {
                         val content = (if (!row.localFile.isNullOrBlank()) voiceClips?.read(row.localFile) else null)
                             ?: row.mediaUrl?.takeIf { it.isNotBlank() }?.let { MediaFiles.bytes(it).getOrThrow() }
                             ?: error("the attachment is not available to send")
-                        uploadSealedFile(row, content)
+                        uploadSealedFile(row, content, expectedOwnerId = activeOwner)
                     } else {
                         null
                     }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
+                    if (!OutboxOwnerGuard.isStillOwner(activeOwner) { myId }) return
                     setUploadProgress(row.chatId, row.clientId, null)
                     onDeliveryFailure(row, error)
                     return
                 }
                 if (prepared != null) {
+                    if (!OutboxOwnerGuard.canDeliver(activeOwner, row.ownerId) { myId }) return
                     setUploadProgress(row.chatId, row.clientId, null)
                     row = prepared
                     if (store != null && !store.replaceIfPresent(row)) {
-                        if (store.find(row.clientId) != null) {
+                        if (OutboxOwnerGuard.isStillOwner(activeOwner) { myId } && store.find(row.clientId) != null) {
                             NcToaster.show("Couldn't save the uploaded file; check device storage")
                         }
                         return
@@ -1823,21 +2008,25 @@ class RemoteChatRepository(
              * rather than uploading the same clip again.
              */
             if (row.mediaUrl.isNullOrBlank() && !row.localFile.isNullOrBlank()) {
-                val upload = uploadClip(row)
+                if (!OutboxOwnerGuard.canDeliver(activeOwner, row.ownerId) { myId }) return
+                val upload = uploadClip(row, expectedOwnerId = activeOwner)
                 val media = upload.getOrNull()
-                setUploadProgress(row.chatId, row.clientId, null)
                 if (media == null) {
                     val error = upload.exceptionOrNull()
                     if (error is CancellationException) throw error
+                    if (!OutboxOwnerGuard.isStillOwner(activeOwner) { myId }) return
+                    setUploadProgress(row.chatId, row.clientId, null)
                     onDeliveryFailure(row, error)
                     return
                 }
+                if (!OutboxOwnerGuard.canDeliver(activeOwner, row.ownerId) { myId }) return
+                setUploadProgress(row.chatId, row.clientId, null)
                 row = row.copy(
                     mediaUrl = media.url,
                     fileSize = media.fileSize?.toString() ?: row.fileSize
                 )
                 if (store != null && !store.replaceIfPresent(row)) {
-                    if (store.find(row.clientId) != null) {
+                    if (OutboxOwnerGuard.isStillOwner(activeOwner) { myId } && store.find(row.clientId) != null) {
                         NcToaster.show("Couldn't save the uploaded recording; check device storage")
                     }
                     return
@@ -1848,6 +2037,7 @@ class RemoteChatRepository(
             }
             // A queued media row is replayed exactly like the live send: the URL travels in
             // `content` as well as `media_url`.
+            if (!OutboxOwnerGuard.canDeliver(activeOwner, row.ownerId) { myId }) return
             val content = row.mediaUrl?.takeIf { it.isNotBlank() } ?: row.text
             var failure: Throwable? = null
             val response = runCatching {
@@ -1894,6 +2084,7 @@ class RemoteChatRepository(
             }.also { failure = it.exceptionOrNull() }
             val created = response.getOrNull()?.message
             if (created != null) {
+                if (!OutboxOwnerGuard.canDeliver(activeOwner, row.ownerId) { myId }) return
                 store?.remove(row.clientId)
                 // The server owns the message now; the local clip is only a fallback.
                 voiceClips?.delete(row.localFile)
@@ -1912,6 +2103,7 @@ class RemoteChatRepository(
             }
             val deliveryError = failure
             if (deliveryError is CancellationException) throw deliveryError
+            if (!OutboxOwnerGuard.isStillOwner(activeOwner) { myId }) return
             onDeliveryFailure(row, deliveryError)
         } finally {
             deliveryGate.release(entry.clientId)
@@ -1919,18 +2111,26 @@ class RemoteChatRepository(
     }
 
     /** Uploads the clip an entry still holds locally. [MediaDto] carries the public URL. */
-    private suspend fun uploadClip(entry: OutboxEntry): Result<MediaDto> {
+    private suspend fun uploadClip(entry: OutboxEntry, expectedOwnerId: String = entry.ownerId): Result<MediaDto> {
+        val owner = expectedOwnerId.ifBlank { entry.ownerId }
         val bytes = voiceClips?.read(entry.localFile)
             ?: return Result.failure(IllegalStateException("The recording is no longer on this device"))
         if (bytes.isEmpty()) {
             return Result.failure(IllegalStateException("The recording is empty"))
+        }
+        if (!OutboxOwnerGuard.canDeliver(owner, entry.ownerId) { myId }) {
+            return Result.failure(CancellationException("account changed"))
         }
         return runCatching {
             api.uploadMedia(
                 entry.fileName ?: "voice.m4a",
                 entry.mimeType ?: "audio/mp4",
                 bytes
-            ) { fraction -> setUploadProgress(entry.chatId, entry.clientId, fraction) }
+            ) { fraction ->
+                if (OutboxOwnerGuard.isStillOwner(owner) { myId }) {
+                    setUploadProgress(entry.chatId, entry.clientId, fraction)
+                }
+            }
         }.mapCatching { media ->
             val url = media.url.shareableMediaUrl()
                 ?: throw IOException("The upload did not return a shareable URL")
@@ -2074,60 +2274,73 @@ class RemoteChatRepository(
      * local clip is still available; local-only URIs are never sent to the server.
      */
     override fun retrySend(chatId: String, messageId: String) {
-        if (!deliveryGate.tryAcquire(messageId)) {
-            NcToaster.show("Message is still being sent — try again shortly")
-            return
+        val ownerId = OutboxOwnerGuard.captureOwner { myId } ?: return
+        // Queue read/write is sealed file I/O: run serially on IO, and acquire
+        // deliveryGate inside the task so a cancelled scope can never leak it.
+        val accepted = outboxRunner.submit {
+            if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@submit
+            if (!deliveryGate.tryAcquire(messageId)) {
+                NcToaster.show("Message is still being sent — try again shortly")
+                return@submit
+            }
+            val entry: OutboxEntry
+            try {
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@submit
+                val message = stream(chatId).value.firstOrNull { it.id == messageId } ?: return@submit
+                if (!message.failed) return@submit
+                // An older failed send may still have its original queued metadata (for
+                // example a generated thumbnail or file size). Preserve it on retry.
+                val previous = outbox?.find(messageId)?.takeIf {
+                    it.chatId == chatId && (it.ownerId.isEmpty() || it.ownerId == ownerId)
+                }
+                val mediaUrl = previous?.mediaUrl.shareableMediaUrl() ?: message.mediaUrl.shareableMediaUrl()
+                val localClip = previous?.localFile
+                    ?: voiceClips?.ownedPathFromUri(message.id, message.mediaUrl)
+                if (message.kind !in setOf(MessageKind.Text, MessageKind.Location) &&
+                    mediaUrl == null && localClip == null) {
+                    NcToaster.show("The attachment is no longer available to retry")
+                    return@submit
+                }
+                entry = previous?.copy(
+                    ownerId = ownerId,
+                    attempts = 0,
+                    mediaUrl = mediaUrl,
+                    localFile = localClip,
+                    mimeType = previous.mimeType ?: localClip?.let { mimeTypeOf(it) }
+                ) ?: OutboxEntry(
+                    clientId = message.id,
+                    chatId = chatId,
+                    isGroup = isGroup(chatId),
+                    ownerId = ownerId,
+                    text = message.text,
+                    type = message.kind.wireType(),
+                    mediaUrl = mediaUrl,
+                    thumbnailUrl = message.thumbnailUrl,
+                    duration = message.durationLabel?.let { durationSeconds(it) },
+                    fileName = message.fileName,
+                    replyTo = message.replyToId,
+                    statusRef = message.statusRef,
+                    statusType = message.statusType,
+                    localFile = localClip,
+                    mimeType = localClip?.let { mimeTypeOf(it) },
+                    createdAt = message.timestamp
+                )
+                if (!OutboxOwnerGuard.isStillOwner(ownerId) { myId }) return@submit
+                if (!enqueue(entry)) return@submit
+                updateMessages(chatId) { list ->
+                    list.map { if (it.id == messageId) it.copy(failed = false) else it }
+                }
+                previewFromLast(chatId)
+            } finally {
+                deliveryGate.release(messageId)
+            }
+            if (OutboxOwnerGuard.isStillOwner(ownerId) { myId } && online()) {
+                scope.launch(ioDispatcher) { deliver(entry, ownerId) }
+            }
         }
-        val entry: OutboxEntry
-        try {
-            val message = stream(chatId).value.firstOrNull { it.id == messageId } ?: return
-            if (!message.failed) return
-            // An older failed send may still have its original queued metadata (for
-            // example a generated thumbnail or file size). Preserve it on retry.
-            val previous = outbox?.find(messageId)?.takeIf {
-                it.chatId == chatId && (it.ownerId.isEmpty() || it.ownerId == myId)
-            }
-            val mediaUrl = previous?.mediaUrl.shareableMediaUrl() ?: message.mediaUrl.shareableMediaUrl()
-            val localClip = previous?.localFile
-                ?: voiceClips?.ownedPathFromUri(message.id, message.mediaUrl)
-            if (message.kind !in setOf(MessageKind.Text, MessageKind.Location) &&
-                mediaUrl == null && localClip == null) {
-                NcToaster.show("The attachment is no longer available to retry")
-                return
-            }
-            entry = previous?.copy(
-                ownerId = myId,
-                attempts = 0,
-                mediaUrl = mediaUrl,
-                localFile = localClip,
-                mimeType = previous.mimeType ?: localClip?.let { mimeTypeOf(it) }
-            ) ?: OutboxEntry(
-                clientId = message.id,
-                chatId = chatId,
-                isGroup = isGroup(chatId),
-                ownerId = myId,
-                text = message.text,
-                type = message.kind.wireType(),
-                mediaUrl = mediaUrl,
-                thumbnailUrl = message.thumbnailUrl,
-                duration = message.durationLabel?.let { durationSeconds(it) },
-                fileName = message.fileName,
-                replyTo = message.replyToId,
-                statusRef = message.statusRef,
-                statusType = message.statusType,
-                localFile = localClip,
-                mimeType = localClip?.let { mimeTypeOf(it) },
-                createdAt = message.timestamp
-            )
-            if (!enqueue(entry)) return
-            updateMessages(chatId) { list ->
-                list.map { if (it.id == messageId) it.copy(failed = false) else it }
-            }
-            previewFromLast(chatId)
-        } finally {
-            deliveryGate.release(messageId)
+        if (!accepted && OutboxOwnerGuard.isStillOwner(ownerId) { myId }) {
+            NcToaster.show("Couldn't queue the retry right now — try again shortly")
         }
-        if (online()) scope.launch { deliver(entry) }
     }
 
     // ------------------------------------------------------------ editing etc.
@@ -2456,17 +2669,52 @@ class RemoteChatRepository(
      * at or before the mark is treated as read no matter what the server says yet.
      */
     private val readMarks = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Whose marks [readMarks] holds; a different account starts from its own file. */
+    @Volatile private var readMarksOwner: String? = null
+    /** The one debounced write behind a burst of "read" taps. */
+    @Volatile private var readMarksWrite: kotlinx.coroutines.Job? = null
 
     /** The badge to show: the server's count, minus anything already read here. */
-    private fun badgeCount(chatId: String, serverCount: Int, lastMessageAt: Long): Int {
-        val mark = readMarks[chatId] ?: return serverCount
-        return if (lastMessageAt <= mark) 0 else serverCount
+    private fun badgeCount(chatId: String, serverCount: Int, lastMessageAt: Long): Int =
+        unreadAfterLocalRead(serverCount, lastMessageAt, readMarks[chatId])
+
+    /**
+     * Reads this account's marks from disk once — after that the map is the answer.
+     *
+     * Called from IO (see `init` and [reload]) so nothing here touches the main thread; a frame
+     * drawn before it lands shows the server's count, which is exactly what it shows today.
+     */
+    private fun refreshReadMarks() {
+        val owner = tokens.userId.orEmpty()
+        if (owner == readMarksOwner) return
+        val kept = if (owner.isBlank()) {
+            emptyMap()
+        } else {
+            runCatching { readMarksStore?.load(owner) }.getOrNull().orEmpty()
+        }
+        readMarks.clear()
+        readMarks.putAll(kept)
+        readMarksOwner = owner
+    }
+
+    /** Writes the marks behind a short delay: opening five chats writes one file, not five. */
+    private fun persistReadMarks() {
+        readMarksWrite?.cancel()
+        readMarksWrite = scope.launch(Dispatchers.IO) {
+            delay(READ_MARKS_WRITE_DELAY_MS)
+            val owner = tokens.userId.orEmpty()
+            val store = readMarksStore ?: return@launch
+            if (owner.isBlank()) return@launch
+            if (owner != readMarksOwner) return@launch
+            runCatching { store.save(owner, readMarks.toMap()) }
+        }
     }
 
     override fun markRead(chatId: String) {
         // Remembered locally: the server round trip is asynchronous, and a refresh that raced it
         // used to bring the unread badge straight back after a back gesture.
         readMarks[chatId] = System.currentTimeMillis()
+        persistReadMarks()
         _chats.update { list ->
             list.map { if (it.id == chatId) it.copy(unreadCount = 0) else it }
         }
@@ -2538,6 +2786,7 @@ class RemoteChatRepository(
         scope.launch {
             runCatching { api.getDisappearingTimer(chatId) }.onSuccess { dto ->
                 _disappearingTimers.update { it + (chatId to DisappearingTimer.fromSeconds(dto.ttlSeconds)) }
+                persistTimers()
             }
         }
     }
@@ -2548,6 +2797,7 @@ class RemoteChatRepository(
             val dto = api.setDisappearingTimer(chatId, timer.seconds)
             val resolved = DisappearingTimer.fromSeconds(dto.ttlSeconds)
             _disappearingTimers.update { it + (chatId to resolved) }
+            persistTimers()
             resolved
         }
     }
@@ -2763,6 +3013,7 @@ class RemoteChatRepository(
                 }
                 val ttl = event.string("ttl_seconds")?.toIntOrNull() ?: 0
                 _disappearingTimers.update { it + (otherId to DisappearingTimer.fromSeconds(ttl)) }
+                persistTimers()
             }
 
             "message:view-once-opened" -> {
@@ -3871,6 +4122,10 @@ class RemoteChatRepository(
         const val PERSIST_DELAY_MS = 400L
         /** Same idea for the two list caches, which change less often. */
         const val LIST_SAVE_DELAY_MS = 700L
+        /** Read marks: a burst of opened chats is one sealed write, not one per chat. */
+        const val READ_MARKS_WRITE_DELAY_MS = 800L
+        /** Per-chat settings change rarely; one write behind a delay is plenty. */
+        const val SETTINGS_WRITE_DELAY_MS = 600L
         const val SEND_ATTEMPTS = 3
         /** The reference gives up on a queued message after five tries. */
         const val MAX_OUTBOX_ATTEMPTS = 5
@@ -3880,5 +4135,182 @@ class RemoteChatRepository(
         val ISO = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
+    }
+}
+
+/**
+ * Synchronous owner-capture and verification guards shared across deferred
+ * outbox enqueue, dispatch, and delivery paths so an account switch or logout
+ * can never stamp an old message with an empty or new account ID.
+ */
+internal object OutboxOwnerGuard {
+    fun captureOwner(currentUserId: () -> String): String? =
+        currentUserId().takeIf { it.isNotBlank() }
+
+    fun isStillOwner(expectedOwnerId: String, currentUserId: () -> String): Boolean =
+        expectedOwnerId.isNotBlank() && currentUserId() == expectedOwnerId
+
+    fun canDeliver(expectedOwnerId: String, entryOwnerId: String, currentUserId: () -> String): Boolean {
+        if (!isStillOwner(expectedOwnerId, currentUserId)) return false
+        return entryOwnerId.isEmpty() || entryOwnerId == expectedOwnerId
+    }
+
+    /**
+     * Handles a failed media message creation after upload: guards ownership both before
+     * and after best-effort view-once orphan deletion, rethrows [CancellationException],
+     * preserves non-cancellation delete errors, and dispatches the failure policy.
+     */
+    suspend fun handleMediaSendFailure(
+        ownerId: String,
+        currentUserId: () -> String,
+        viewOnce: Boolean,
+        transient: Boolean,
+        hasOutbox: Boolean,
+        deleteOrphan: suspend () -> Unit,
+        onMarkFailed: () -> Unit,
+        onFailAndDequeue: () -> Unit
+    ) {
+        if (!isStillOwner(ownerId, currentUserId)) return
+        if (viewOnce && !transient) {
+            try {
+                deleteOrphan()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Best-effort orphan cleanup; preserve normal failure handling below.
+            }
+            if (!isStillOwner(ownerId, currentUserId)) return
+        }
+        if (transient && hasOutbox && !viewOnce) return
+        if (viewOnce || transient) onMarkFailed()
+        else onFailAndDequeue()
+    }
+}
+
+/**
+ * Single-consumer bounded FIFO runner for outbox disk/persistence work on [Dispatchers.IO].
+ * Tasks are queued synchronously in caller order under [lock] and drained sequentially
+ * by at most one worker coroutine on [dispatcher]:
+ * - An explicit [workerReserved] / [workerToken] ownership flag (never [Job.isActive] alone)
+ *   prevents replacing either an unstarted [CoroutineStart.LAZY] worker or a cancelling worker
+ *   whose `finally` cleanup has not yet completed.
+ * - An isolated [CancellationException] thrown by an individual task does not kill the
+ *   consumer while its coroutine and [scope] remain active.
+ * - Direct consumer [Job] cancellation releases the reservation only after cleanup finishes,
+ *   then restarts a single replacement worker if queued tasks remain.
+ * - Scope cancellation or [close] terminates permanently, clears queued entries, and makes
+ *   subsequent [submit] calls return `false` so unconsumed tasks can never accumulate.
+ */
+internal class SerialOutboxRunner(
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val maxQueueSize: Int = DEFAULT_MAX_QUEUE_SIZE,
+    private val onError: ((Throwable) -> Unit)? = null,
+    private val onRejected: (() -> Unit)? = null,
+    private val beforeWorkerStart: ((Job) -> Unit)? = null,
+    private val beforeWorkerRelease: (() -> Unit)? = null
+) {
+    private val lock = Any()
+    private val queue = ArrayDeque<suspend () -> Unit>()
+    private var workerJob: Job? = null
+    private var workerToken: Any? = null
+    private var workerReserved = false
+    private var closed = false
+
+    fun submit(task: suspend () -> Unit): Boolean {
+        var accepted = false
+        val reservation = synchronized(lock) {
+            if (closed || !scope.isActive || queue.size >= maxQueueSize) {
+                null
+            } else {
+                queue.addLast(task)
+                accepted = true
+                reserveWorkerLocked()
+            }
+        }
+        startReservation(reservation)
+        if (!accepted) onRejected?.invoke()
+        return accepted
+    }
+
+    fun close() {
+        val toCancel = synchronized(lock) {
+            closed = true
+            queue.clear()
+            workerJob
+        }
+        toCancel?.cancel()
+    }
+
+    internal fun currentWorker(): Job? = synchronized(lock) { workerJob }
+
+    internal fun queuedCount(): Int = synchronized(lock) { queue.size }
+
+    private fun reserveWorkerLocked(): Pair<Any, Job>? {
+        if (closed || !scope.isActive || workerReserved) return null
+        val token = Any()
+        val self = scope.launch(context = dispatcher, start = CoroutineStart.LAZY) {
+            try {
+                while (coroutineContext.isActive) {
+                    val task = synchronized(lock) {
+                        if (closed) {
+                            queue.clear()
+                            null
+                        } else {
+                            queue.removeFirstOrNull()
+                        }
+                    } ?: break
+                    try {
+                        task()
+                    } catch (cancelled: CancellationException) {
+                        if (!coroutineContext.isActive) throw cancelled
+                        // Isolated task cancellation: continue draining subsequent FIFO tasks.
+                    } catch (error: Throwable) {
+                        val handler = coroutineContext[CoroutineExceptionHandler]
+                        if (onError != null) onError.invoke(error)
+                        else handler?.handleException(coroutineContext, error)
+                    }
+                }
+            } finally {
+                beforeWorkerRelease?.invoke()
+                startReservation(releaseAndMaybeReserveNext(token))
+            }
+        }
+        workerReserved = true
+        workerToken = token
+        workerJob = self
+        return token to self
+    }
+
+    private fun releaseAndMaybeReserveNext(token: Any): Pair<Any, Job>? = synchronized(lock) {
+        if (workerToken !== token) return@synchronized null
+        workerReserved = false
+        workerToken = null
+        workerJob = null
+        if (!scope.isActive || closed) {
+            closed = true
+            queue.clear()
+            null
+        } else if (queue.isNotEmpty()) {
+            reserveWorkerLocked()
+        } else {
+            null
+        }
+    }
+
+    private fun startReservation(reservation: Pair<Any, Job>?) {
+        if (reservation == null) return
+        val (token, job) = reservation
+        job.invokeOnCompletion {
+            // Guarantees reservation release even if a LAZY job is cancelled before start() runs.
+            // If finally already ran, workerToken !== token and this is a no-op.
+            startReservation(releaseAndMaybeReserveNext(token))
+        }
+        beforeWorkerStart?.invoke(job)
+        job.start()
+    }
+
+    companion object {
+        const val DEFAULT_MAX_QUEUE_SIZE = 512
     }
 }

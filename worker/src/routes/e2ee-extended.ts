@@ -5,6 +5,7 @@ import { limitSend } from '../middleware/rate-limit';
 import { mayMessage } from '../lib/contacts';
 import { getMembership } from './groups';
 import { registeredIdentityKey } from '../lib/keys';
+import { broadcastToUser } from '../lib/realtime';
 import { e2eeTableExists, e2eeUnavailableResponse, validateEnvelopeList } from '../lib/e2ee-envelopes';
 import { areFriends, statusVisibleTo, statusVisibleToMany, statusVisibleToUsers } from '../lib/privacy';
 
@@ -136,9 +137,14 @@ e2eeExt.post('/status-keys', limitSend, async (c) => {
   );
   const currentIdentities = await Promise.all(keys.map((key) => registeredIdentityKey(c.env, key.recipient_id)));
   const valid: typeof keys = [];
+  const identityChanged: string[] = [];
   for (let index = 0; index < keys.length; index++) {
     const key = keys[index];
-    if (!visibleRecipients.has(key.recipient_id) || currentIdentities[index] !== key.recipient_identity_key) continue;
+    if (!visibleRecipients.has(key.recipient_id)) continue;
+    if (currentIdentities[index] !== key.recipient_identity_key) {
+      identityChanged.push(key.recipient_id);
+      continue;
+    }
     valid.push(key);
   }
   const skipped = keys.length - valid.length;
@@ -158,8 +164,13 @@ e2eeExt.post('/status-keys', limitSend, async (c) => {
       if (msg.includes('no such table')) return e2eeUnavailableResponse(c);
       throw e;
     }
+    // Wake eligible recipients whose apps are already open so a status:new that
+    // arrived ahead of its key decrypts immediately instead of waiting on a timer.
+    await Promise.allSettled(
+      valid.map((k) => broadcastToUser(c.env, k.recipient_id, { type: 'status:keys-ready', status_id: statusId }))
+    );
   }
-  return c.json({ success: true, skipped });
+  return c.json({ success: true, skipped, identity_changed: identityChanged });
 });
 
 e2eeExt.get('/status-keys/:statusId', async (c) => {

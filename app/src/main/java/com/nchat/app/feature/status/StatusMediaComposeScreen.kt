@@ -112,8 +112,16 @@ fun StatusMediaComposeScreen(
     // ---------------------------------------------------------------- prepare
 
     fun replaceCurrent(item: PickedStatusMedia) {
-        if (session.currentIndex in session.media.indices) session.media[session.currentIndex] = item
-        else session.addMedia(item)
+        if (session.currentIndex in session.media.indices) {
+            val previous = session.media[session.currentIndex]
+            session.media[session.currentIndex] = item
+            val prevFile = previous.localFile
+            if (prevFile != null && prevFile != item.localFile &&
+                prevFile.parentFile?.name == "status-draft" && prevFile.name.startsWith("status-draft-")
+            ) {
+                runCatching { prevFile.delete() }
+            }
+        } else session.addMedia(item)
     }
 
     fun prepareFromEditedBitmap(bmp: android.graphics.Bitmap, hd: Boolean) {
@@ -133,7 +141,7 @@ fun StatusMediaComposeScreen(
                     isVideo = false,
                     durationMs = 0L,
                     preview = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap(),
-                    thumbnailBytes = thumb?.thumbnail ?: bytes
+                    thumbnailBytes = thumb?.thumbnail ?: MediaPreparer.thumbnailFromBytes(bytes)
                 )
             )
             NcToaster.show("Photo edited")
@@ -146,22 +154,35 @@ fun StatusMediaComposeScreen(
                 runCatching { videoDurationMs(context, uri) }.getOrNull() ?: 0L
             }
             if (dur > MAX_VIDEO_STATUS_MS) { NcToaster.show("Trimmed video still over 20 seconds"); return@launch }
-            val raw = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            val draftFile = withContext(Dispatchers.IO) {
+                val dir = java.io.File(context.cacheDir, "status-draft").apply { mkdirs() }
+                val out = java.io.File(dir, "status-draft-${System.nanoTime()}.mp4")
+                val copied = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        out.outputStream().use { sink ->
+                            com.nchat.app.core.util.copyStreamCapped(input, sink, MAX_STATUS_BYTES.toLong())
+                        }
+                    } ?: -1L
+                }.getOrDefault(-1L)
+                if (copied <= 0L || out.length() > MAX_STATUS_BYTES) {
+                    out.delete()
+                    null
+                } else out
             }
-            if (raw == null || raw.size > MAX_STATUS_BYTES) { NcToaster.show("Edited video too large"); return@launch }
+            if (draftFile == null) { NcToaster.show("Edited video too large"); return@launch }
             val poster = withContext(Dispatchers.IO) { MediaPreparer.videoPoster(context, uri) }
             val frame = withContext(Dispatchers.IO) { videoFrame(context, uri) }
             replaceCurrent(
                 PickedStatusMedia(
-                    bytes = raw,
+                    bytes = ByteArray(0),
                     mimeType = "video/mp4",
                     fileName = "status.mp4",
                     isVideo = true,
                     durationMs = dur,
                     preview = frame,
                     thumbnailBytes = poster,
-                    sourceUri = uri
+                    sourceUri = uri,
+                    localFile = draftFile
                 )
             )
             mediaSourceUri = uri
@@ -372,7 +393,7 @@ fun StatusMediaComposeScreen(
                         text = buildString {
                             append(if (picked.isVideo) "Video" else "Photo")
                             if (picked.isVideo && picked.durationMs > 0) { append(" · "); append(formatDuration(picked.durationMs)) }
-                            val sizeMb = picked.bytes.size / (1024 * 1024.0)
+                            val sizeMb = picked.byteSize / (1024 * 1024.0)
                             if (sizeMb >= 0.1) append(" · %.1f MB".format(sizeMb))
                         },
                         color = Color.White,
@@ -402,7 +423,8 @@ fun StatusMediaComposeScreen(
                                         showVideoEditor = true
                                     } else {
                                         scope.launch(Dispatchers.IO) {
-                                            val tmp = java.io.File(context.cacheDir, "status-edit-${System.nanoTime()}.mp4").also { it.writeBytes(picked.bytes) }
+                                            val tmp = picked.localFile?.takeIf { it.isFile }
+                                                ?: java.io.File(context.cacheDir, "status-edit-${System.nanoTime()}.mp4").also { it.writeBytes(picked.bytes) }
                                             val u = runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tmp) }.getOrNull()
                                             withContext(Dispatchers.Main) {
                                                 if (u == null) NcToaster.show("Couldn't open for editing")

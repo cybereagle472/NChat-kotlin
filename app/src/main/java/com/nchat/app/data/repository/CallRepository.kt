@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.nchat.app.core.util.IsoTime
+import com.nchat.app.core.util.historyAfterRefresh
 import com.nchat.app.core.designsystem.NcToaster
 import androidx.compose.runtime.Immutable
 import com.nchat.app.data.calls.GroupCallSession
@@ -216,11 +217,35 @@ class RemoteCallRepository(
     private val socket: NChatSocket,
     private val scope: CoroutineScope,
     private val context: Context,
-    private val notifications: com.nchat.app.data.notifications.NcNotifications? = null
+    private val notifications: com.nchat.app.data.notifications.NcNotifications? = null,
+    /**
+     * The call list as this phone last saw it — see
+     * [com.nchat.app.data.local.CallHistoryStore]. Without it the tab opened empty and said "No
+     * calls yet" until the server answered, and said it for good with no network.
+     */
+    private val store: com.nchat.app.data.local.CallHistoryStore? = null
 ) : CallRepository {
 
     private val _history = MutableStateFlow<List<CallRecord>>(emptyList())
     override val history: StateFlow<List<CallRecord>> = _history.asStateFlow()
+
+    /** Whose calls [_history] holds; a different account starts from its own file. */
+    @Volatile private var historyOwner: String? = null
+
+    init {
+        // Disk first, then the server's copy replaces it — the same order the chats use.
+        scope.launch(Dispatchers.IO) { runCatching { loadKeptHistory() } }
+    }
+
+    private fun loadKeptHistory() {
+        val owner = tokens.userId.orEmpty()
+        if (owner == historyOwner) return
+        val kept = if (owner.isBlank()) emptyList() else {
+            runCatching { store?.load(owner) }.getOrNull().orEmpty()
+        }
+        if (kept.isNotEmpty()) _history.value = kept
+        historyOwner = owner
+    }
 
     private val _active = MutableStateFlow<ActiveCall?>(null)
     override val active: StateFlow<ActiveCall?> = _active.asStateFlow()
@@ -2136,8 +2161,18 @@ class RemoteCallRepository(
 
     override fun refresh() {
         scope.launch {
-            val rows = runCatching { api.callHistory().history }.getOrDefault(emptyList())
-            _history.value = rows.map { it.toRecord() }
+            // A failed fetch is not news: it used to collapse to an empty list and wipe the
+            // history that was already on the screen. A successful one is the truth, even empty.
+            val fetched = runCatching { api.callHistory().history }.getOrNull()
+            loadKeptHistory()
+            val rows = fetched?.map { it.toRecord() }
+            _history.value = historyAfterRefresh(_history.value, rows)
+            if (rows != null) {
+                val owner = tokens.userId.orEmpty()
+                if (owner.isNotBlank()) {
+                    withContext(Dispatchers.IO) { runCatching { store?.save(owner, rows) } }
+                }
+            }
         }
     }
 

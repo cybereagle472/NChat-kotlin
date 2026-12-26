@@ -208,7 +208,16 @@ fun NcAvatar(
                     model = request,
                     contentDescription = name,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(size).clip(CircleShape)
+                    modifier = Modifier.size(size).clip(CircleShape),
+                    /*
+                     * What arrives is kept in the sealed per-account store (see AvatarCache), so
+                     * the next launch — or the next time the system clears the plaintext cache —
+                     * still knows these faces. The interception is the read side; this is the
+                     * write side, and it only ever stores a picture that actually decoded.
+                     */
+                    onSuccess = { state ->
+                        com.nchat.app.data.AvatarCache.keep(imageUrl, state.result.drawable)
+                    }
                 )
             }
         }

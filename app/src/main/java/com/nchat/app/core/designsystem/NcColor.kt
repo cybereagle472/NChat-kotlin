@@ -156,7 +156,7 @@ private val NcLightExtraColors = NcExtraColors(
 
     online = NcPalette.Green500,
     onlineRing = NcPalette.Slate50,
-    readTick = NcPalette.Sky500,
+    readTick = NcPalette.Green500,
     typing = NcPalette.Violet500,
 
     bubbleIncoming = Color.White,
@@ -205,7 +205,7 @@ private val NcDarkAuroraExtraColors = NcExtraColors(
 
     online = NcPalette.Emerald400,
     onlineRing = NcPalette.Obsidian900,
-    readTick = NcPalette.Sky400,
+    readTick = NcPalette.Green500,
     typing = NcPalette.Purple400,
 
     bubbleIncoming = Color(0xD91F163E),

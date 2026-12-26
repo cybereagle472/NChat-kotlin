@@ -10,19 +10,28 @@ import com.nchat.app.network.NChatSocket
 import com.nchat.app.network.StatusDto
 import com.nchat.app.network.TokenStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /** How long a viewers list answers from memory before it revalidates. */
 private const val VIEWERS_CACHE_MS = 60_000L
+
+/** Bound on the in-memory ciphertext map (about a day of statuses, with room to spare). */
+private const val MAX_CACHED_STATUS_PAYLOADS = 512
 
 /**
  * Statuses (the 24-hour stories): my own, plus the feed of friends who haven't been muted.
@@ -130,7 +139,9 @@ data class StatusMediaItem(
     /** Stable per-item idempotency key, generated when the batch is composed. */
     val clientId: String,
     /** The author muted this clip: its audio track is stripped before the upload. */
-    val muted: Boolean = false
+    val muted: Boolean = false,
+    /** Prepared draft file on disk (used for videos so raw clips never sit in JVM heap). */
+    val localFile: java.io.File? = null
 )
 
 class RemoteStatusRepository(
@@ -154,9 +165,19 @@ class RemoteStatusRepository(
     private val cacheWriteLock = Any()
     private var activeAccountId: String? = tokens.userId?.takeIf { it.isNotBlank() }
     private var statusMutationVersion = 0L
+    private val accountEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     private var hasAuthoritativeSnapshot = false
     private var cacheLoadAttempted = false
     private val deletedStatusIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Statuses whose key reached every recipient in this process; cleared on friend-graph change or account switch. */
+    private val handoffComplete = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val refreshCoordinator = StatusRefreshCoordinator(
+        stateLock = stateLock,
+        statusRefreshMutex = statusRefreshMutex,
+        scope = scope,
+        isAccountActive = ::isCurrentAccount,
+        runSnapshot = ::runRefreshSnapshot
+    )
 
     private val _pendingOpenStatusId = MutableStateFlow<String?>(null)
     override val pendingOpenStatusId: StateFlow<String?> = _pendingOpenStatusId.asStateFlow()
@@ -179,13 +200,16 @@ class RemoteStatusRepository(
 
     /** Drop in-memory status data before another account can observe it. */
     private fun activateAccount(accountId: String?) {
-        synchronized(stateLock) {
-            if (activeAccountId == accountId) return
+        val changed = synchronized(stateLock) {
+            if (activeAccountId == accountId) return@synchronized false
             activeAccountId = accountId
+            accountEpoch.incrementAndGet()
             statusMutationVersion++
             hasAuthoritativeSnapshot = false
             cacheLoadAttempted = false
             deletedStatusIds.clear()
+            handoffComplete.clear()
+            handoffCooldown.clearAll()
             _statuses.value = emptyList()
             _mutedFeed.value = emptyList()
             _mutedAuthors.value = emptySet()
@@ -195,7 +219,14 @@ class RemoteStatusRepository(
             viewerCache.clear()
             keyRetryPending.clear()
             keyRetryCounts.clear()
+            cachedStatusPayloads.clear()
             pendingStatusKeys.clear()
+            pendingKeyDistributions.clear()
+            activeDistributionTokens.clear()
+            true
+        }
+        if (changed) {
+            refreshCoordinator.cancelAll()
         }
     }
 
@@ -246,6 +277,13 @@ class RemoteStatusRepository(
                     }
                     // Somebody looked at *my* status: only my own rows changed.
                     "status:view" -> refreshMine()
+                    // The sender finished uploading our E2EE status-key envelope:
+                    // clear any spent retry budget and pull/decrypt right away.
+                    "status:keys-ready" -> {
+                        val readyId = event.string("status_id")
+                        if (!readyId.isNullOrBlank()) keyRetryCounts.remove(readyId)
+                        refresh()
+                    }
                     // A status was deleted (by its author, or by my own other device):
                     // drop it here — no refresh round trip needed to keep the list honest.
                     "status:deleted" -> {
@@ -260,6 +298,8 @@ class RemoteStatusRepository(
                                 } else {
                                     statusMutationVersion++
                                     deletedStatusIds += deletedId
+                                    pendingKeyDistributions.remove(deletedId)
+                                    handoffCooldown.clearStatus(deletedId)
                                     gone = (_statuses.value + _mutedFeed.value).firstOrNull { it.id == deletedId }
                                     _statuses.update { list -> list.filterNot { it.id == deletedId } }
                                     _mutedFeed.update { list -> list.filterNot { it.id == deletedId } }
@@ -267,6 +307,7 @@ class RemoteStatusRepository(
                                 }
                             }
                             if (applied) {
+                                forgetStatusAudience(accountId, deletedId)
                                 saveCache(accountId)
                                 gone?.let { evictStatusMedia(it) }
                             }
@@ -279,13 +320,19 @@ class RemoteStatusRepository(
 
     private fun observeSocketConnection() {
         // A dropped connection used to mean missed status events until some other
-        // trigger noticed. The friends list already resyncs on reconnect; the
-        // status list now does too (owner decision 1A: best-effort live events
-        // plus automatic resync — no push service).
+        // trigger noticed. Bounded catch-up on reconnect (cancelled on disconnect)
+        // plus healing any own status key hand-offs missed during the outage.
         scope.launch {
-            socket.state.collect { state ->
+            socket.state.collectLatest { state ->
                 if (state == com.nchat.app.network.ConnectionState.Connected) {
-                    runCatching { refresh() }
+                    currentAccountId()?.let {
+                        handoffCooldown.expireTransientForAccount(it)
+                        retryPendingKeyDistributions(it)
+                        healActiveStatusKeys(it)
+                    }
+                    refresh()
+                    delay(2_500)
+                    refresh()
                 }
             }
         }
@@ -300,168 +347,185 @@ class RemoteStatusRepository(
         val accountId = currentAccountId()
         activateAccount(accountId)
         if (accountId == null) return
-        scope.launch {
-            statusRefreshMutex.withLock {
-                if (!isCurrentAccount(accountId)) return@withLock
+        refreshCoordinator.request(accountId)
+    }
 
-                // Paint this account's last good copy before making network calls.
-                // This also removes expired rows from the sealed file, not just the UI.
-                val cacheLoadVersion = synchronized(stateLock) {
-                    if (activeAccountId != accountId || hasAuthoritativeSnapshot || cacheLoadAttempted) null
-                    else {
-                        cacheLoadAttempted = true
-                        statusMutationVersion
-                    }
-                }
-                if (cacheLoadVersion != null) {
-                    val cached = withContext(Dispatchers.IO) { loadCache(accountId) }
-                    if (!isCurrentAccount(accountId)) return@withLock
-                    if (cached == null) {
-                        // The seal can become available after sign-in (for example,
-                        // while account storage is being restored). Retry on a later
-                        // refresh, but do not reopen an old snapshot after a live
-                        // mutation has already changed this account's in-memory feed.
-                        synchronized(stateLock) {
-                            if (activeAccountId == accountId && tokens.userId == accountId &&
-                                !hasAuthoritativeSnapshot && statusMutationVersion == cacheLoadVersion
-                            ) {
-                                cacheLoadAttempted = false
-                            }
-                        }
-                    } else {
-                        val now = System.currentTimeMillis()
-                        val valid = cached.filter { it.expiresAt == 0L || it.expiresAt > now }
-                            .filterNot { deletedStatusIds.contains(it.id) }
-                        val cacheApplied = synchronized(stateLock) {
-                            if (activeAccountId == accountId && tokens.userId == accountId &&
-                                !hasAuthoritativeSnapshot && statusMutationVersion == cacheLoadVersion
-                            ) {
-                                _statuses.value = valid
-                                true
-                            } else false
-                        }
-                        if (cacheApplied && valid.size != cached.size) saveCache(accountId)
-                    }
-                }
+    /** Executes one serialized feed snapshot under `statusRefreshMutex`. Returns `true` when a concurrent mutation invalidated this snapshot. */
+    private suspend fun runRefreshSnapshot(accountId: String): Boolean {
+        if (!isCurrentAccount(accountId)) return false
 
-                val snapshotVersion = synchronized(stateLock) {
-                    if (activeAccountId == accountId && tokens.userId == accountId) statusMutationVersion else null
-                } ?: return@withLock
-                val mineResult: Result<List<com.nchat.app.network.StatusDto>> = try {
-                    Result.success(api.myStatuses().statuses)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    android.util.Log.w("StatusRepository", "Could not refresh own statuses", error)
-                    Result.failure(error)
-                }
-                // The feed arrives in pages of 50 (Phase C) — one bounded request
-                // at a time instead of one response carrying the whole day. Never
-                // apply a capped partial snapshot: it could drop valid rows and
-                // evict media for statuses that simply fell beyond the page limit.
-                val feedResult: Result<List<com.nchat.app.network.StatusDto>> = try {
-                    val collected = mutableListOf<com.nchat.app.network.StatusDto>()
-                    var cursor: String? = ""
-                    var pages = 0
-                    while (cursor != null && pages < 40) {
-                        val page = api.statusFeed(cursor)
-                        collected += page.statuses
-                        cursor = page.nextCursor
-                        pages++
-                    }
-                    if (cursor != null) throw IllegalStateException("Status feed exceeded the 40-page safety limit")
-                    Result.success(collected)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    android.util.Log.w("StatusRepository", "Could not load a complete status feed snapshot", error)
-                    Result.failure(error)
-                }
-                val mutedResult: Result<List<com.nchat.app.network.StatusDto>> = try {
-                    Result.success(api.mutedStatusFeed().statuses)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    android.util.Log.w("StatusRepository", "Could not refresh muted statuses", error)
-                    Result.failure(error)
-                }
-                val mutedAuthorsResult: Result<Set<String>> = try {
-                    Result.success(api.mutedStatuses().muted.toSet())
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    android.util.Log.w("StatusRepository", "Could not refresh muted status authors", error)
-                    Result.failure(error)
-                }
-                if (!isCurrentAccount(accountId)) return@withLock
-                if (mineResult.isFailure || feedResult.isFailure) {
-                    // Only failed requests use the cache. A valid empty server
-                    // answer is authoritative and the successful path below clears it.
-                    return@withLock
-                }
-
-                val mine = mineResult.getOrDefault(emptyList())
-                val feed = feedResult.getOrDefault(emptyList())
-                val mutedFeed = mutedResult.getOrDefault(emptyList())
-                // One request opens every key this account is missing from the feed —
-                // a per-status walk here is what made a fresh list take seconds before
-                // anything was readable. The muted section rides the same batch.
-                val missingFeedKeys = (feed + mutedFeed)
-                    .filter { !it.e2eePayload.isNullOrBlank() && com.nchat.app.network.E2eeResourceKeys.getStatus(it.id) == null }
-                    .map { it.id to it.userId }
-                    .distinct()
-                if (missingFeedKeys.isNotEmpty()) {
-                    com.nchat.app.network.E2eeResourceKeys.fetchStatusKeysBatch(missingFeedKeys)
-                }
-                if (!isCurrentAccount(accountId)) return@withLock
-                val myName = tokens.fullName ?: "You"
-                val decryptedMine = mine.map { it.decryptedModel(myName, isMine = true) }
-                val decryptedFeed = feed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
-                val decryptedMuted = mutedFeed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false) }
-                val now = System.currentTimeMillis()
-                val merged = (decryptedMine.map { it.update } + decryptedFeed.map { it.update })
-                    .filter { it.expiresAt == 0L || it.expiresAt > now }
-                val mutedUpdates = decryptedMuted.map { it.update }
-                    .filter { it.expiresAt == 0L || it.expiresAt > now }
-                val application = synchronized(stateLock) {
-                    if (activeAccountId != accountId || tokens.userId != accountId || statusMutationVersion != snapshotVersion) {
-                        false to emptyList()
-                    } else {
-                        val nextMain = merged.filterNot { deletedStatusIds.contains(it.id) }
-                        val nextMuted = if (mutedResult.isSuccess) {
-                            mutedUpdates.filterNot { deletedStatusIds.contains(it.id) }
-                        } else {
-                            _mutedFeed.value.filter { (it.expiresAt == 0L || it.expiresAt > now) && !deletedStatusIds.contains(it.id) }
-                        }
-                        val oldRows = _statuses.value + _mutedFeed.value
-                        val remainingIds = nextMain.mapTo(mutableSetOf()) { it.id }
-                        remainingIds += nextMuted.map { it.id }
-                        val removed = oldRows.filterNot { it.id in remainingIds }.distinctBy { it.id }
-                        _statuses.value = nextMain
-                        // The muted section is not cached and is replaced only by a confirmed answer.
-                        _mutedFeed.value = nextMuted
-                        mutedAuthorsResult.getOrNull()?.let { _mutedAuthors.value = it }
-                        hasAuthoritativeSnapshot = true
-                        true to removed
-                    }
-                }
-                if (!application.first) {
-                    // A delete or socket update won the race with this request.
-                    // Fetch a fresh snapshot rather than restoring the older rows.
-                    if (isCurrentAccount(accountId)) refresh()
-                    return@withLock
-                }
-                saveCache(accountId)
-                application.second.forEach { evictStatusMedia(it) }
-                cleanupExpiredCache()
-                // Retry budgets belong to ids that are still on screen.
-                val liveIds = (_statuses.value + _mutedFeed.value).map { it.id }.toSet()
-                keyRetryCounts.keys.retainAll(liveIds)
-                scheduleKeyRetry((decryptedMine + decryptedFeed + decryptedMuted).filter { it.keyMissing }.map { it.update.id })
-                // Warm the viewers dialog for my own updates — the eye opens instantly.
-                prefetchViewers()
+        // Paint this account's last good copy before making network calls.
+        // This also removes expired rows from the sealed file, not just the UI.
+        val cacheLoadVersion = synchronized(stateLock) {
+            if (activeAccountId != accountId || hasAuthoritativeSnapshot || cacheLoadAttempted) null
+            else {
+                cacheLoadAttempted = true
+                statusMutationVersion
             }
         }
+        if (cacheLoadVersion != null) {
+            val cached = withContext(Dispatchers.IO) { loadCache(accountId) }
+            if (!isCurrentAccount(accountId)) return false
+            if (cached == null) {
+                // The seal can become available after sign-in (for example,
+                // while account storage is being restored). Retry on a later
+                // refresh, but do not reopen an old snapshot after a live
+                // mutation has already changed this account's in-memory feed.
+                synchronized(stateLock) {
+                    if (activeAccountId == accountId && tokens.userId == accountId &&
+                        !hasAuthoritativeSnapshot && statusMutationVersion == cacheLoadVersion
+                    ) {
+                        cacheLoadAttempted = false
+                    }
+                }
+            } else {
+                val now = System.currentTimeMillis()
+                val valid = cached.filter { it.expiresAt == 0L || it.expiresAt > now }
+                    .filterNot { deletedStatusIds.contains(it.id) }
+                val cacheApplied = synchronized(stateLock) {
+                    if (activeAccountId == accountId && tokens.userId == accountId &&
+                        !hasAuthoritativeSnapshot && statusMutationVersion == cacheLoadVersion
+                    ) {
+                        _statuses.value = valid
+                        true
+                    } else false
+                }
+                if (cacheApplied && valid.size != cached.size) saveCache(accountId)
+            }
+        }
+
+        val snapshotVersion = synchronized(stateLock) {
+            if (activeAccountId == accountId && tokens.userId == accountId) statusMutationVersion else null
+        } ?: return false
+        val mineResult: Result<List<com.nchat.app.network.StatusDto>> = try {
+            Result.success(api.myStatuses().statuses)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            android.util.Log.w("StatusRepository", "Could not refresh own statuses", error)
+            Result.failure(error)
+        }
+        // The feed arrives in pages of 50 (Phase C) — one bounded request
+        // at a time instead of one response carrying the whole day. Never
+        // apply a capped partial snapshot: it could drop valid rows and
+        // evict media for statuses that simply fell beyond the page limit.
+        val feedResult: Result<List<com.nchat.app.network.StatusDto>> = try {
+            val collected = mutableListOf<com.nchat.app.network.StatusDto>()
+            var cursor: String? = ""
+            var pages = 0
+            while (cursor != null && pages < 40) {
+                val page = api.statusFeed(cursor)
+                collected += page.statuses
+                cursor = page.nextCursor
+                pages++
+            }
+            if (cursor != null) throw IllegalStateException("Status feed exceeded the 40-page safety limit")
+            Result.success(collected)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            android.util.Log.w("StatusRepository", "Could not load a complete status feed snapshot", error)
+            Result.failure(error)
+        }
+        val mutedResult: Result<List<com.nchat.app.network.StatusDto>> = try {
+            Result.success(api.mutedStatusFeed().statuses)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            android.util.Log.w("StatusRepository", "Could not refresh muted statuses", error)
+            Result.failure(error)
+        }
+        val mutedAuthorsResult: Result<Set<String>> = try {
+            Result.success(api.mutedStatuses().muted.toSet())
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            android.util.Log.w("StatusRepository", "Could not refresh muted status authors", error)
+            Result.failure(error)
+        }
+        if (!isCurrentAccount(accountId)) return false
+        if (feedResult.isFailure) {
+            // Preserve the last good feed when its authoritative request fails — but do not
+            // end recovery with it: a key that landed since the last pass can still open rows
+            // that are already on screen, and on a slow link this is the common path.
+            redecryptCachedStatuses(accountId)
+            return false
+        }
+        // A transient own-status failure must not discard a successful friends feed.
+        val retainedMine = if (mineResult.isFailure) _statuses.value.filter { it.isMine } else emptyList()
+
+        val mine = mineResult.getOrDefault(emptyList())
+        val feed = feedResult.getOrDefault(emptyList())
+        val mutedFeed = mutedResult.getOrDefault(emptyList())
+        // One request opens every key this account is missing from the feed —
+        // a per-status walk here is what made a fresh list take seconds before
+        // anything was readable. The muted section rides the same batch.
+        val missingFeedKeys = (feed + mutedFeed)
+            .filter { !it.e2eePayload.isNullOrBlank() && com.nchat.app.network.E2eeResourceKeys.getStatus(it.id) == null }
+            .map { it.id to it.userId }
+            .distinct()
+        if (missingFeedKeys.isNotEmpty()) {
+            com.nchat.app.network.E2eeResourceKeys.fetchStatusKeysBatch(missingFeedKeys)
+        }
+        if (!isCurrentAccount(accountId)) return false
+        val myName = tokens.fullName ?: "You"
+        val decryptedMine = mine.map { it.decryptedModel(myName, isMine = true) }
+        val decryptedFeed = feed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false, allowNetworkKeyFetch = false) }
+        val decryptedMuted = mutedFeed.map { it.decryptedModel(it.fullName ?: "NChat user", isMine = false, allowNetworkKeyFetch = false) }
+        val now = System.currentTimeMillis()
+        val merged = (retainedMine + decryptedMine.map { it.update } + decryptedFeed.map { it.update })
+            .filter { it.expiresAt == 0L || it.expiresAt > now }
+        val mutedUpdates = decryptedMuted.map { it.update }
+            .filter { it.expiresAt == 0L || it.expiresAt > now }
+        val application = synchronized(stateLock) {
+            if (activeAccountId != accountId || tokens.userId != accountId || statusMutationVersion != snapshotVersion) {
+                false to emptyList()
+            } else {
+                val nextMain = merged.filterNot { deletedStatusIds.contains(it.id) }.distinctBy { it.id }
+                val nextMuted = if (mutedResult.isSuccess) {
+                    mutedUpdates.filterNot { deletedStatusIds.contains(it.id) }
+                } else {
+                    _mutedFeed.value.filter { (it.expiresAt == 0L || it.expiresAt > now) && !deletedStatusIds.contains(it.id) }
+                }
+                val oldRows = _statuses.value + _mutedFeed.value
+                val remainingIds = nextMain.mapTo(mutableSetOf()) { it.id }
+                remainingIds += nextMuted.map { it.id }
+                val removed = oldRows.filterNot { it.id in remainingIds }.distinctBy { it.id }
+                _statuses.value = nextMain
+                // The muted section is not cached and is replaced only by a confirmed answer.
+                _mutedFeed.value = nextMuted
+                mutedAuthorsResult.getOrNull()?.let { _mutedAuthors.value = it }
+                if (mineResult.isSuccess) hasAuthoritativeSnapshot = true
+                true to removed
+            }
+        }
+        if (!application.first) {
+            // Signal StatusRefreshCoordinator to run another pass (or defer if capped)
+            // instead of recursively launching refresh().
+            return isCurrentAccount(accountId)
+        }
+        saveCache(accountId)
+        application.second.forEach { evictStatusMedia(it) }
+        cleanupExpiredCache()
+        // Retry budgets belong to ids that are still on screen.
+        val liveIds = (_statuses.value + _mutedFeed.value).map { it.id }.toSet()
+        StatusHandoffCleanup.pruneAccount(
+            context = context,
+            accountId = accountId,
+            deletedIds = deletedStatusIds.toSet(),
+            liveIds = liveIds,
+            pruneNonLive = mineResult.isSuccess
+        )
+        keyRetryCounts.keys.retainAll(liveIds)
+        pendingKeyDistributions.keys.retainAll(liveIds)
+        handoffComplete.retainAll(liveIds)
+        handoffCooldown.retainOnly(liveIds)
+        retryPendingKeyDistributions(accountId)
+        scheduleKeyRetry((decryptedMine + decryptedFeed + decryptedMuted).filter { it.keyMissing }.map { it.update.id })
+        runCatching { healActiveStatusKeys(accountId) }
+        // Warm the viewers dialog for my own updates — the eye opens instantly.
+        prefetchViewers()
+        return false
     }
 
     /**
@@ -576,13 +640,36 @@ class RemoteStatusRepository(
     /** A modelled update plus whether its E2EE key was not available yet. */
     private data class Decrypted(val update: StatusUpdate, val keyMissing: Boolean)
 
-    private suspend fun StatusDto.decryptedModel(authorName: String, isMine: Boolean): Decrypted {
-        val payload = e2eePayload?.let { enc ->
+    private suspend fun StatusDto.decryptedModel(
+        authorName: String,
+        isMine: Boolean,
+        allowNetworkKeyFetch: Boolean = true
+    ): Decrypted {
+        val hasEncryptedPayload = !e2eePayload.isNullOrBlank()
+        // Keep the ciphertext for this account's lifetime in memory: the key can arrive after
+        // this row was modelled, and a row without its payload can never be opened again.
+        if (hasEncryptedPayload) rememberStatusPayload(id, e2eePayload)
+        val payload = if (hasEncryptedPayload) {
+            val enc = e2eePayload!!
             val key = com.nchat.app.network.E2eeResourceKeys.getStatus(id)
-                ?: runCatching { com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(id, userId) }.getOrNull()
-            key?.let { com.nchat.app.network.E2eeStatus.decrypt(it, enc) }
-        }
-        val keyMissing = e2eePayload != null && payload == null
+                ?: if (allowNetworkKeyFetch) {
+                    try {
+                        com.nchat.app.network.E2eeResourceKeys.fetchStatusKey(id, userId)
+                    } catch (c: kotlinx.coroutines.CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else null
+            key?.let {
+                com.nchat.app.network.E2eeStatus.decrypt(it, enc) ?: run {
+                    // The key reached this phone but the bytes will not open: name the id.
+                    android.util.Log.w("StatusRepository", "status key present but payload will not open: $id")
+                    null
+                }
+            }
+        } else null
+        val keyMissing = hasEncryptedPayload && payload == null
         val dtoForModel = if (payload != null) copy(
             textContent = payload.textContent ?: textContent,
             caption = payload.caption ?: caption,
@@ -591,32 +678,108 @@ class RemoteStatusRepository(
             backgroundColor = payload.backgroundColor ?: backgroundColor,
             fontStyle = payload.fontStyle ?: fontStyle
         ) else this
-        return Decrypted(dtoForModel.toModel(authorName, isMine), keyMissing)
+        return Decrypted(dtoForModel.toModel(authorName, isMine, keyMissing = keyMissing), keyMissing)
     }
 
     /**
      * A status can arrive on its socket before its decryption key (the key is
-     * handed out right after the row is created). One delayed refresh picks the
-     * key up and fills the row in. Each id gets a small, bounded budget of these
-     * delayed retries — one broken hand-off must never turn into an endless
-     * refresh loop, and must never spend another status's budget either.
+     * handed out right after the row is created). Backoff retries cover the
+     * sender's full distribution window (~75s) while staying bounded per id —
+     * one broken hand-off must never turn into an endless refresh loop, and
+     * must never spend another status's budget either.
      */
-    private val keyRetryPending = mutableSetOf<String>()
-    private val keyRetryCounts = mutableMapOf<String, Int>()
+    private val keyRetryPending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val keyRetryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val KEY_RETRY_BACKOFF_MS = longArrayOf(2_000L, 4_000L, 8_000L, 15_000L, 30_000L, 30_000L)
     private fun scheduleKeyRetry(missingIds: List<String>) {
-        val todo = missingIds.filter { id ->
-            id !in keyRetryPending && (keyRetryCounts[id] ?: 0) < 5
+        val accountId = currentAccountId() ?: return
+        val grouped = com.nchat.app.core.util.groupKeyRetryDelays(
+            missingIds = missingIds,
+            keyRetryCounts = keyRetryCounts,
+            keyRetryPending = keyRetryPending,
+            backoffMs = KEY_RETRY_BACKOFF_MS
+        )
+        grouped.forEach { (delayMs, ids) ->
+            scope.launch {
+                kotlinx.coroutines.delay(delayMs)
+                ids.forEach { keyRetryPending.remove(it) }
+                if (isCurrentAccount(accountId)) refresh()
+            }
         }
-        if (todo.isEmpty()) return
-        todo.forEach {
-            keyRetryCounts[it] = (keyRetryCounts[it] ?: 0) + 1
-            keyRetryPending += it
+    }
+
+    /**
+     * The ciphertext of rows this process has seen, so a key that arrives *after* the row can
+     * still open it.
+     *
+     * [StatusDto.toModel] keeps flags and URLs, never the payload, so a refresh that could not
+     * reach the server had nothing left to decrypt: the status stayed blank forever even once
+     * its key was on the phone. This holds ciphertext only — never plaintext, never written to
+     * disk — and is dropped with the rest of the account's memory when the account changes.
+     */
+    private val cachedStatusPayloads = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun rememberStatusPayload(statusId: String, payload: String?) {
+        if (statusId.isBlank() || payload.isNullOrBlank()) return
+        if (cachedStatusPayloads.size > MAX_CACHED_STATUS_PAYLOADS) cachedStatusPayloads.clear()
+        cachedStatusPayloads[statusId] = payload
+    }
+
+    /**
+     * Opens rows already on screen whose key arrived after they were first seen.
+     *
+     * Returns true when at least one row became readable. A row whose key is here but whose
+     * payload will not open is noted as unreadable, so its screen stops calling it "loading"
+     * and offers a Retry instead. Runs on every refresh — including a refresh whose feed
+     * request failed, which is exactly the slow-link case this is for.
+     */
+    private suspend fun redecryptCachedStatuses(accountId: String): Boolean {
+        if (!isCurrentAccount(accountId)) return false
+        val pending = synchronized(stateLock) {
+            (_statuses.value + _mutedFeed.value).filter {
+                it.keyMissing && cachedStatusPayloads.containsKey(it.id)
+            }
         }
-        scope.launch {
-            kotlinx.coroutines.delay(2_500)
-            todo.forEach { keyRetryPending -= it }
-            refresh()
+        if (pending.isEmpty()) return false
+        val patched = LinkedHashMap<String, StatusUpdate>()
+        for (row in pending) {
+            val payload = cachedStatusPayloads[row.id] ?: continue
+            val key = com.nchat.app.network.E2eeResourceKeys.getStatus(row.id) ?: continue
+            val opened = withContext(Dispatchers.Default) {
+                runCatching { com.nchat.app.network.E2eeStatus.decrypt(key, payload) }.getOrNull()
+            }
+            if (opened == null) {
+                // The key is here and the ciphertext is not readable: name it, rather than
+                // leaving the viewer to spin under a "key opened" note.
+                com.nchat.app.network.E2eeResourceKeys.noteStatusPayloadUnreadable(row.id)
+                android.util.Log.w("StatusRepository", "status payload would not open with the key on this phone: ${row.id}")
+                continue
+            }
+            patched[row.id] = row.copy(
+                caption = opened.textContent?.takeIf { it.isNotBlank() }
+                    ?: opened.caption?.takeIf { it.isNotBlank() }
+                    ?: row.caption,
+                contentUrl = opened.contentUrl ?: row.contentUrl,
+                thumbnailUrl = opened.thumbnailUrl ?: row.thumbnailUrl,
+                backgroundColor = opened.backgroundColor ?: row.backgroundColor,
+                fontStyle = opened.fontStyle ?: row.fontStyle,
+                keyMissing = false
+            )
         }
+        if (patched.isEmpty()) return false
+        val applied = synchronized(stateLock) {
+            if (activeAccountId != accountId || tokens.userId != accountId) {
+                false
+            } else {
+                statusMutationVersion++
+                _statuses.value = _statuses.value.map { patched[it.id] ?: it }
+                _mutedFeed.value = _mutedFeed.value.map { patched[it.id] ?: it }
+                true
+            }
+        }
+        if (!applied) return false
+        saveCache(accountId)
+        return true
     }
 
     /**
@@ -663,7 +826,21 @@ class RemoteStatusRepository(
      * would store a key that opens nothing. The entry lives until that post
      * succeeds (or the process does).
      */
-    private val pendingStatusKeys = mutableMapOf<String, ByteArray>()
+    private val pendingStatusKeys = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    private data class PendingKeyDistribution(
+        val accountId: String,
+        val epoch: Long,
+        val key: ByteArray,
+        val audienceIds: List<String>,
+        val privacy: String,
+        val remainingRecipients: Set<String> = emptySet(),
+        val attempts: Int = 0
+    )
+
+    private val pendingKeyDistributions = java.util.concurrent.ConcurrentHashMap<String, PendingKeyDistribution>()
+    private val activeDistributionTokens = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val handoffCooldown = com.nchat.app.core.util.StatusHandoffCooldown()
 
     override fun createText(text: String, backgroundColor: String?, fontStyle: String?, privacy: String, audienceIds: List<String>, clientId: String) {
         val body = text.trim()
@@ -677,7 +854,7 @@ class RemoteStatusRepository(
             val cid = clientId.ifBlank { freshClientId() }
             // Per-status E2EE: the text lives ONLY inside the ciphertext payload —
             // the row stores no plaintext copy for the server to read.
-            val e2eeKey = pendingStatusKeys.getOrPut(cid) { com.nchat.app.network.E2eeStatus.newKey() }
+            val e2eeKey = pendingStatusKeys.computeIfAbsent(cid) { com.nchat.app.network.E2eeStatus.newKey() }
             val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(
                 e2eeKey,
                 com.nchat.app.network.E2eeStatus.Payload(textContent = body, backgroundColor = backgroundColor, fontStyle = fontStyle)
@@ -706,9 +883,20 @@ class RemoteStatusRepository(
                 // The author's own copy of the key is saved FIRST, unconditionally —
                 // the viewer opens what was just posted with no server round trip,
                 // and a friendless account can still read its own status.
-                runCatching { com.nchat.app.network.E2eeResourceKeys.putStatus(dto.id, e2eeKey) }
+                val keySaved = runCatching { com.nchat.app.network.E2eeResourceKeys.putStatus(dto.id, e2eeKey) }
+                    .onFailure { android.util.Log.w("StatusRepository", "could not save author status key for ${dto.id}", it) }
+                    .getOrDefault(false)
+                if (!keySaved) {
+                    android.util.Log.w("StatusRepository", "author status key was not saved for ${dto.id}")
+                }
+                // Persist audience scoped to this account so reconnect/friend-graph repairs keep restricted statuses restricted.
+                currentAccountId()?.let { rememberStatusAudience(it, dto.id, privacy, audienceIds) }
                 // The hand-off to friends runs alongside the UI, never in front of it.
-                scope.launch { runCatching { distributeStatusKey(dto.id, e2eeKey, audienceIds, privacy) } }
+                com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(dto.id, "offering the key to friends…")
+                scope.launch {
+                    runCatching { distributeStatusKey(dto.id, e2eeKey, audienceIds, privacy) }
+                        .onFailure { android.util.Log.w("StatusRepository", "status key distribution threw for ${dto.id}", it) }
+                }
             }
             insertOptimistic(dto)
             pendingStatusKeys.remove(cid)
@@ -720,33 +908,237 @@ class RemoteStatusRepository(
         }
     }
 
+    private fun retryPendingKeyDistributions(accountId: String) {
+        if (!isCurrentAccount(accountId)) return
+        val epoch = accountEpoch.get()
+        pendingKeyDistributions.entries.toList().forEach { (statusId, pending) ->
+            if (pending.accountId != accountId || pending.epoch != epoch || pending.attempts >= MAX_KEY_DIST_ATTEMPTS) {
+                pendingKeyDistributions.remove(statusId, pending)
+                return@forEach
+            }
+            val token = Any()
+            if (activeDistributionTokens.putIfAbsent(statusId, token) != null) return@forEach
+            scope.launch {
+                try {
+                    distributeStatusKey(
+                        statusId = statusId,
+                        key = pending.key,
+                        audienceIds = pending.audienceIds,
+                        privacy = pending.privacy,
+                        explicitRecipients = pending.remainingRecipients,
+                        attempt = pending.attempts,
+                        accountId = accountId,
+                        expectedEpoch = epoch,
+                        ownsActiveLock = false
+                    )
+                } finally {
+                    activeDistributionTokens.remove(statusId, token)
+                }
+            }
+        }
+    }
+
     private suspend fun distributeStatusKey(
         statusId: String,
         key: ByteArray,
         audienceIds: List<String>,
         privacy: String = "contacts",
-        attempt: Int = 0
+        explicitRecipients: Set<String> = emptySet(),
+        attempt: Int = 0,
+        accountId: String? = currentAccountId(),
+        expectedEpoch: Long = accountEpoch.get(),
+        ownsActiveLock: Boolean = true
     ) {
+        val owner = accountId?.takeIf { it.isNotBlank() } ?: return
+        fun isActiveRun(): Boolean =
+            accountEpoch.get() == expectedEpoch &&
+                isCurrentAccount(owner) &&
+                !deletedStatusIds.contains(statusId)
+        if (!isActiveRun()) {
+            com.nchat.app.core.util.removePendingForSession(
+                pendingKeyDistributions, statusId, owner, expectedEpoch,
+                ownerOf = { it.accountId }, epochOf = { it.epoch }
+            )
+            return
+        }
+        val lockToken = if (ownsActiveLock) {
+            Any().also { token ->
+                if (activeDistributionTokens.putIfAbsent(statusId, token) != null) return
+            }
+        } else null
+        var currentAttempt = attempt
+        var remaining = explicitRecipients
         try {
-            val allFriends = runCatching { com.nchat.app.data.ServiceLocator.friendRepository.friends.value.map { it.id } }.getOrDefault(emptyList())
-            val recipients = when (privacy) {
-                "contacts_except" -> allFriends.filter { it !in audienceIds }
-                "only_share_with" -> audienceIds
-                else -> if (audienceIds.isNotEmpty()) audienceIds else allFriends
-            }
-            if (recipients.isEmpty()) {
-                // The friend graph can still be loading right after a cold start.
-                // Giving up here meant the key was never handed out and every
-                // viewer stayed blank forever — try again a few times instead.
-                if (attempt < 3) {
-                    kotlinx.coroutines.delay(8_000L)
-                    distributeStatusKey(statusId, key, audienceIds, privacy, attempt + 1)
+            while (currentAttempt < MAX_KEY_DIST_ATTEMPTS) {
+                if (!isActiveRun()) {
+                    com.nchat.app.core.util.removePendingForSession(
+                        pendingKeyDistributions, statusId, owner, expectedEpoch,
+                        ownerOf = { it.accountId }, epochOf = { it.epoch }
+                    )
+                    return
                 }
-                return
+                val recipients = if (remaining.isNotEmpty()) {
+                    remaining.filter { it.isNotBlank() && it != owner }
+                } else {
+                    val allFriends = if (privacy == "only_share_with") {
+                        emptyList()
+                    } else {
+                        // Prefer a fresh server snapshot so cold starts and newly accepted
+                        // friends never miss the status key; fall back to the local cache.
+                        runCatching {
+                            api.friends().friends.map { it.id }.filter { it.isNotBlank() && it != owner }
+                        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: runCatching {
+                            com.nchat.app.data.ServiceLocator.friendRepository.friends.value
+                                .map { it.id }
+                                .filter { it.isNotBlank() && it != owner }
+                        }.getOrDefault(emptyList())
+                    }
+                    when (privacy) {
+                        "contacts_except" -> allFriends.filter { it !in audienceIds }
+                        "only_share_with" -> audienceIds.filter { it.isNotBlank() && it != owner }
+                        else -> if (audienceIds.isNotEmpty()) audienceIds.filter { it.isNotBlank() && it != owner } else allFriends
+                    }
+                }.distinct()
+                if (recipients.isEmpty()) {
+                    // Friend graph may still be loading right after a cold start;
+                    // re-check account/epoch/delete guards after api.friends() returns.
+                    val pauseMs = KEY_DIST_BACKOFF_MS.getOrElse(currentAttempt) { 30_000L }
+                    val action = com.nchat.app.core.util.applyStatusHandoffOutcome(
+                        statusId = statusId,
+                        accountId = owner,
+                        epoch = expectedEpoch,
+                        isCurrentAccount = isCurrentAccount(owner),
+                        isSameEpoch = accountEpoch.get() == expectedEpoch,
+                        isDeleted = deletedStatusIds.contains(statusId),
+                        attempt = currentAttempt,
+                        maxAttempts = MAX_KEY_DIST_ATTEMPTS,
+                        recipientsEmpty = true,
+                        undelivered = emptySet(),
+                        allHeld = false,
+                        pending = pendingKeyDistributions,
+                        handoffComplete = handoffComplete,
+                        handoffCooldown = handoffCooldown,
+                        ownerOf = { it.accountId },
+                        epochOf = { it.epoch },
+                        onRetry = {
+                            pendingKeyDistributions[statusId] = PendingKeyDistribution(
+                                accountId = owner,
+                                epoch = expectedEpoch,
+                                key = key,
+                                audienceIds = audienceIds,
+                                privacy = privacy,
+                                remainingRecipients = emptySet(),
+                                attempts = currentAttempt + 1
+                            )
+                            com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(
+                                statusId,
+                                "waiting for friends list · retry ${currentAttempt + 1} of $MAX_KEY_DIST_ATTEMPTS in ${pauseMs / 1_000}s"
+                            )
+                        },
+                        onNote = { _, note ->
+                            com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(statusId, note)
+                        }
+                    )
+                    if (action != com.nchat.app.core.util.HandoffOutcomeAction.RETRY_EMPTY) return
+                    kotlinx.coroutines.delay(pauseMs)
+                    currentAttempt++
+                    continue
+                }
+                val undelivered = com.nchat.app.network.E2eeResourceKeys.distributeStatusKey(statusId, key, recipients)
+                val stillActiveAfterSend = isActiveRun()
+                val heldPeers = if (stillActiveAfterSend && undelivered.isNotEmpty()) {
+                    com.nchat.app.network.E2eeResourceKeys.heldStatusKeyPeers(statusId)
+                } else emptySet()
+                val allHeld = undelivered.isNotEmpty() && undelivered.all { it in heldPeers }
+                val detail = if (stillActiveAfterSend) com.nchat.app.network.E2eeResourceKeys.lastHandoffDetail else ""
+                val pauseMs = KEY_DIST_BACKOFF_MS.getOrElse(currentAttempt) { 30_000L }
+                val action = com.nchat.app.core.util.applyStatusHandoffOutcome(
+                    statusId = statusId,
+                    accountId = owner,
+                    epoch = expectedEpoch,
+                    isCurrentAccount = isCurrentAccount(owner),
+                    isSameEpoch = accountEpoch.get() == expectedEpoch,
+                    isDeleted = deletedStatusIds.contains(statusId),
+                    attempt = currentAttempt,
+                    maxAttempts = MAX_KEY_DIST_ATTEMPTS,
+                    recipientsEmpty = false,
+                    undelivered = undelivered,
+                    allHeld = allHeld,
+                    pending = pendingKeyDistributions,
+                    handoffComplete = handoffComplete,
+                    handoffCooldown = handoffCooldown,
+                    ownerOf = { it.accountId },
+                    epochOf = { it.epoch },
+                    onRetry = {
+                        pendingKeyDistributions[statusId] = PendingKeyDistribution(
+                            accountId = owner,
+                            epoch = expectedEpoch,
+                            key = key,
+                            audienceIds = audienceIds,
+                            privacy = privacy,
+                            remainingRecipients = undelivered,
+                            attempts = currentAttempt + 1
+                        )
+                        com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(
+                            statusId,
+                            com.nchat.app.core.util.statusHandoffNote(
+                                detail,
+                                "retry ${currentAttempt + 1} of $MAX_KEY_DIST_ATTEMPTS in ${pauseMs / 1_000}s"
+                            )
+                        )
+                    },
+                    onNote = { newDetail, note ->
+                        if (newDetail != null) com.nchat.app.network.E2eeResourceKeys.lastHandoffDetail = newDetail
+                        com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(statusId, note)
+                    },
+                    pauseDetail = detail
+                )
+                if (action != com.nchat.app.core.util.HandoffOutcomeAction.RETRY_UNDELIVERED) return
+                remaining = undelivered
+                kotlinx.coroutines.delay(pauseMs)
+                currentAttempt++
             }
-            com.nchat.app.network.E2eeResourceKeys.distributeStatusKey(statusId, key, recipients)
-        } catch (_: Exception) {}
+            com.nchat.app.core.util.removePendingForSession(
+                pendingKeyDistributions, statusId, owner, expectedEpoch,
+                ownerOf = { it.accountId }, epochOf = { it.epoch }
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (!isActiveRun()) {
+                com.nchat.app.core.util.removePendingForSession(
+                    pendingKeyDistributions, statusId, owner, expectedEpoch,
+                    ownerOf = { it.accountId }, epochOf = { it.epoch }
+                )
+            } else if (currentAttempt + 1 < MAX_KEY_DIST_ATTEMPTS) {
+                pendingKeyDistributions[statusId] = PendingKeyDistribution(
+                    accountId = owner,
+                    epoch = expectedEpoch,
+                    key = key,
+                    audienceIds = audienceIds,
+                    privacy = privacy,
+                    remainingRecipients = remaining,
+                    attempts = currentAttempt + 1
+                )
+            } else {
+                com.nchat.app.core.util.removePendingForSession(
+                    pendingKeyDistributions, statusId, owner, expectedEpoch,
+                    ownerOf = { it.accountId }, epochOf = { it.epoch }
+                )
+                handoffCooldown.recordPaused(
+                    statusId = statusId,
+                    accountId = owner,
+                    remainingRecipients = remaining,
+                    allHeld = false
+                )
+            }
+        } finally {
+            if (lockToken != null) activeDistributionTokens.remove(statusId, lockToken)
+        }
     }
+
+    private val MAX_KEY_DIST_ATTEMPTS = 5
+    private val KEY_DIST_BACKOFF_MS = longArrayOf(2_000L, 8_000L, 20_000L, 45_000L)
 
     override fun createMedia(
         bytes: ByteArray,
@@ -812,37 +1204,49 @@ class RemoteStatusRepository(
      * cannot read — and the row carries only pointers, never the caption itself.
      */
     /**
-     * The same MP4 without its audio track: the video sample stream remuxed
-     * byte-for-byte (no re-encode, so it is fast), or null when the clip cannot
-     * be opened — the caller then uploads the original.
+     * Remuxes the video track of [inputFile] (or [bytes] for legacy callers)
+     * into a temp MP4 file without its audio track — never reading the output
+     * MP4 back into JVM heap. Caller owns deleting the returned file.
      */
-    private suspend fun stripAudioTrack(bytes: ByteArray): ByteArray? = withContext(Dispatchers.IO) {
-        runCatching {
-            val input = java.io.File.createTempFile("nchat-mute", ".mp4", context.cacheDir)
-            val output = java.io.File.createTempFile("nchat-mute-out", ".mp4", context.cacheDir)
+    private suspend fun stripAudioTrackToFile(
+        inputFile: java.io.File?,
+        bytes: ByteArray
+    ): java.io.File? = withContext(Dispatchers.IO) {
+        val tempInput = if (inputFile != null && inputFile.isFile) null else {
+            runCatching {
+                java.io.File.createTempFile("nchat-mute", ".mp4", context.cacheDir).also { it.writeBytes(bytes) }
+            }.getOrNull()
+        }
+        val sourceFile = inputFile?.takeIf { it.isFile } ?: tempInput ?: return@withContext null
+        val output = runCatching {
+            java.io.File.createTempFile("nchat-mute-out", ".mp4", context.cacheDir)
+        }.getOrNull() ?: run {
+            tempInput?.delete()
+            return@withContext null
+        }
+        val ok = runCatching {
+            val extractor = android.media.MediaExtractor()
             try {
-                input.writeBytes(bytes)
-                val extractor = android.media.MediaExtractor()
-                try {
-                    extractor.setDataSource(input.absolutePath)
-                    var videoTrack = -1
-                    var videoFormat: android.media.MediaFormat? = null
-                    for (index in 0 until extractor.trackCount) {
-                        val trackFormat = extractor.getTrackFormat(index)
-                        val mime = trackFormat.getString(android.media.MediaFormat.KEY_MIME) ?: continue
-                        if (mime.startsWith("video/")) {
-                            videoTrack = index
-                            videoFormat = trackFormat
-                            break
-                        }
+                extractor.setDataSource(sourceFile.absolutePath)
+                var videoTrack = -1
+                var videoFormat: android.media.MediaFormat? = null
+                for (index in 0 until extractor.trackCount) {
+                    val trackFormat = extractor.getTrackFormat(index)
+                    val mime = trackFormat.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                    if (mime.startsWith("video/")) {
+                        videoTrack = index
+                        videoFormat = trackFormat
+                        break
                     }
-                    val format = videoFormat
-                    if (videoTrack < 0 || format == null) return@runCatching null
-                    extractor.selectTrack(videoTrack)
-                    val muxer = android.media.MediaMuxer(
-                        output.absolutePath,
-                        android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-                    )
+                }
+                val format = videoFormat
+                if (videoTrack < 0 || format == null) return@runCatching false
+                extractor.selectTrack(videoTrack)
+                val muxer = android.media.MediaMuxer(
+                    output.absolutePath,
+                    android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                )
+                try {
                     val outTrack = muxer.addTrack(format)
                     muxer.start()
                     val buffer = java.nio.ByteBuffer.allocate(1024 * 1024)
@@ -860,16 +1264,40 @@ class RemoteStatusRepository(
                         if (!extractor.advance()) break
                     }
                     muxer.stop()
-                    muxer.release()
-                    if (wrote) output.readBytes() else null
+                    wrote && output.length() > 0L
                 } finally {
-                    extractor.release()
+                    runCatching { muxer.release() }
                 }
             } finally {
-                input.delete()
-                output.delete()
+                extractor.release()
             }
-        }.getOrNull()
+        }.getOrDefault(false)
+        tempInput?.delete()
+        if (ok) output else {
+            output.delete()
+            null
+        }
+    }
+
+    private suspend fun uploadStatusThumbnail(thumb: ByteArray, contentType: String): String? {
+        for (attempt in 0 until 3) {
+            try {
+                return api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (attempt == 2) {
+                    android.util.Log.w(
+                        "StatusRepository",
+                        "status thumbnail upload failed for $contentType after 3 attempts",
+                        error
+                    )
+                } else {
+                    kotlinx.coroutines.delay(if (attempt == 0) 300L else 800L)
+                }
+            }
+        }
+        return null
     }
 
     private suspend fun postOneMedia(
@@ -883,63 +1311,128 @@ class RemoteStatusRepository(
         val cid = item.clientId.ifBlank { freshClientId() }
         // Same key for every attempt under this client id — a replayed row was
         // sealed with the first attempt's key (see pendingStatusKeys).
-        val e2eeKey = pendingStatusKeys.getOrPut(cid) { com.nchat.app.network.E2eeStatus.newKey() }
+        val e2eeKey = pendingStatusKeys.computeIfAbsent(cid) { com.nchat.app.network.E2eeStatus.newKey() }
         // Fail closed: a status is never uploaded or created unless the E2EE
         // payload and every media component can be sealed successfully.
         check(com.nchat.app.network.E2eeStatus.encrypt(e2eeKey, com.nchat.app.network.E2eeStatus.Payload()) != null) {
             "Could not initialize status encryption"
         }
-        // A requested mute is a content/privacy choice. Never upload the original
-        // audio-bearing clip when remuxing fails.
-        val sourceBytes = if (item.muted && item.contentType == "video") {
-            stripAudioTrack(item.bytes) ?: error("Could not remove audio from this video")
-        } else item.bytes
-        // Phase D: a video is sealed as chunked records so every viewer plays
-        // it while it downloads; photos and thumbnails stay whole-file.
-        val uploadBytes = if (item.contentType == "video") {
-            com.nchat.app.network.E2eeStatus.sealChunked(e2eeKey, sourceBytes)
-                ?: error("Could not encrypt status video")
-        } else {
-            com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, sourceBytes)
-                ?: error("Could not encrypt status media")
-        }
         val uploadThumb = item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
             com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, thumb)
                 ?: error("Could not encrypt status thumbnail")
         }
-        onProgress(0f)
-        val media = api.uploadMedia(
-            item.fileName, item.mimeType, uploadBytes,
-            onProgress = { fraction -> onProgress(fraction) }, purpose = "status"
-        )
-        val thumbnailUrl = uploadThumb?.let { thumb ->
-            runCatching { api.uploadMedia("status-thumb.jpg", "image/jpeg", thumb, purpose = "status").url }.getOrNull()
-        }
-        val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(
-            e2eeKey,
-            com.nchat.app.network.E2eeStatus.Payload(caption = item.caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = item.caption)
-        ) ?: error("Could not encrypt status details")
-        val result = runCatching {
-            api.createE2eeStatus(null, item.contentType, e2eePayload, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds, durationMs = item.durationMs, caption = null, clientId = cid)
-        }.getOrElse { throw it }
-        val created = result.status ?: error("The server did not confirm the status")
-        check(created.id.isNotBlank()) { "The server returned a status without an id" }
-        // The author's own copy on disk the moment the server confirms: opening
-        // your own photo, thumbnail or video then needs no network at all —
-        // WhatsApp's behaviour (seed the plaintext, exactly what viewers get).
-        runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { context ->
-            scope.launch {
-                runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(context, media.url, sourceBytes) }
-                item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
-                    runCatching { com.nchat.app.feature.status.StatusMediaStore.seed(context, thumbnailUrl ?: "", thumb) }
+
+        val media: com.nchat.app.network.MediaDto
+        val thumbnailUrl: String?
+        val created: StatusDto
+        if (item.contentType == "video") {
+            var tempPlain: java.io.File? = null
+            var sealedFile: java.io.File? = null
+            try {
+                // A requested mute is a content/privacy choice. Never upload the original
+                // audio-bearing clip when remuxing fails.
+                val plainFile = if (item.muted) {
+                    stripAudioTrackToFile(item.localFile, item.bytes)?.also { tempPlain = it }
+                        ?: error("Could not remove audio from this video")
+                } else {
+                    item.localFile?.takeIf { it.isFile } ?: java.io.File.createTempFile(
+                        "nchat-status-plain-", ".mp4", context.cacheDir
+                    ).also {
+                        tempPlain = it
+                        it.writeBytes(item.bytes)
+                    }
+                }
+                val outSealed = java.io.File.createTempFile("nchat-status-sealed-", ".bin", context.cacheDir)
+                    .also { sealedFile = it }
+                // Phase D: stream-encrypt video as v2 chunked records on disk (128 KiB buffer).
+                com.nchat.app.network.E2eeStatus.sealChunkedToFile(e2eeKey, plainFile, outSealed)
+                    ?: error("Could not encrypt status video")
+                onProgress(0f)
+                media = api.uploadMediaFile(
+                    item.fileName, item.mimeType, outSealed,
+                    onProgress = { fraction -> onProgress(fraction) }, purpose = "status"
+                )
+                thumbnailUrl = uploadThumb?.let { thumb -> uploadStatusThumbnail(thumb, item.contentType) }
+                val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(
+                    e2eeKey,
+                    com.nchat.app.network.E2eeStatus.Payload(caption = item.caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = item.caption)
+                ) ?: error("Could not encrypt status details")
+                val result = runCatching {
+                    api.createE2eeStatus(null, item.contentType, e2eePayload, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds, durationMs = item.durationMs, caption = null, clientId = cid)
+                }.getOrElse { throw it }
+                created = result.status ?: error("The server did not confirm the status")
+                check(created.id.isNotBlank()) { "The server returned a status without an id" }
+                // Seed synchronously before returning so clearing the draft file cannot race the copy,
+                // while logging storage errors without falsely failing an accepted server post.
+                runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { ctx ->
+                    try {
+                        com.nchat.app.feature.status.StatusMediaStore.seedFile(ctx, media.url, plainFile)
+                        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumbUrl ->
+                            item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                                com.nchat.app.feature.status.StatusMediaStore.seed(ctx, thumbUrl, thumb)
+                            }
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        android.util.Log.w("StatusRepository", "Own status local preview could not be saved", error)
+                    }
+                }
+            } finally {
+                sealedFile?.delete()
+                tempPlain?.delete()
+            }
+        } else {
+            val sourceBytes = item.bytes
+            val uploadBytes = com.nchat.app.network.E2eeStatus.encryptMedia(e2eeKey, sourceBytes)
+                ?: error("Could not encrypt status media")
+            onProgress(0f)
+            media = api.uploadMedia(
+                item.fileName, item.mimeType, uploadBytes,
+                onProgress = { fraction -> onProgress(fraction) }, purpose = "status"
+            )
+            thumbnailUrl = uploadThumb?.let { thumb -> uploadStatusThumbnail(thumb, item.contentType) }
+            val e2eePayload = com.nchat.app.network.E2eeStatus.encrypt(
+                e2eeKey,
+                com.nchat.app.network.E2eeStatus.Payload(caption = item.caption, contentUrl = media.url, thumbnailUrl = thumbnailUrl, textContent = item.caption)
+            ) ?: error("Could not encrypt status details")
+            val result = runCatching {
+                api.createE2eeStatus(null, item.contentType, e2eePayload, contentUrl = media.url, thumbnailUrl = thumbnailUrl, privacy = privacy, audienceIds = audienceIds, durationMs = item.durationMs, caption = null, clientId = cid)
+            }.getOrElse { throw it }
+            created = result.status ?: error("The server did not confirm the status")
+            check(created.id.isNotBlank()) { "The server returned a status without an id" }
+            // Await the local handoff before returning the created row so the author's
+            // own preview needs no network trip, without failing an accepted post.
+            runCatching { com.nchat.app.data.ServiceLocator.appContextForMedia() }.getOrNull()?.let { ctx ->
+                try {
+                    com.nchat.app.feature.status.StatusMediaStore.seed(ctx, media.url, sourceBytes)
+                    thumbnailUrl?.takeIf { it.isNotBlank() }?.let { thumbUrl ->
+                        item.thumbnailBytes?.takeIf { it.isNotEmpty() }?.let { thumb ->
+                            com.nchat.app.feature.status.StatusMediaStore.seed(ctx, thumbUrl, thumb)
+                        }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    android.util.Log.w("StatusRepository", "Own status local preview could not be saved", error)
                 }
             }
         }
         if (created.id.isNotBlank()) {
             // The author's own copy of the key first — then the hand-off to
             // friends alongside the UI, never in front of the next pick.
-            runCatching { com.nchat.app.network.E2eeResourceKeys.putStatus(created.id, e2eeKey) }
-            scope.launch { runCatching { distributeStatusKey(created.id, e2eeKey, audienceIds, privacy) } }
+            val keySaved = runCatching { com.nchat.app.network.E2eeResourceKeys.putStatus(created.id, e2eeKey) }
+                .onFailure { android.util.Log.w("StatusRepository", "could not save author media status key for ${created.id}", it) }
+                .getOrDefault(false)
+            if (!keySaved) {
+                android.util.Log.w("StatusRepository", "author media status key was not saved for ${created.id}")
+            }
+            currentAccountId()?.let { rememberStatusAudience(it, created.id, privacy, audienceIds) }
+            com.nchat.app.network.E2eeResourceKeys.noteStatusHandoff(created.id, "offering the key to friends…")
+            scope.launch {
+                runCatching { distributeStatusKey(created.id, e2eeKey, audienceIds, privacy) }
+                    .onFailure { android.util.Log.w("StatusRepository", "media status key distribution threw for ${created.id}", it) }
+            }
         }
         pendingStatusKeys.remove(cid)
         return created
@@ -1108,6 +1601,10 @@ class RemoteStatusRepository(
                 } else {
                     statusMutationVersion++
                     deletedStatusIds += id
+                    pendingKeyDistributions.remove(id)
+                    handoffComplete.remove(id)
+                    handoffCooldown.clearStatus(id)
+                    forgetStatusAudience(accountId, id)
                     _statuses.update { list -> list.filterNot { it.id == id } }
                     _mutedFeed.update { list -> list.filterNot { it.id == id } }
                     true
@@ -1229,7 +1726,7 @@ class RemoteStatusRepository(
         }
     }
 
-    private fun StatusDto.toModel(authorName: String, isMine: Boolean) = StatusUpdate(
+    private fun StatusDto.toModel(authorName: String, isMine: Boolean, keyMissing: Boolean = false) = StatusUpdate(
         id = id,
         authorName = authorName,
         avatarUrl = avatarUrl,
@@ -1252,7 +1749,8 @@ class RemoteStatusRepository(
         backgroundColor = backgroundColor,
         fontStyle = fontStyle,
         durationMs = duration ?: 0L,
-        e2ee = e2eePayload != null
+        e2ee = !e2eePayload.isNullOrBlank(),
+        keyMissing = keyMissing
     )
 
     /**
@@ -1264,14 +1762,339 @@ class RemoteStatusRepository(
      */
     private fun isoMillis(value: String?): Long = IsoTime.parse(value)
 
+    private fun audiencePrefs() =
+        context.getSharedPreferences(StatusHandoffCleanup.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+
+    private fun audienceKey(accountId: String, statusId: String): String =
+        StatusHandoffCleanup.keyFor(accountId, statusId)
+
+    private fun rememberStatusAudience(accountId: String, statusId: String, privacy: String, audienceIds: List<String>) {
+        if (accountId.isBlank() || statusId.isBlank()) return
+        runCatching {
+            audiencePrefs().edit()
+                .putString(audienceKey(accountId, statusId), "$privacy\n${audienceIds.joinToString(",")}")
+                .apply()
+        }
+    }
+
+    private fun recallStatusAudience(accountId: String, statusId: String): Pair<String, List<String>>? {
+        if (accountId.isBlank() || statusId.isBlank()) return null
+        val raw = runCatching { audiencePrefs().getString(audienceKey(accountId, statusId), null) }.getOrNull() ?: return null
+        val lines = raw.split('\n', limit = 2)
+        val privacy = lines.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return null
+        val ids = lines.getOrNull(1)?.split(',')?.filter { it.isNotBlank() }.orEmpty()
+        return privacy to ids
+    }
+
+    private fun forgetStatusAudience(accountId: String, statusId: String) {
+        if (accountId.isBlank() || statusId.isBlank()) return
+        runCatching { audiencePrefs().edit().remove(audienceKey(accountId, statusId)).apply() }
+    }
+
+    /** Re-offers persisted keys for active own statuses that have not completed delivery in this session. */
+    private fun healActiveStatusKeys(accountId: String) {
+        if (!isCurrentAccount(accountId)) return
+        val now = System.currentTimeMillis()
+        _statuses.value
+            .filter { it.isMine && !deletedStatusIds.contains(it.id) && (it.expiresAt == 0L || it.expiresAt > now) }
+            .forEach { status ->
+                if (handoffComplete.contains(status.id)) return@forEach
+                if (handoffCooldown.isCoolingDown(status.id, accountId)) return@forEach
+                val key = com.nchat.app.network.E2eeResourceKeys.getStatus(status.id) ?: return@forEach
+                val (privacy, audience) = recallStatusAudience(accountId, status.id) ?: return@forEach
+                if (pendingKeyDistributions.containsKey(status.id)) return@forEach
+                val remaining = handoffCooldown.remainingRecipientsFor(status.id, accountId)
+                scope.launch {
+                    runCatching {
+                        distributeStatusKey(
+                            statusId = status.id,
+                            key = key,
+                            audienceIds = audience,
+                            privacy = privacy,
+                            explicitRecipients = remaining,
+                            accountId = accountId
+                        )
+                    }
+                }
+            }
+    }
+
+    /** Clears completion marks when the friend graph changes so newly accepted friends receive active status keys. */
+    private fun observeFriendGraph() {
+        scope.launch {
+            var knownAccount: String? = null
+            var known: Set<String>? = null
+            com.nchat.app.data.ServiceLocator.friendRepository.friends.collect { list ->
+                val accountId = currentAccountId() ?: return@collect
+                val ids = list.mapTo(mutableSetOf()) { it.id }
+                if (knownAccount != accountId) {
+                    knownAccount = accountId
+                    known = ids
+                    healActiveStatusKeys(accountId)
+                    return@collect
+                }
+                val previous = known
+                known = ids
+                if (previous == null) {
+                    healActiveStatusKeys(accountId)
+                } else if (ids != previous) {
+                    handoffComplete.clear()
+                    handoffCooldown.clearAccount(accountId)
+                    healActiveStatusKeys(accountId)
+                }
+            }
+        }
+    }
+
     init {
         // Start collectors only after every account/cache state field is initialized.
         observeStatusEvents()
         observeSocketConnection()
         observeSignOut()
+        observeFriendGraph()
         refresh()
     }
 
     private companion object {
+    }
+}
+
+internal fun Job?.isIncomplete(): Boolean = this != null && !isCompleted && !isCancelled
+
+/**
+ * Coalesces concurrent status feed refreshes per account without atomic boolean
+ * flags or recursive `refresh()` calls. Uses `stateLock` solely for pointer
+ * transitions (never holding it across `cancel()` or `start()`), `statusRefreshMutex`
+ * to serialize snapshots, `=== self` cleanup so stale jobs cannot clear newer
+ * ones, and at most one duplicate-proof `LAZY` deferred follow-up after bursts.
+ */
+internal class StatusRefreshCoordinator(
+    private val stateLock: Any,
+    private val statusRefreshMutex: Mutex,
+    private val scope: CoroutineScope,
+    private val isAccountActive: (String) -> Boolean,
+    private val runSnapshot: suspend (String) -> Boolean,
+    private val maxPassesPerJob: Int = MAX_REFRESH_PASSES_PER_JOB,
+    private val deferredDelayMs: Long = DEFERRED_REFRESH_DELAY_MS,
+    private val delayFn: suspend (Long) -> Unit = { delay(it) }
+) {
+    private var activeRefreshJob: Job? = null
+    private var activeRefreshAccountId: String? = null
+    private var refreshDirtyForAccount: String? = null
+    private var deferredRefreshJob: Job? = null
+    private var deferredRefreshAccountId: String? = null
+
+    fun request(accountId: String) {
+        if (!isAccountActive(accountId)) return
+        var staleActive: Job? = null
+        var staleDeferred: Job? = null
+        var toStart: Job? = null
+        synchronized(stateLock) {
+            if (!isAccountActive(accountId)) return
+            if (activeRefreshAccountId == accountId && activeRefreshJob.isIncomplete()) {
+                refreshDirtyForAccount = accountId
+                return
+            }
+            if (activeRefreshJob.isIncomplete()) {
+                staleActive = activeRefreshJob
+            }
+            if (deferredRefreshAccountId == accountId && deferredRefreshJob.isIncomplete()) {
+                staleDeferred = deferredRefreshJob
+                deferredRefreshJob = null
+                deferredRefreshAccountId = null
+            } else if (deferredRefreshJob.isIncomplete() && deferredRefreshAccountId != accountId) {
+                staleDeferred = deferredRefreshJob
+                deferredRefreshJob = null
+                deferredRefreshAccountId = null
+            }
+            lateinit var self: Job
+            self = scope.launch(start = CoroutineStart.LAZY) {
+                runRefreshLoop(accountId, self)
+            }
+            activeRefreshAccountId = accountId
+            activeRefreshJob = self
+            refreshDirtyForAccount = null
+            toStart = self
+        }
+        staleActive?.cancel()
+        staleDeferred?.cancel()
+        toStart?.start()
+    }
+
+    fun cancelAll() {
+        val oldActive: Job?
+        val oldDeferred: Job?
+        synchronized(stateLock) {
+            oldActive = activeRefreshJob
+            oldDeferred = deferredRefreshJob
+            activeRefreshJob = null
+            activeRefreshAccountId = null
+            refreshDirtyForAccount = null
+            deferredRefreshJob = null
+            deferredRefreshAccountId = null
+        }
+        oldActive?.cancel()
+        oldDeferred?.cancel()
+    }
+
+    private suspend fun runRefreshLoop(accountId: String, self: Job) {
+        var passes = 0
+        var scheduleDeferred = false
+        try {
+            while (passes < maxPassesPerJob) {
+                if (!coroutineContext.isActive || !isAccountActive(accountId)) return
+                val versionMoved = statusRefreshMutex.withLock {
+                    if (!coroutineContext.isActive || !isAccountActive(accountId)) return@withLock false
+                    runSnapshot(accountId)
+                }
+                passes++
+                val keepGoing = synchronized(stateLock) {
+                    if (activeRefreshJob !== self || !isAccountActive(accountId)) return@synchronized false
+                    val dirty = refreshDirtyForAccount == accountId || versionMoved
+                    refreshDirtyForAccount = null
+                    if (!dirty) {
+                        false
+                    } else if (passes >= maxPassesPerJob) {
+                        scheduleDeferred = true
+                        false
+                    } else {
+                        true
+                    }
+                }
+                if (!keepGoing) break
+            }
+        } finally {
+            var deferredToStart: Job? = null
+            val callerStillActive = coroutineContext.isActive
+            synchronized(stateLock) {
+                if (activeRefreshJob === self) {
+                    val trailingDirty = refreshDirtyForAccount == accountId
+                    activeRefreshJob = null
+                    activeRefreshAccountId = null
+                    refreshDirtyForAccount = null
+                    val needsDeferred = (scheduleDeferred || trailingDirty) &&
+                        callerStillActive &&
+                        isAccountActive(accountId) &&
+                        !(deferredRefreshAccountId == accountId && deferredRefreshJob.isIncomplete())
+                    if (needsDeferred) {
+                        lateinit var deferredSelf: Job
+                        deferredSelf = scope.launch(start = CoroutineStart.LAZY) {
+                            runDeferredRefresh(accountId, deferredSelf)
+                        }
+                        deferredRefreshJob = deferredSelf
+                        deferredRefreshAccountId = accountId
+                        deferredToStart = deferredSelf
+                    }
+                }
+            }
+            deferredToStart?.start()
+        }
+    }
+
+    private suspend fun runDeferredRefresh(accountId: String, self: Job) {
+        var shouldRequest = false
+        try {
+            delayFn(deferredDelayMs)
+            shouldRequest = coroutineContext.isActive && isAccountActive(accountId)
+        } finally {
+            synchronized(stateLock) {
+                if (deferredRefreshJob === self) {
+                    deferredRefreshJob = null
+                    deferredRefreshAccountId = null
+                }
+            }
+        }
+        if (shouldRequest) request(accountId)
+    }
+
+    internal companion object {
+        const val MAX_REFRESH_PASSES_PER_JOB = 3
+        const val DEFERRED_REFRESH_DELAY_MS = 1_000L
+    }
+}
+
+/**
+ * Account-scoped cleanup helpers for `nchat_status_handoffs`, which stores the
+ * status privacy mode and audience IDs needed to re-offer an active own status
+ * key to newly accepted recipients. Every entry key has the exact format
+ * `"$accountId:$statusId"`.
+ */
+internal object StatusHandoffCleanup {
+    const val PREFS_NAME = "nchat_status_handoffs"
+
+    fun keyFor(accountId: String, statusId: String): String = "$accountId:$statusId"
+
+    fun keysToRemoveForAccount(allKeys: Set<String>, accountId: String): Set<String> {
+        if (accountId.isBlank()) return emptySet()
+        val prefix = "$accountId:"
+        return allKeys.filterTo(mutableSetOf()) { it.startsWith(prefix) }
+    }
+
+    fun keysToRemoveExceptAccount(allKeys: Set<String>, keepAccountId: String): Set<String> {
+        if (keepAccountId.isBlank()) return emptySet()
+        val keepPrefix = "$keepAccountId:"
+        return allKeys.filterTo(mutableSetOf()) { !it.startsWith(keepPrefix) }
+    }
+
+    fun keysToPruneForAccount(
+        allKeys: Set<String>,
+        accountId: String,
+        deletedIds: Set<String>,
+        liveIds: Set<String>,
+        pruneNonLive: Boolean
+    ): Set<String> {
+        if (accountId.isBlank()) return emptySet()
+        val prefix = "$accountId:"
+        val remove = mutableSetOf<String>()
+        for (key in allKeys) {
+            if (!key.startsWith(prefix)) continue
+            val statusId = key.removePrefix(prefix)
+            if (statusId.isBlank() || statusId in deletedIds || (pruneNonLive && statusId !in liveIds)) {
+                remove += key
+            }
+        }
+        return remove
+    }
+
+    fun clearAccount(context: android.content.Context, accountId: String?) {
+        val owner = accountId?.takeIf { it.isNotBlank() } ?: return
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            val stale = keysToRemoveForAccount(prefs.all.keys, owner)
+            if (stale.isEmpty()) return@runCatching
+            val editor = prefs.edit()
+            stale.forEach { editor.remove(it) }
+            editor.apply()
+        }
+    }
+
+    fun clearExceptAccount(context: android.content.Context, keepAccountId: String?) {
+        val keeper = keepAccountId?.takeIf { it.isNotBlank() } ?: return
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            val stale = keysToRemoveExceptAccount(prefs.all.keys, keeper)
+            if (stale.isEmpty()) return@runCatching
+            val editor = prefs.edit()
+            stale.forEach { editor.remove(it) }
+            editor.apply()
+        }
+    }
+
+    fun pruneAccount(
+        context: android.content.Context,
+        accountId: String,
+        deletedIds: Set<String>,
+        liveIds: Set<String>,
+        pruneNonLive: Boolean
+    ) {
+        if (accountId.isBlank()) return
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            val stale = keysToPruneForAccount(prefs.all.keys, accountId, deletedIds, liveIds, pruneNonLive)
+            if (stale.isEmpty()) return@runCatching
+            val editor = prefs.edit()
+            stale.forEach { editor.remove(it) }
+            editor.apply()
+        }
     }
 }

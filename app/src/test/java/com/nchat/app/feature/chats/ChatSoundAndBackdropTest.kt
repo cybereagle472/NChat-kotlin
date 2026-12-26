@@ -95,7 +95,7 @@ class ChatSoundAndBackdropTest {
         val conversation = source("feature/chats/ConversationScreen.kt")
         assertTrue(
             "arrivals are still judged against what was already on screen",
-            conversation.contains("message.id !in previous")
+            conversation.contains("identity(message) !in previous")
         )
         assertTrue(
             "the other side's message pops",
@@ -107,7 +107,17 @@ class ChatSoundAndBackdropTest {
         )
         assertTrue(
             "it plays when the message is accepted: Sending → anything else",
-            conversation.contains("previous[message.id] == DeliveryState.Sending")
+            conversation.contains("previous[identity(message)] == DeliveryState.Sending")
+        )
+        assertTrue(
+            "the identity is the client's own id, because the server's row id replaces the " +
+                "local bubble's id at ack time — keyed by row id the accepted send was silent",
+            conversation.contains("message.clientMessageId ?: message.id")
+        )
+        val repository = source("data/repository/RemoteChatRepository.kt")
+        assertTrue(
+            "the server's row carries the client id back, so the identity survives the swap",
+            repository.contains("clientMessageId = clientMessageId,")
         )
         assertTrue(
             "history that was already there when the chat opened is silent, page by page",
