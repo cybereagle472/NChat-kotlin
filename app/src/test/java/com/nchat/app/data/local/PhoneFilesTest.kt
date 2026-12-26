@@ -41,6 +41,9 @@ class PhoneFilesTest {
             file(files, "cache/friends.json"),
             file(files, "cache/messages/alice/bob.json"),
             file(files, "e2ee_resource_keys/status_1.bin"),
+            // Where each collection had got to. Sealed as well, and removed all the same: a new
+            // account must never inherit a place in somebody else's stream.
+            file(files, "sync-state/me.json"),
         )
         val kept = listOf(
             // Not the account's: the update that was downloaded, and how the app is set up.

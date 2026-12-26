@@ -55,6 +55,7 @@ APP_MAIN=(
   core/util/StatusViewerState.kt core/util/GestureTuning.kt core/util/StatusReplyPreview.kt
   core/util/StatusReactions.kt core/util/FilterBarVisibility.kt core/util/ScrollToLatest.kt
   core/util/ReadMarks.kt core/util/CallHistoryPolicy.kt
+  core/util/SyncPolicy.kt core/util/SyncMerge.kt data/local/SyncStateStore.kt
 )
 APP_TESTS=(
   data/local/LocalStoresTest data/local/MessageStoreTest data/local/OutboxStoreTest
@@ -71,12 +72,13 @@ APP_TESTS=(
   contract/StatusStreamContractTest contract/StatusMasterContractTest
   contract/StatusChunkedContractTest contract/OfflineCacheContractTest
   contract/StatusFixesContractTest contract/ProfilePhoneContractTest
-  contract/ChatMenuActionsContractTest
+  contract/ChatMenuActionsContractTest contract/SplashScreenContractTest
   core/util/CacheBudgetTest core/util/StatusMediaSeedTest core/util/StatusHandoffPolicyTest core/util/KeySyncCoordinatorTest
   core/util/StatusReliabilityUnitTest
   core/util/GestureTuningTest core/util/StatusReplyPreviewTest core/util/StatusReactionsTest
   core/util/StatusPlaybackTest core/util/FilterBarVisibilityTest core/util/ScrollToLatestTest
-  core/util/ReadMarksTest
+  core/util/ReadMarksTest core/util/SyncPolicyTest core/util/SyncMergeTest
+  data/local/SyncStateStoreTest contract/Phase5FoundationContractTest
 )
 
 mkdir -p "$TOOLS"

@@ -15,7 +15,10 @@ import java.io.File
  *  - `voice-out`: voice messages recorded here and not sent yet;
  *  - `blocked`: who the account has blocked, by name;
  *  - `cache`: conversations and lists. They are sealed, and noise once the
- *    key is gone; they go all the same.
+ *    key is gone; they go all the same;
+ *  - `sync-state`: where each collection had got to. Sealed per account as
+ *    well, and listed here so a new account can never inherit an old one's
+ *    place in the stream.
  *
  * Not touched: a downloaded update, how the app is set up (sounds, the
  * wallpaper), and anything the user saved outside the app — a photo in the
@@ -42,7 +45,11 @@ internal object PhoneFiles {
         // The call list: who called, when, for how long.
         "call-history",
         // Per-chat settings the server confirmed (the disappearing-messages timer per chat).
-        "chat-settings"
+        "chat-settings",
+        // Where each collection had got to, and how far a failing sync had climbed. Sealed per
+        // account, and meaningless — or worse, misleading — once the account is gone: a new
+        // account must never inherit a place in somebody else's stream.
+        "sync-state"
     )
 
     /**
